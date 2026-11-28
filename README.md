@@ -67,6 +67,10 @@ flag.
 Planned. It will share gean's networking, storage and tooling, which live in `internal/core` and
 depend on no chain.
 
+## Contact
+
+For questions about gean, email <longs@geanlabs.com>.
+
 ## License
 
 MIT, see [LICENSE](LICENSE). To report a vulnerability, see [SECURITY.md](SECURITY.md).
