@@ -160,3 +160,15 @@ func TestAggregateRejectsNilRawInputs(t *testing.T) {
 		t.Fatalf("nil signature error=%v, want ErrMalformedRawInput", err)
 	}
 }
+
+func TestMergeType1ProofsRejectsEmptyInputPubkeys(t *testing.T) {
+	marker := byte(1)
+	pubkey := CPubKey(unsafe.Pointer(&marker))
+	_, err := MergeType1Proofs([]Type1Input{
+		{Pubkeys: []CPubKey{pubkey}, Proof: []byte{0x01}},
+		{Pubkeys: nil, Proof: []byte{0x01}},
+	}, nil)
+	if !errors.Is(err, ErrEmptyInput) {
+		t.Fatalf("error=%v, want ErrEmptyInput", err)
+	}
+}

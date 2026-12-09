@@ -124,6 +124,9 @@ func (e *Engine) onGossipAggregatedAttestation(agg *types.SignedAggregatedAttest
 // run on import, after relay, so a hop does not add verification latency. A
 // block whose parent is unknown is relayed; the parent is usually in flight.
 func (e *Engine) ValidateGossipBlock(block *types.SignedBlock) p2p.Verdict {
+	if block == nil || block.Block == nil {
+		return p2p.Reject
+	}
 	slot := block.Block.Slot
 	// The import horizon, on the wall clock rather than the store clock: the
 	// store clock lags whenever the loop runs late, and judging by it would drop
@@ -141,7 +144,7 @@ func (e *Engine) ValidateGossipBlock(block *types.SignedBlock) p2p.Verdict {
 // ValidateGossipAttestation decides whether a received vote is relayed. The
 // signature is verified after relay, and only by aggregators, as before.
 func (e *Engine) ValidateGossipAttestation(att *types.SignedAttestation) p2p.Verdict {
-	if slotsContradict(att.Data) {
+	if att == nil || hasNilAttestationData(att.Data) || slotsContradict(att.Data) {
 		return p2p.Reject
 	}
 	return attestationDataVerdict(attestation.ValidateAttestationData(e.Store, att.Data))
@@ -150,10 +153,15 @@ func (e *Engine) ValidateGossipAttestation(att *types.SignedAttestation) p2p.Ver
 // ValidateGossipAggregatedAttestation decides whether a received aggregate is
 // relayed. Its proof is verified after relay.
 func (e *Engine) ValidateGossipAggregatedAttestation(agg *types.SignedAggregatedAttestation) p2p.Verdict {
-	if len(agg.Proof.Proof) == 0 || types.BitlistCount(agg.Proof.Participants) == 0 || slotsContradict(agg.Data) {
+	if agg == nil || agg.Proof == nil || hasNilAttestationData(agg.Data) ||
+		len(agg.Proof.Proof) == 0 || types.BitlistCount(agg.Proof.Participants) == 0 || slotsContradict(agg.Data) {
 		return p2p.Reject
 	}
 	return attestationDataVerdict(attestation.ValidateAttestationData(e.Store, agg.Data))
+}
+
+func hasNilAttestationData(data *types.AttestationData) bool {
+	return data == nil || data.Source == nil || data.Target == nil || data.Head == nil
 }
 
 // slotsContradict reports attestation data whose slots cannot all hold, which

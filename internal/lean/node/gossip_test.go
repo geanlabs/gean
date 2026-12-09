@@ -171,3 +171,25 @@ func TestValidateGossipAggregatedAttestationVerdicts(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateGossipNilInputsRejectWithoutPanic(t *testing.T) {
+	e := makeTestEngine()
+	if got := e.ValidateGossipBlock(nil); got != p2p.Reject {
+		t.Fatalf("nil block verdict=%d, want Reject", got)
+	}
+	if got := e.ValidateGossipBlock(&types.SignedBlock{}); got != p2p.Reject {
+		t.Fatalf("nil inner block verdict=%d, want Reject", got)
+	}
+	if got := e.ValidateGossipAttestation(nil); got != p2p.Reject {
+		t.Fatalf("nil attestation verdict=%d, want Reject", got)
+	}
+	if got := e.ValidateGossipAttestation(&types.SignedAttestation{Data: &types.AttestationData{}}); got != p2p.Reject {
+		t.Fatalf("nil attestation checkpoints verdict=%d, want Reject", got)
+	}
+	if got := e.ValidateGossipAggregatedAttestation(nil); got != p2p.Reject {
+		t.Fatalf("nil aggregated attestation verdict=%d, want Reject", got)
+	}
+	if got := e.ValidateGossipAggregatedAttestation(&types.SignedAggregatedAttestation{}); got != p2p.Reject {
+		t.Fatalf("nil aggregated proof/data verdict=%d, want Reject", got)
+	}
+}
