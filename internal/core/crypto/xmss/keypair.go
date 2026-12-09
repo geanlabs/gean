@@ -91,6 +91,9 @@ func (kp *ValidatorKeyPair) Close() {
 // KeyPairFromSecret builds the key pair for a validator's serialized secret
 // key.
 func KeyPairFromSecret(skBytes []byte, index uint64) (*ValidatorKeyPair, error) {
+	if len(skBytes) == 0 {
+		return nil, fmt.Errorf("%w: validator %d", ErrKeypairParseFailed, index)
+	}
 	handle := C.hashsig_keypair_from_secret_key((*C.uint8_t)(unsafe.Pointer(&skBytes[0])), C.size_t(len(skBytes)))
 	if handle == nil {
 		return nil, fmt.Errorf("%w: validator %d", ErrKeypairParseFailed, index)

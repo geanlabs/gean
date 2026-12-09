@@ -370,6 +370,9 @@ func MergeType1Proofs(inputs []Type1Input, raw []RawSignature) ([]byte, error) {
 			if len(input.Proof) == 0 || len(input.Proof) > MaxProofSize {
 				return nil, ErrMalformedChildProof
 			}
+			if len(input.Pubkeys) == 0 {
+				return nil, ErrEmptyInput
+			}
 			if err := validatePublicKeys(input.Pubkeys); err != nil {
 				return nil, err
 			}

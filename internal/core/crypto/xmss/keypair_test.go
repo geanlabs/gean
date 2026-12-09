@@ -3,9 +3,19 @@
 package xmss
 
 import (
+	"errors"
 	"strings"
 	"testing"
 )
+
+func TestKeyPairFromSecretRejectsEmpty(t *testing.T) {
+	if _, err := KeyPairFromSecret(nil, 0); !errors.Is(err, ErrKeypairParseFailed) {
+		t.Fatalf("nil secret error=%v, want ErrKeypairParseFailed", err)
+	}
+	if _, err := KeyPairFromSecret([]byte{}, 1); !errors.Is(err, ErrKeypairParseFailed) {
+		t.Fatalf("empty secret error=%v, want ErrKeypairParseFailed", err)
+	}
+}
 
 func TestValidatorKeyPairRejectsClosedKey(t *testing.T) {
 	kp, err := GenerateKeyPair("test-closed-keypair", 0, 1<<10)
