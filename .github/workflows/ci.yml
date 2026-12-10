@@ -13,9 +13,6 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
   cancel-in-progress: true
 
-env:
-  XMSS_RUST: internal/core/crypto/xmss/rust
-
 jobs:
   lint:
     runs-on: ubuntu-latest
@@ -29,15 +26,6 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      # Installs the toolchain rust-toolchain.toml pins.
-      # rustup installs the pinned toolchain without the components asked for here, so they
-      # are added once it is in place.
-      - run: rustup toolchain install --profile minimal && rustup component add clippy rustfmt
-        working-directory: ${{ env.XMSS_RUST }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: ${{ env.XMSS_RUST }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.15.0
@@ -50,7 +38,7 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
@@ -60,19 +48,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: rustup toolchain install --profile minimal
-        working-directory: ${{ env.XMSS_RUST }}
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: ${{ env.XMSS_RUST }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: make test
-        env:
-          GOFLAGS: -race
-      # The XMSS package's tests beyond the scheme vector, which make test leaves out to stay
-      # quick locally: real key generation, signing, verification and aggregation, in under a
-      # minute and about 2 GB.
-      - run: make test-ffi
         env:
           GOFLAGS: -race
 

@@ -13,7 +13,8 @@ Gean is pre-production devnet software with no bug bounty program yet. We still 
 The areas where bugs are most likely to be consensus- or security-critical:
 
 - Fork choice (`internal/core/protoarray/`)
-- XMSS signatures and the Rust FFI boundary (`internal/core/crypto/xmss/`)
+- XMSS signatures and the leanVM bindings (`internal/core/crypto/xmss/`)
+- Attestation proofs (`internal/crypto/stark/`)
 - Networking and wire decoding (`internal/core/p2p/`)
 
 Divergence from the pinned consensus spec is a bug even when nothing crashes — cross-client consensus splits are the failure mode we care most about.

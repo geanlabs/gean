@@ -93,7 +93,7 @@ Flag test code that costs more than it checks:
 - Tests of trivial code (getters, constructors, constant values) or of Go and the standard library.
 - Tests that pin implementation details rather than behaviour, so any refactor breaks them.
 - Setup copied between tests: move it into a helper next to the tests that use it.
-- Real XMSS work where `-tags fakecrypto` or an existing fixture would do.
+- Real XMSS work where an existing fixture would do.
 
 Do not flag a test because it is long; flag it because something in it is duplicated or proves
 nothing.
@@ -164,12 +164,11 @@ its cause and the fix you propose, and wait for the go-ahead; then run that step
    make build
    ```
 
-4. **Tests for the changed packages.** Turn the changed `.go` files into packages and test them.
-   `crypto/xmss` is slow, so the table below covers it:
+4. **Tests for the changed packages.** Turn the changed `.go` files into packages and test them:
 
    ```bash
    pkgs=$({ git diff --name-only HEAD -- '*.go'; git ls-files --others --exclude-standard -- '*.go'; } |
-     xargs -r -n1 dirname | sort -u | grep -v '^internal/core/crypto/xmss$' |
+     xargs -r -n1 dirname | sort -u |
      while read -r d; do [ -d "$d" ] && echo "./$d"; done)
    if [ -n "$pkgs" ]; then go test $pkgs -count=1; else echo "no Go packages changed"; fi
    ```
@@ -178,7 +177,6 @@ its cause and the fix you propose, and wait for the go-ahead; then run that step
 
    | Changed | Also run |
    |---|---|
-   | `internal/core/crypto/xmss` or its Rust code | `make test-ffi` (slow) |
    | `testing/spectest`, or code its registry runs | `make spectest` |
    | Anything shared by many packages | `make test` |
 
