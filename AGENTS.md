@@ -107,6 +107,8 @@ each one (`../../.agents/skills/<name>`), never a copy.
 - [`review`](.agents/skills/review/SKILL.md): a deep review of a change or pull request.
 - [`spec-review`](.agents/skills/spec-review/SKILL.md): check a consensus change against the pinned
   consensus-specs, marker by marker.
+- [`devnet-spec-diff`](.agents/skills/devnet-spec-diff/SKILL.md): find a PQ devnet's spec pin,
+  compare it with `pins.env`, and report what changed and which gean code it touches.
 - [`verify-report`](.agents/skills/verify-report/SKILL.md): re-check an earlier answer or review,
   claim by claim, and correct it.
 - [`split-into-commits`](.agents/skills/split-into-commits/SKILL.md): split a large uncommitted
