@@ -17,23 +17,10 @@ updates:
         versions: [">= 1.0.0"]
       # snappy has no release after v1.0.0, so Dependabot would propose untagged commits.
       - dependency-name: github.com/golang/snappy
+      # A leanVM bump can change the XMSS scheme and invalidate every key, so it is made by hand.
+      - dependency-name: leanvm.org/go
     groups:
       go:
-        patterns: ["*"]
-
-  - package-ecosystem: cargo
-    directory: /internal/core/crypto/xmss/rust
-    schedule:
-      interval: weekly
-    cooldown:
-      default-days: 7
-    commit-message:
-      prefix: deps
-    # A leanVM bump can change the XMSS scheme and invalidate every key, so it is made by hand.
-    ignore:
-      - dependency-name: leanvm
-    groups:
-      rust:
         patterns: ["*"]
 
   - package-ecosystem: github-actions

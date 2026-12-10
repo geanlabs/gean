@@ -11,7 +11,7 @@ chain. It has no runnable node yet.
 
 ## Building
 
-You need Go 1.26 and Rust 1.92:
+You need Go 1.26 and a C compiler (gcc or clang), as leanVM's Go bindings use cgo:
 
 ```sh
 git clone https://github.com/geanlabs/gean.git
