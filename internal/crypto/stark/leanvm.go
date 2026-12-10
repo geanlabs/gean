@@ -28,8 +28,6 @@ type LeanVM struct {
 	proving sync.Mutex
 	// broken is set once leanVM panics, as its process-wide state may then be corrupt.
 	broken atomic.Bool
-	// chunk is the most proofs merged in one call: maxChildren, or fewer in tests.
-	chunk int
 }
 
 var _ Backend = (*LeanVM)(nil)
@@ -40,7 +38,7 @@ func NewLeanVM(threads int) (*LeanVM, error) {
 	if err := leanpq.Setup(threads); err != nil {
 		return nil, fmt.Errorf("start the leanVM prover: %w", err)
 	}
-	return &LeanVM{chunk: maxChildren}, nil
+	return &LeanVM{}, nil
 }
 
 // Prove proves signatures after checking their leaves.
@@ -72,6 +70,11 @@ func (l *LeanVM) Prove(statements []Statement, signatures [][]xmss.Signature) ([
 // Merge merges up to maxChildren proofs per leanVM call, then merges the results the same way
 // until one is left.
 func (l *LeanVM) Merge(children []Child) ([]byte, error) {
+	return l.merge(children, maxChildren)
+}
+
+// merge merges up to size proofs per leanVM call.
+func (l *LeanVM) merge(children []Child, size int) ([]byte, error) {
 	var level []*leanpq.Aggregate
 	defer func() { closeAll(level) }()
 	for i, child := range children {
@@ -90,7 +93,7 @@ func (l *LeanVM) Merge(children []Child) ([]byte, error) {
 	}
 	for len(level) > 1 {
 		var next []*leanpq.Aggregate
-		for chunk := range slices.Chunk(level, l.chunk) {
+		for chunk := range slices.Chunk(level, size) {
 			if len(chunk) == 1 {
 				next = append(next, chunk[0])
 				continue

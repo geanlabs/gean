@@ -4,6 +4,7 @@ import (
 	"errors"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,7 +14,10 @@ import (
 // TestBackends runs the same cases on each backend. It derives two keys, as deriving one takes
 // seconds, and each key signs each leaf at most once.
 func TestBackends(t *testing.T) {
-	keys, publicKeys := testKeys(t, 2)
+	// Both keys sign a at leaf 7; the first also signs b at leaf 8, the second c at leaf 100.
+	a := Statement{Leaf: 7, Message: [32]byte{'a'}}
+	keys, publicKeys, aSignatures := testKeys(t, 2, a.Leaf, a.Message)
+	a.PublicKeys = publicKeys
 	sign := func(key *xmss.SecretKey, leaf uint64, message [32]byte) xmss.Signature {
 		t.Helper()
 		signature, err := key.Sign(leaf, message)
@@ -23,9 +27,6 @@ func TestBackends(t *testing.T) {
 		return signature
 	}
 
-	// Both keys sign a at leaf 7; the first also signs b at leaf 8.
-	a := Statement{PublicKeys: publicKeys, Leaf: 7, Message: [32]byte{'a'}}
-	aSignatures := []xmss.Signature{sign(keys[0], 7, a.Message), sign(keys[1], 7, a.Message)}
 	b := Statement{PublicKeys: publicKeys[:1], Leaf: 8, Message: [32]byte{'b'}}
 	bSignatures := []xmss.Signature{sign(keys[0], 8, b.Message)}
 	otherMessage := a
@@ -96,6 +97,29 @@ func TestBackends(t *testing.T) {
 				})
 			}
 
+			if bb.name == "leanVM" {
+				t.Run("merges merged proofs", func(t *testing.T) {
+					// Merging two proofs per call makes three children take two levels.
+					c := Statement{PublicKeys: publicKeys[1:], Leaf: 100, Message: [32]byte{'d'}}
+					signature, err := keys[1].Sign(c.Leaf, c.Message)
+					if err != nil {
+						t.Fatal(err)
+					}
+					cProof, err := leanVM.Prove([]Statement{c}, [][]xmss.Signature{{signature}})
+					if err != nil {
+						t.Fatal(err)
+					}
+					merged, err := leanVM.merge([]Child{{}, {[]Statement{a}, aProof}, {[]Statement{b}, bProof},
+						{[]Statement{c}, cProof}}, 2)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := leanVM.Verify([]Statement{a, b, c}, merged); err != nil {
+						t.Fatalf("Verify = %v, want nil", err)
+					}
+				})
+			}
+
 			for name, signatures := range map[string][][]xmss.Signature{
 				"at another leaf":        {aSignatures},
 				"one missing":            {bSignatures},
@@ -107,31 +131,6 @@ func TestBackends(t *testing.T) {
 			}
 		})
 	}
-
-	t.Run("leanVM merges merged proofs", func(t *testing.T) {
-		// Merging two proofs per call makes three children take two levels.
-		small := &LeanVM{chunk: 2}
-		children := []Child{{}}
-		var statements []Statement
-		for i := range 3 {
-			leaf := uint64(100 + i)
-			statement := Statement{PublicKeys: publicKeys[1:], Leaf: leaf, Message: [32]byte{byte(i)}}
-			proof, err := small.Prove([]Statement{statement},
-				[][]xmss.Signature{{sign(keys[1], leaf, statement.Message)}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			children = append(children, Child{[]Statement{statement}, proof})
-			statements = append(statements, statement)
-		}
-		merged, err := small.Merge(children)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := small.Verify(statements, merged); err != nil {
-			t.Fatalf("Verify = %v, want nil", err)
-		}
-	})
 }
 
 // TestLeanVMPanic checks that a backend whose leanVM panicked reports itself unavailable from then
@@ -185,20 +184,34 @@ func waitingForLock(buf []byte) bool {
 	return false
 }
 
-func testKeys(t *testing.T, n int) ([]*xmss.SecretKey, []xmss.PublicKey) {
+// testKeys derives n keys and signs message at leaf with each, all at once: deriving a key and its
+// first signature each take seconds on one thread.
+func testKeys(t *testing.T, n int, leaf uint64, message [32]byte) ([]*xmss.SecretKey, []xmss.PublicKey, []xmss.Signature) {
 	t.Helper()
 	keys := make([]*xmss.SecretKey, n)
 	publicKeys := make([]xmss.PublicKey, n)
+	signatures := make([]xmss.Signature, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
 	for i := range n {
-		key, err := xmss.SecretKeyFromSeed([32]byte{byte(i + 1)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(key.Close)
-		keys[i] = key
-		if publicKeys[i], err = key.PublicKey(); err != nil {
-			t.Fatal(err)
+		wg.Go(func() {
+			if keys[i], errs[i] = xmss.SecretKeyFromSeed([32]byte{byte(i + 1)}); errs[i] != nil {
+				return
+			}
+			if publicKeys[i], errs[i] = keys[i].PublicKey(); errs[i] != nil {
+				return
+			}
+			signatures[i], errs[i] = keys[i].Sign(leaf, message)
+		})
+	}
+	wg.Wait()
+	for _, key := range keys {
+		if key != nil {
+			t.Cleanup(key.Close)
 		}
 	}
-	return keys, publicKeys
+	if err := errors.Join(errs...); err != nil {
+		t.Fatal(err)
+	}
+	return keys, publicKeys, signatures
 }

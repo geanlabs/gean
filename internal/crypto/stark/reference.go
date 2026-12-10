@@ -12,6 +12,8 @@ type Reference struct{}
 
 var _ Backend = Reference{}
 
+const signatureSize = len(xmss.Signature{})
+
 // Prove concatenates signatures. Unlike the spec's stand-in, it first checks their leaves, as
 // LeanVM must.
 func (Reference) Prove(statements []Statement, signatures [][]xmss.Signature) ([]byte, error) {

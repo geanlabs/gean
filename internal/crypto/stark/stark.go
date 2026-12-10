@@ -15,8 +15,6 @@ var (
 	ErrUnavailable = errors.New("proof backend unavailable")
 )
 
-const signatureSize = len(xmss.Signature{})
-
 // Statement says that each of PublicKeys signed Message at Leaf.
 //
 // https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/_features/pq/beacon-chain.md#xmssaggregatestatement
