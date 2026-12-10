@@ -43,7 +43,7 @@ make vet              # go vet the fakecrypto and spectests builds
 make fmt              # gofmt and cargo fmt
 make test-ffi         # the XMSS FFI tests (slow)
 make loc              # lines of code per package; BASE=origin/pq compares
-make spec-pq          # generate the reference tests from consensus-specs at the pin (needs uv)
+make spec-pq          # download the reference tests for the pin (needs gh)
 make spectest         # run them
 go test ./internal/core/protoarray/ -run TestName -count=1   # one test
 ```

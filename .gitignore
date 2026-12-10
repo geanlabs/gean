@@ -5,9 +5,9 @@ bin/
 # Logs
 *.log
 
-# consensus-specs reference tests, generated from the commit pins.env pins
+# make spec-pq's reference tests and its download directory
 spectests/
-.consensus-specs/
+spectests.download/
 
 # Rust build artifacts
 internal/core/crypto/xmss/rust/target/

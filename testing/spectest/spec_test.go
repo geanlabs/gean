@@ -11,7 +11,7 @@ import (
 // supported is what gean runs. A case with no handler here skips as not implemented.
 var supported = registry{forks: []string{"pq"}}
 
-// TestSpec runs the reference tests in spectests/, which make spec-pq generates and stamps with the
+// TestSpec runs the reference tests in spectests/, which make spec-pq downloads and stamps with the
 // pinned commit, or in GEAN_SPEC_TESTS_DIR, which is taken as it is.
 func TestSpec(t *testing.T) {
 	root := os.Getenv("GEAN_SPEC_TESTS_DIR")

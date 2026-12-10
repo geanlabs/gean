@@ -159,7 +159,7 @@ func TestFixturesProblem(t *testing.T) {
 		{"missing", missing, "abc123", "make spec-pq"},
 		{"missing, unstamped", missing, "", "make spec-pq"},
 		{"current", current, "abc123", ""},
-		{"stale", stale, "abc123", "were not generated from abc123"},
+		{"stale", stale, "abc123", "abc123"},
 		{"unstamped", stale, "", ""},
 	}
 	for _, tt := range tests {

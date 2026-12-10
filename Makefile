@@ -34,43 +34,45 @@ test: ffi ## Run unit tests and the XMSS scheme vector (no other FFI tests)
 spectest: ## Run the reference tests in spectests/ (make spec-pq) or GEAN_SPEC_TESTS_DIR
 	go test -tags spectests ./testing/spectest/ -count=1 -v
 
-# consensus-specs is checked out here at the pinned commit. Point it at an existing clone to reuse
-# its Python environment; the clone is left detached at the pin.
-CONSENSUS_SPECS_DIR ?= .consensus-specs
+# consensus-specs' CI generates the reference tests for a commit, one tarball per preset, in the
+# run pins.env names. Its artifacts expire after 90 days. Each tarball is checked against the
+# digest GitHub recorded before it is unpacked.
 SPEC_TESTS_STAMP := spectests/.commit-$(CONSENSUS_SPECS_COMMIT)
-SPEC_TESTS_REPORT := $(CONSENSUS_SPECS_DIR)/tests/core/pyspec/test-reports/test_results.xml
+SPEC_TESTS_API := repos/ethereum/consensus-specs/actions
 
-spec-pq: $(SPEC_TESTS_STAMP) ## Generate the reference tests into spectests/ (needs uv)
+spec-pq: $(SPEC_TESTS_STAMP) ## Download the reference tests into spectests/ (needs gh)
 
-# The stamp names the commit, and any change to pins.env regenerates, so a new fork list does too.
-# The first run downloads about 120 MB of Python dependencies, more than uv's 30 s default timeout
-# allows on a slow link.
-$(SPEC_TESTS_STAMP): export UV_HTTP_TIMEOUT = 600
 $(SPEC_TESTS_STAMP): pins.env
-	@# git looks for a repository in parent directories too, so only a clone rooted here counts.
-	@top=$$(git -C $(CONSENSUS_SPECS_DIR) rev-parse --show-toplevel 2>/dev/null); \
-		[ -n "$$top" ] && [ "$$top" = "$$(cd $(CONSENSUS_SPECS_DIR) && pwd -P)" ] || \
-		git init -q $(CONSENSUS_SPECS_DIR)
-	@git -C $(CONSENSUS_SPECS_DIR) cat-file -e $(CONSENSUS_SPECS_COMMIT)^{commit} 2>/dev/null || \
-		git -C $(CONSENSUS_SPECS_DIR) fetch -q --depth=1 https://github.com/ethereum/consensus-specs $(CONSENSUS_SPECS_COMMIT)
-	git -C $(CONSENSUS_SPECS_DIR) checkout -q --detach $(CONSENSUS_SPECS_COMMIT)
-	rm -rf $(CONSENSUS_SPECS_DIR)/reftests
-	$(MAKE) -C $(CONSENSUS_SPECS_DIR) sync
-	@# A failing upstream test writes no case and leaves the others valid, so test failures don't
-	@# stop the target. pytest writes its report only when a fork's run completes, so a run that
-	@# was killed or crashed has none and does stop it.
-	@#
-	@# The fast confirmation rule's tests are left out: they take minutes each, and gean has no
-	@# confirmation rule. The rule also gives get_safe_execution_block_hash, the safe block sent to
-	@# the execution client; the Engine API client either brings these cases back to implement it,
-	@# or uses the justified block and lists that in docs/spec_deviations.md.
-	@for fork in $(CONSENSUS_SPECS_FORKS); do \
-		rm -f $(SPEC_TESTS_REPORT); \
-		$(MAKE) -C $(CONSENSUS_SPECS_DIR) test reftests=true fork=$$fork k="not fast_confirmation"; \
-		[ -f $(SPEC_TESTS_REPORT) ] || { echo "consensus-specs did not finish generating $$fork" >&2; exit 1; }; \
+	@set -e; \
+	run=$(SPEC_TESTS_API)/runs/$(CONSENSUS_SPECS_RUN); \
+	sha=$$(gh api $$run --jq .head_sha); \
+	if [ "$$sha" != "$(CONSENSUS_SPECS_COMMIT)" ]; then \
+		echo "run $(CONSENSUS_SPECS_RUN) built $$sha, not $(CONSENSUS_SPECS_COMMIT)" >&2; \
+		exit 1; \
+	fi; \
+	artifacts=$$(gh api $$run/artifacts --paginate \
+		--jq '.artifacts[] | "\(.name) \(.id) \(.digest) \(.expired)"'); \
+	rm -rf spectests.download; \
+	mkdir spectests.download; \
+	for preset in minimal mainnet; do \
+		artifact=$$(echo "$$artifacts" | grep "^$$preset.tar.gz ") || \
+			{ echo "run $(CONSENSUS_SPECS_RUN) has no $$preset.tar.gz" >&2; exit 1; }; \
+		if [ "$$(echo "$$artifact" | cut -d' ' -f4)" = true ]; then \
+			echo "run $(CONSENSUS_SPECS_RUN)'s $$preset.tar.gz has expired" >&2; \
+			exit 1; \
+		fi; \
+		id=$$(echo "$$artifact" | cut -d' ' -f2); \
+		digest=$$(echo "$$artifact" | cut -d' ' -f3); \
+		tarball=spectests.download/$$preset.tar.gz; \
+		echo "downloading $$preset.tar.gz"; \
+		gh api $(SPEC_TESTS_API)/artifacts/$$id/zip > $$tarball; \
+		echo "$${digest#sha256:}  $$tarball" | sha256sum --check --quiet; \
+		tar -xzf $$tarball -C spectests.download; \
+		rm $$tarball; \
 	done
 	rm -rf spectests
-	mv $(CONSENSUS_SPECS_DIR)/reftests spectests
+	mv spectests.download/tests spectests
+	rm -rf spectests.download
 	touch $@
 
 ##@ Code
