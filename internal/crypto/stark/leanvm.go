@@ -23,7 +23,8 @@ const nativePanic = "native lean-pq operation panicked"
 // A leanVM claim is a public key and a message, without the leaf: Prove checks each signature's
 // leaf, but Verify cannot.
 type LeanVM struct {
-	// proving lets one prove or merge run at a time, as leanVM runs each on all its threads.
+	// proving serializes prove and merge. leanVM already runs only one at a time, so this just
+	// makes the next caller block in Go instead of tying up an OS thread inside leanVM.
 	proving sync.Mutex
 	// broken is set once leanVM panics, as its process-wide state may then be corrupt.
 	broken atomic.Bool
