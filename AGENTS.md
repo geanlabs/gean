@@ -9,7 +9,7 @@ gean is an Ethereum consensus client in Go, becoming a client for the post-quant
 
 ```
 cmd/gean/              CLI: subcommands and flags
-internal/core/         chain-agnostic: clock, crypto/xmss (Go + Rust FFI), httpapi, lifecycle,
+internal/core/         chain-agnostic: clock, crypto/xmss (leanVM bindings), httpapi, lifecycle,
                        logger, p2p, pending, protoarray, storage
 internal/crypto/       stark, vrf, keys, kzg
 internal/types/        config, presets, the fork table, containers
@@ -38,10 +38,9 @@ subpackage (`transition/pq`) and the parent package holds what forks share; the 
 ```bash
 make build            # bin/gean
 make test             # unit tests
-make lint             # go vet, golangci-lint, cargo fmt and clippy
-make vet              # go vet the fakecrypto and spectests builds
-make fmt              # gofmt and cargo fmt
-make test-ffi         # the XMSS FFI tests (slow)
+make lint             # go vet and golangci-lint
+make vet              # go vet the spectests build
+make fmt              # gofmt
 make loc              # lines of code per package; BASE=origin/pq compares
 make spec-pq          # download the reference tests for the pin (needs gh)
 make spectest         # run them
@@ -81,9 +80,9 @@ frontmatter.
 - [`ssz-types`](.agents/rules/ssz-types.md): `types`: containers that match the spec.
 - [`concurrency`](.agents/rules/concurrency.md): the node's dispatch loop, workers, goroutines.
 - [`p2p`](.agents/rules/p2p.md): networking, the API and hostile peer input.
-- [`crypto-ffi`](.agents/rules/crypto-ffi.md): XMSS and the Rust FFI.
+- [`crypto`](.agents/rules/crypto.md): XMSS and the leanVM bindings.
 - [`storage`](.agents/rules/storage.md): Pebble and the chain store.
-- [`testing`](.agents/rules/testing.md): test style and build tags.
+- [`testing`](.agents/rules/testing.md): test style and the spectests build tag.
 - [`ci-workflows`](.agents/rules/ci-workflows.md): `.github` workflows.
 
 ## Commits and pull requests

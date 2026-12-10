@@ -2,8 +2,6 @@
 bin
 spectests
 spectests.download
-internal/core/crypto/xmss/rust/target
-internal/core/crypto/xmss/lib
 .claude
 .gocache
 *.log

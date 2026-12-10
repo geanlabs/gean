@@ -22,7 +22,7 @@ Check each file against the `AGENTS.md` rules and the `.agents/rules/` file for 
 touches. Consensus bugs hide in a few places; read changes there hardest:
 
 - Fork choice: `core/protoarray`.
-- XMSS signing, verification and aggregation: `core/crypto/xmss`.
+- XMSS signing and verification: `core/crypto/xmss`.
 - Wire decoding of peer input: `core/p2p`.
 
 A consensus change also gets the [`spec-review`](../spec-review/SKILL.md) skill, which checks it
