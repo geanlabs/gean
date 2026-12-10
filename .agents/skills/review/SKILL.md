@@ -23,6 +23,7 @@ touches. Consensus bugs hide in a few places; read changes there hardest:
 
 - Fork choice: `core/protoarray`.
 - XMSS signing and verification: `core/crypto/xmss`.
+- Proving, merging and verifying attestation proofs: `crypto/stark`.
 - Wire decoding of peer input: `core/p2p`.
 
 A consensus change also gets the [`spec-review`](../spec-review/SKILL.md) skill, which checks it
