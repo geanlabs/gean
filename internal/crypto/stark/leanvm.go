@@ -123,13 +123,14 @@ func (l *LeanVM) Verify(statements []Statement, proof []byte) error {
 	return nil
 }
 
-// aggregate proves children and signed together, one call at a time.
+// aggregate proves children and signed together, one call at a time. It calls usable only after
+// taking the lock, since the call it waited on may have panicked.
 func (l *LeanVM) aggregate(children []*leanpq.Aggregate, signed []leanpq.XmssSignedMessage) (*leanpq.Aggregate, error) {
+	l.proving.Lock()
+	defer l.proving.Unlock()
 	if err := l.usable(); err != nil {
 		return nil, err
 	}
-	l.proving.Lock()
-	defer l.proving.Unlock()
 	proof, err := leanpq.AggregateSignatures(children, signed, nil)
 	if err != nil {
 		return nil, l.fail(err, nil)

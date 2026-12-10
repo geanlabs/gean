@@ -2,7 +2,10 @@ package stark
 
 import (
 	"errors"
+	"runtime"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/geanlabs/gean/internal/core/crypto/xmss"
 )
@@ -144,6 +147,42 @@ func TestLeanVMPanic(t *testing.T) {
 	if err := l.Verify([]Statement{{PublicKeys: make([]xmss.PublicKey, 1)}}, []byte{1}); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("Verify after a panic = %v, want ErrUnavailable", err)
 	}
+
+	t.Run("while waiting for the lock", func(t *testing.T) {
+		// A proof waiting for the lock when the one before it panics must not run on leanVM's
+		// corrupt state.
+		var l LeanVM
+		l.proving.Lock()
+		result := make(chan error, 1)
+		go func() {
+			_, err := l.aggregate(nil, nil)
+			result <- err
+		}()
+		// Wait until the proof blocks on the lock, past anything aggregate does before it.
+		buf := make([]byte, 1<<20)
+		for deadline := time.Now().Add(10 * time.Second); !waitingForLock(buf); {
+			if time.Now().After(deadline) {
+				t.Fatal("aggregate never waited for the lock")
+			}
+			runtime.Gosched()
+		}
+		l.broken.Store(true)
+		l.proving.Unlock()
+		if err := <-result; !errors.Is(err, ErrUnavailable) {
+			t.Fatalf("aggregate after a panic = %v, want ErrUnavailable", err)
+		}
+	})
+}
+
+// waitingForLock reports whether a goroutine is blocked in LeanVM.aggregate on its lock, reading
+// every goroutine's stack into buf.
+func waitingForLock(buf []byte) bool {
+	for _, stack := range strings.Split(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+		if strings.Contains(stack, "sync.(*Mutex).Lock") && strings.Contains(stack, "(*LeanVM).aggregate") {
+			return true
+		}
+	}
+	return false
 }
 
 func testKeys(t *testing.T, n int) ([]*xmss.SecretKey, []xmss.PublicKey) {
