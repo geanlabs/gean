@@ -1,5 +1,6 @@
-# Known vulnerabilities in gean's Go dependencies. It runs when they change, and weekly for
-# advisories published since, so a new advisory does not turn unrelated pull requests red.
+# Known vulnerabilities in gean's Go dependencies and in the Rust ones leanVM's prebuilt library
+# links into gean. It runs when they change, and weekly for advisories published since, so a new
+# advisory does not turn unrelated pull requests red.
 name: audit
 
 on:
@@ -27,3 +28,24 @@ jobs:
       # Reports only vulnerabilities in code gean calls.
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 
+  # govulncheck reads only Go, so leanVM's Rust dependencies are audited from the Cargo.lock at the
+  # tag of the leanvm.org/go version go.mod requires.
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: cargo-audit-0.23.0
+      - run: command -v cargo-audit || cargo install cargo-audit --locked --version 0.23.0
+      - run: |
+          version=$(awk '$1 == "leanvm.org/go" {print $2}' go.mod)
+          curl --fail --silent --show-error --location --output Cargo.lock \
+            "https://raw.githubusercontent.com/leanEthereum/leanVM/bindings-$version/Cargo.lock"
+          cargo audit --file Cargo.lock
