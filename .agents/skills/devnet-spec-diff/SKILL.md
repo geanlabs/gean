@@ -28,12 +28,21 @@ the user asked whether the pin moved, compare it with the pin of the last report
 
 ## 2. Compare with gean's pin
 
-`CONSENSUS_SPECS_COMMIT` in `pins.env` is gean's pin, and `CONSENSUS_SPECS_FORKS` the forks it
-generates reference tests for. If the devnet's commit equals the pin, report that and stop.
+`CONSENSUS_SPECS_COMMIT` in `pins.env` is gean's pin, and `CONSENSUS_SPECS_RUN` the
+consensus-specs run whose reference tests `make spec-pq` downloads. If the devnet's commit equals
+the pin, report that and stop.
 
-Otherwise, in a consensus-specs clone (`.consensus-specs/`, which `make spec-pq` creates, or
-another), make sure both commits are present: `git cat-file -e <commit>^{commit}`, and
-`git fetch origin <commit>` only for one that is missing. Then run:
+Find the consensus-specs run that generated tests at a commit; empty output means there is none,
+and the report says gean has no reference tests for that commit yet:
+
+```bash
+gh run list --repo ethereum/consensus-specs --workflow tests.yml --commit <commit> --status success \
+  --json databaseId --jq '.[0].databaseId'
+```
+
+If the commits differ, in a consensus-specs clone make sure both commits are present:
+`git cat-file -e <commit>^{commit}`, and `git fetch origin <commit>` only for one that is
+missing. Then run:
 
 ```bash
 python3 -I .agents/skills/devnet-spec-diff/spec_diff.py <clone> <pinned commit> <devnet commit>
@@ -54,8 +63,8 @@ The script names items; it doesn't explain them. For each item in PQ's lineage, 
 (`git diff <pinned> <devnet> -- <file>`) and state the change in one line: a new field, a
 changed constant value, a new `assert`, a reordered hash input. Group them as gean is built:
 
-- **Lineage.** A fork added to or removed from PQ's chain changes `CONSENSUS_SPECS_FORKS` and
-  which fork packages gean needs.
+- **Lineage.** A fork added to or removed from PQ's chain changes the forks the spec-test runner
+  supports and which fork packages gean needs.
 - **Containers and constants** (`beacon-chain.md`, presets, configs): SSZ layout and values.
 - **State transition** (`beacon-chain.md` functions).
 - **Fork choice** (`fork-choice.md`).
@@ -90,7 +99,7 @@ Lineage:    <old chain> -> <new chain>
 - spec_deviations.md: <entries to revisit, or none>
 
 ### To re-pin
-- pins.env: CONSENSUS_SPECS_COMMIT=<full commit>; CONSENSUS_SPECS_FORKS=<forks>
+- pins.env: CONSENSUS_SPECS_COMMIT=<full commit>; CONSENSUS_SPECS_RUN=<run id, or none yet>
 - testing/spectest: the forks in `supported`
 - then `make spec-pq` and `make spectest`
 ```

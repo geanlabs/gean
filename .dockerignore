@@ -1,7 +1,7 @@
 .git
 bin
 spectests
-.consensus-specs
+spectests.download
 internal/core/crypto/xmss/rust/target
 internal/core/crypto/xmss/lib
 .claude
