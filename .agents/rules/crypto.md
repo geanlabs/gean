@@ -22,5 +22,5 @@ paths:
   `stark.ErrUnavailable`, and no one is.
 - **Proving is slow and exclusive.** `stark.LeanVM` runs one prove or merge at a time, on all its
   threads, and each takes up to seconds, so it never runs on the node's loop.
-- **Keys are slow to derive.** Deriving a key takes seconds, so tests share keys rather than
-  deriving one per case.
+- **Keys are slow to derive.** Deriving a key and making its first signature each take seconds,
+  so tests share keys rather than deriving one per case, and derive them in parallel.
