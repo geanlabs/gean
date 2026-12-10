@@ -80,7 +80,7 @@ frontmatter.
 - [`ssz-types`](.agents/rules/ssz-types.md): `types`: containers that match the spec.
 - [`concurrency`](.agents/rules/concurrency.md): the node's dispatch loop, workers, goroutines.
 - [`p2p`](.agents/rules/p2p.md): networking, the API and hostile peer input.
-- [`crypto`](.agents/rules/crypto.md): XMSS and the leanVM bindings.
+- [`crypto`](.agents/rules/crypto.md): XMSS, attestation proofs and the leanVM bindings.
 - [`storage`](.agents/rules/storage.md): Pebble and the chain store.
 - [`testing`](.agents/rules/testing.md): test style and the spectests build tag.
 - [`ci-workflows`](.agents/rules/ci-workflows.md): `.github` workflows.
