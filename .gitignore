@@ -8,7 +8,3 @@ bin/
 # make spec-pq's reference tests and its download directory
 spectests/
 spectests.download/
-
-# Rust build artifacts
-internal/core/crypto/xmss/rust/target/
-internal/core/crypto/xmss/lib/

@@ -1,20 +1,18 @@
 #!/usr/bin/env bash
-# Counts lines of code under internal/, leaving out tests, blank lines and // comment lines:
-# Go per top-level package, and the Rust glue. The consensus total leaves out core and the
-# Rust glue, which serve any chain. With a git ref, that ref's counts are shown beside them,
-# with the change. Prints a Markdown table.
+# Counts lines of Go under internal/ per top-level package, leaving out tests, blank lines and //
+# comment lines. The consensus total leaves out core, which serves any chain. With a git ref, that
+# ref's counts are shown beside them, with the change. Prints a Markdown table.
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
 
-# count prints "<package> <lines>" for the tree at $1, with the Rust glue as "rust".
+# count prints "<package> <lines>" for the tree at $1.
 count() {
     (
         cd "$1"
-        find internal -name target -prune \
-            -o \( -name '*.rs' -o -name '*.go' ! -name '*_test.go' \) -print0 |
+        find internal -name '*.go' ! -name '*_test.go' -print0 |
             xargs -0 awk '
-                FNR == 1 { split(FILENAME, p, "/"); pkg = FILENAME ~ /\.rs$/ ? "rust" : p[2] }
+                FNR == 1 { split(FILENAME, p, "/"); pkg = p[2] }
                 /^[[:space:]]*$/ || /^[[:space:]]*\/\// { next }
                 { n[pkg]++ }
                 END { for (k in n) print k, n[k] }'
@@ -43,12 +41,11 @@ printf '%s\n' "$counts" | awk -v compare="$#" '
         else print "| Package | Lines |\n|---|---:|"
         fflush()
         for (p in pkgs) {
-            if (p == "core" || p == "rust") continue
+            if (p == "core") continue
             print row(p, n["base", p], n["head", p]) | "sort"
             tb += n["base", p]; th += n["head", p]
         }
         close("sort")
         print row("**consensus total**", tb, th)
         print row("core", n["base", "core"], n["head", "core"])
-        print row("rust glue", n["base", "rust"], n["head", "rust"])
     }'

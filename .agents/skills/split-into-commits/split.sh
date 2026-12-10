@@ -27,9 +27,9 @@ stage_file() {
     git update-index --add --cacheinfo "$mode,$(git hash-object -w "$2"),$1"
 }
 
-# Checks out a tree in a detached worktree that persists between runs, so the XMSS library's
-# cargo output inside it survives and make rebuilds only what changed. A worktree checks out
-# commits, not trees, so the tree gets a throwaway commit.
+# Checks out a tree in a detached worktree that persists between runs, so switching it rewrites
+# only the files that changed. A worktree checks out commits, not trees, so the tree gets a
+# throwaway commit.
 checkout_tree() {
     local commit
     commit=$(git -c user.name=split -c user.email=split@localhost commit-tree "$1" -m split)

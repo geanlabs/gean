@@ -31,7 +31,7 @@ jobs:
       - id: list
         shell: bash
         run: |
-          targets=$(go test -tags fakecrypto -list '^Fuzz' -json ./... |
+          targets=$(go test -list '^Fuzz' -json ./... |
             jq -sc --arg mod "$(go list -m)/" '[.[] | select(.Action == "output" and (.Output | startswith("Fuzz")))
               | {pkg: (.Package | ltrimstr($mod)), import: .Package, target: (.Output | rtrimstr("\n"))}]')
           echo "targets=$targets" >> "$GITHUB_OUTPUT"
@@ -66,8 +66,7 @@ jobs:
           path: ${{ steps.corpus.outputs.dir }}
           key: fuzz-${{ matrix.import }}-${{ matrix.target }}-${{ github.run_id }}
           restore-keys: fuzz-${{ matrix.import }}-${{ matrix.target }}-
-      # fakecrypto leaves out the XMSS library, which no decoder calls.
-      - run: go test "./$PKG" -tags fakecrypto -run '^$' -fuzz "^$TARGET\$" -fuzztime 10m
+      - run: go test "./$PKG" -run '^$' -fuzz "^$TARGET\$" -fuzztime 10m
       # Committed under testdata/fuzz, the failing input becomes a seed make test replays.
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
