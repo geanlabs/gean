@@ -1,0 +1,98 @@
+package types
+
+import (
+	"cmp"
+	"fmt"
+	"slices"
+
+	"gopkg.in/yaml.v3"
+)
+
+// Config holds a network's config.yaml values that gean uses. Every value it reads must be set:
+// a missing fork epoch would otherwise read as zero and start that fork at genesis.
+type Config struct {
+	forks [forkCount]scheduledFork
+	// blobSchedule is BLOB_SCHEDULE, oldest entry first.
+	blobSchedule            []BlobParameters
+	maxBlobsPerBlockElectra uint64
+}
+
+type scheduledFork struct {
+	version Version
+	epoch   Epoch
+}
+
+// BlobParameters is an entry of BLOB_SCHEDULE: from Epoch on, a block holds at most
+// MaxBlobsPerBlock blobs.
+type BlobParameters struct {
+	Epoch            Epoch  `yaml:"EPOCH"`
+	MaxBlobsPerBlock uint64 `yaml:"MAX_BLOBS_PER_BLOCK"`
+}
+
+// ParseConfig reads a config.yaml, ignoring the values gean does not use. It refuses a scheduled
+// fork set to start before one it builds on, and a BLOB_SCHEDULE entry the spec forbids.
+func ParseConfig(data []byte) (*Config, error) {
+	var raw configValues
+	if err := yaml.Unmarshal(data, &raw); err != nil {
+		return nil, fmt.Errorf("config: %w", err)
+	}
+	c := &Config{}
+	// An unscheduled fork is skipped in the order check, as a devnet may leave out a fork
+	// between two it runs.
+	previous := Phase0
+	for fork := range forkCount {
+		if err := raw.decode(fork.configName()+"_VERSION", &c.forks[fork].version); err != nil {
+			return nil, err
+		}
+		if fork == Phase0 {
+			continue
+		}
+		epoch := &c.forks[fork].epoch
+		if err := raw.decode(fork.configName()+"_EPOCH", epoch); err != nil {
+			return nil, err
+		}
+		if *epoch == FarFutureEpoch {
+			continue
+		}
+		if *epoch < c.forks[previous].epoch {
+			return nil, fmt.Errorf("config: %s starts at epoch %d, before %s at %d",
+				fork, *epoch, previous, c.forks[previous].epoch)
+		}
+		previous = fork
+	}
+	if err := raw.decode("MAX_BLOBS_PER_BLOCK_ELECTRA", &c.maxBlobsPerBlockElectra); err != nil {
+		return nil, err
+	}
+	if err := raw.decode("BLOB_SCHEDULE", &c.blobSchedule); err != nil {
+		return nil, err
+	}
+	slices.SortFunc(c.blobSchedule, func(a, b BlobParameters) int {
+		return cmp.Compare(a.Epoch, b.Epoch)
+	})
+	// The spec forbids both. With an epoch twice, which entry get_blob_parameters returns would
+	// depend on sort order; an entry before Fulu would make NextForkEpoch report a digest change
+	// that compute_fork_digest does not make.
+	for i, entry := range c.blobSchedule {
+		if entry.Epoch < c.forks[Fulu].epoch {
+			return nil, fmt.Errorf("config: BLOB_SCHEDULE has epoch %d, before Fulu", entry.Epoch)
+		}
+		if i > 0 && entry.Epoch == c.blobSchedule[i-1].Epoch {
+			return nil, fmt.Errorf("config: BLOB_SCHEDULE has epoch %d twice", entry.Epoch)
+		}
+	}
+	return c, nil
+}
+
+// configValues is a config.yaml's top-level values, read only as gean asks for them.
+type configValues map[string]yaml.Node
+
+func (v configValues) decode(name string, out any) error {
+	node, ok := v[name]
+	if !ok {
+		return fmt.Errorf("config: %s is not set", name)
+	}
+	if err := node.Decode(out); err != nil {
+		return fmt.Errorf("config: %s: %w", name, err)
+	}
+	return nil
+}
