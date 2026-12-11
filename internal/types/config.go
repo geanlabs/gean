@@ -41,6 +41,9 @@ type Config struct {
 	MinValidatorWithdrawabilityDelay        uint64
 	MinPerEpochChurnLimitElectra            Gwei
 	ChurnLimitQuotientGloas                 uint64
+	EpochsPerHistoricalVector               uint64
+	MinSeedLookahead                        uint64
+	ShuffleRoundCount                       uint64
 }
 
 type scheduledFork struct {
@@ -89,6 +92,9 @@ func ParseConfig(data []byte) (*Config, error) {
 		{"HYSTERESIS_QUOTIENT", &c.HysteresisQuotient},
 		{"HYSTERESIS_DOWNWARD_MULTIPLIER", &c.HysteresisDownwardMultiplier},
 		{"HYSTERESIS_UPWARD_MULTIPLIER", &c.HysteresisUpwardMultiplier},
+		{"EPOCHS_PER_HISTORICAL_VECTOR", &c.EpochsPerHistoricalVector},
+		{"MIN_SEED_LOOKAHEAD", &c.MinSeedLookahead},
+		{"SHUFFLE_ROUND_COUNT", &c.ShuffleRoundCount},
 	} {
 		value, ok := p.values[v.name].(uint64)
 		if !ok {
