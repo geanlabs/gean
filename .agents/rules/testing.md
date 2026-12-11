@@ -15,7 +15,8 @@ paths:
   repeatedly and under `-race`, as CI runs them.
 - **The `spectests` build tag** selects the consensus-specs reference tests (`make spectest`). A
   case runs once `testing/spectest`'s registry maps its runner or handler to code, and skips with
-  its reason until then. `make spec-pq` downloads the reference tests into `spectests/`. Without
-  them, or with ones in `spectests/` from an earlier pin, the run skips, and
-  `GEAN_REQUIRE_SPEC_TESTS=1` (as CI sets) makes that a failure.
+  its reason until then. `make spec-pq` downloads the reference tests into `spectests/`, and
+  `make devnet-pq` downloads pq-devnet-3's genesis state into `devnets/`. Without them, or with
+  ones from an earlier pin, the run skips, and `GEAN_REQUIRE_SPEC_TESTS=1` (as CI sets) makes that
+  a failure.
 - **What to run:** the `prep-commit` skill's table maps changed packages to make targets.

@@ -20,7 +20,7 @@ func TestSpec(t *testing.T) {
 	root := os.Getenv("GEAN_SPEC_TESTS_DIR")
 	stamp := ""
 	if root == "" {
-		commit, err := pinnedCommit(filepath.Join("..", "..", "pins.env"))
+		commit, err := pin(filepath.Join("..", "..", "pins.env"), "CONSENSUS_SPECS_COMMIT")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -30,10 +30,7 @@ func TestSpec(t *testing.T) {
 		root = abs
 	}
 	if problem := fixturesProblem(root, stamp); problem != "" {
-		if os.Getenv("GEAN_REQUIRE_SPEC_TESTS") == "1" {
-			t.Fatal(problem)
-		}
-		t.Skip(problem)
+		skipOrFail(t, problem)
 	}
 	supported.run(t, root, os.Stdout)
 }

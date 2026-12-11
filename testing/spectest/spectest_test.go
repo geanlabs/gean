@@ -130,18 +130,23 @@ func TestSummary(t *testing.T) {
 	}
 }
 
-func TestPinnedCommit(t *testing.T) {
+func TestPin(t *testing.T) {
 	dir := t.TempDir()
 	pins := filepath.Join(dir, "pins.env")
-	pinsFile := []byte("# comment\nCONSENSUS_SPECS_COMMIT=abc123\n")
+	pinsFile := []byte("# comment\nCONSENSUS_SPECS_COMMIT=abc123\nPQ_DEVNET_COMMIT=def456\n")
 	if err := os.WriteFile(pins, pinsFile, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := pinnedCommit(pins); err != nil || got != "abc123" {
-		t.Fatalf("pinnedCommit = %q, %v; want abc123", got, err)
+	for name, want := range map[string]string{"CONSENSUS_SPECS_COMMIT": "abc123", "PQ_DEVNET_COMMIT": "def456"} {
+		if got, err := pin(pins, name); err != nil || got != want {
+			t.Errorf("pin %s = %q, %v; want %s", name, got, err, want)
+		}
 	}
-	if _, err := pinnedCommit(filepath.Join(dir, "missing")); err == nil {
-		t.Fatal("pinnedCommit read a missing file")
+	if _, err := pin(pins, "MISSING"); err == nil {
+		t.Error("pin read a name pins.env does not set")
+	}
+	if _, err := pin(filepath.Join(dir, "missing"), "CONSENSUS_SPECS_COMMIT"); err == nil {
+		t.Error("pin read a missing file")
 	}
 }
 
