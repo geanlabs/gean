@@ -227,7 +227,11 @@ func getRandaoMix(c *types.Config, s *pq.BeaconState, epoch types.Epoch) [32]byt
 	return s.RandaoMixes[uint64(epoch)%c.EpochsPerHistoricalVector]
 }
 
-var domainBeaconProposer = [4]byte{0x00, 0x00, 0x00, 0x00}
+var (
+	domainBeaconProposer = [4]byte{0x00, 0x00, 0x00, 0x00}
+	domainBeaconAttester = [4]byte{0x01, 0x00, 0x00, 0x00}
+	domainSelectionProof = [4]byte{0x05, 0x00, 0x00, 0x00}
+)
 
 // https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/phase0/beacon-chain.md#get_seed
 func getSeed(c *types.Config, s *pq.BeaconState, epoch types.Epoch, domain [4]byte) [32]byte {
@@ -263,6 +267,19 @@ func computeShuffledIndex(c *types.Config, index, indexCount uint64, seed [32]by
 		}
 	}
 	return index
+}
+
+// https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/phase0/beacon-chain.md#compute_committee
+func computeCommittee(c *types.Config, indices []types.ValidatorIndex, seed [32]byte,
+	index, count uint64) []types.ValidatorIndex {
+	n := uint64(len(indices))
+	start := n * index / count
+	end := n * (index + 1) / count
+	committee := make([]types.ValidatorIndex, 0, end-start)
+	for i := start; i < end; i++ {
+		committee = append(committee, indices[computeShuffledIndex(c, i, n, seed)])
+	}
+	return committee
 }
 
 // https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/phase0/beacon-chain.md#block-header

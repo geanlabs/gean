@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/golang/snappy"
+	"gopkg.in/yaml.v3"
 
 	"github.com/geanlabs/gean/internal/state"
 	transition "github.com/geanlabs/gean/internal/transition/pq"
@@ -55,6 +56,26 @@ func operation[T any](file string, step func(*types.Config, *pq.BeaconState, *T)
 			return step(config, s, &op)
 		})(t, c)
 	}
+}
+
+// attestation runs process_attestation with the parent block's slot from the case's meta.yaml.
+func attestation(t *testing.T, c Case) {
+	data, err := os.ReadFile(filepath.Join(c.Dir, "meta.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var meta struct {
+		ParentSlot *types.Slot `yaml:"parent_slot"`
+	}
+	if err := yaml.Unmarshal(data, &meta); err != nil {
+		t.Fatalf("meta.yaml: %v", err)
+	}
+	if meta.ParentSlot == nil {
+		t.Fatal("meta.yaml has no parent_slot")
+	}
+	operation("attestation.ssz_snappy", func(config *types.Config, s *pq.BeaconState, a *pq.Attestation) error {
+		return transition.ProcessAttestation(config, s, a, *meta.ParentSlot)
+	})(t, c)
 }
 
 // rewards checks the deltas of each participation flag and of the inactivity penalty against the

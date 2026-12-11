@@ -52,7 +52,7 @@ func computeExitEpochAndUpdateChurn(c *types.Config, s *pq.BeaconState, exitBala
 
 // https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/gloas/beacon-chain.md#new-compute_balance_weighted_selection
 func computeBalanceWeightedSelection(c *types.Config, s *pq.BeaconState, indices []types.ValidatorIndex,
-	seed [32]byte, size int, shuffleIndices bool) ([]types.ValidatorIndex, error) {
+	seed [32]byte, size uint64, shuffleIndices bool) ([]types.ValidatorIndex, error) {
 	const maxRandomValue = 1<<16 - 1
 	total := uint64(len(indices))
 	if total == 0 {
@@ -62,7 +62,7 @@ func computeBalanceWeightedSelection(c *types.Config, s *pq.BeaconState, indices
 	copy(input[:32], seed[:])
 	var randomBytes [32]byte
 	var selected []types.ValidatorIndex
-	for i := uint64(0); len(selected) < size; i++ {
+	for i := uint64(0); uint64(len(selected)) < size; i++ {
 		offset := i % 16 * 2
 		if offset == 0 {
 			binary.LittleEndian.PutUint64(input[32:], i/16)
@@ -339,4 +339,41 @@ func ProcessWithdrawals(c *types.Config, s *pq.BeaconState) error {
 		return err
 	}
 	return updateNextWithdrawalValidatorIndex(c, s, expected.withdrawals)
+}
+
+var domainPTCAttester = [4]byte{0x0c, 0x00, 0x00, 0x00}
+
+// https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/gloas/beacon-chain.md#new-is_attestation_same_slot
+func isAttestationSameSlot(c *types.Config, s *pq.BeaconState, data *pq.AttestationData) (bool, error) {
+	if data.Slot == 0 {
+		return true, nil
+	}
+	slotRoot, err := getBlockRootAtSlot(c, s, data.Slot)
+	if err != nil {
+		return false, err
+	}
+	prevRoot, err := getBlockRootAtSlot(c, s, data.Slot-1)
+	if err != nil {
+		return false, err
+	}
+	return data.BeaconBlockRoot == slotRoot && data.BeaconBlockRoot != prevRoot, nil
+}
+
+// https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/gloas/beacon-chain.md#new-compute_ptc
+func computePTC(c *types.Config, s *pq.BeaconState, slot types.Slot) ([]types.ValidatorIndex, error) {
+	epoch := computeEpochAtSlot(c, slot)
+	var input [32 + 8]byte
+	seed := getSeed(c, s, epoch, domainPTCAttester)
+	copy(input[:32], seed[:])
+	binary.LittleEndian.PutUint64(input[32:], uint64(slot))
+	var indices []types.ValidatorIndex
+	for i := range getCommitteeCountPerSlot(c, s, epoch) {
+		indices = append(indices, getBeaconCommittee(c, s, slot, types.CommitteeIndex(i))...)
+	}
+	return computeBalanceWeightedSelection(c, s, indices, sha256.Sum256(input[:]), c.PTCSize, false)
+}
+
+// https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/gloas/beacon-chain.md#new-process_ptc_window
+func ProcessPTCWindow(c *types.Config, s *pq.BeaconState) error {
+	return fillLookaheadWindow(c, s, s.PTCWindow, computePTC)
 }
