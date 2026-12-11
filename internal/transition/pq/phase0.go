@@ -37,6 +37,11 @@ func computeStartSlotAtEpoch(c *types.Config, epoch types.Epoch) types.Slot {
 	return types.Slot(uint64(epoch) * c.SlotsPerEpoch)
 }
 
+// https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/phase0/beacon-chain.md#compute_activation_exit_epoch
+func computeActivationExitEpoch(c *types.Config, epoch types.Epoch) types.Epoch {
+	return epoch + 1 + types.Epoch(c.MaxSeedLookahead)
+}
+
 // https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/phase0/beacon-chain.md#get_current_epoch
 func getCurrentEpoch(c *types.Config, s *pq.BeaconState) types.Epoch {
 	return computeEpochAtSlot(c, s.Slot)
@@ -69,6 +74,12 @@ func isActiveValidator(v *pq.Validator, epoch types.Epoch) bool {
 	return v.ActivationEpoch <= epoch && epoch < v.ExitEpoch
 }
 
+// https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/phase0/beacon-chain.md#is_eligible_for_activation
+func isEligibleForActivation(s *pq.BeaconState, v *pq.Validator) bool {
+	return v.ActivationEligibilityEpoch <= s.FinalizedCheckpoint.Epoch &&
+		v.ActivationEpoch == types.FarFutureEpoch
+}
+
 // https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/phase0/beacon-chain.md#get_active_validator_indices
 func getActiveValidatorIndices(s *pq.BeaconState, epoch types.Epoch) []types.ValidatorIndex {
 	indices := make([]types.ValidatorIndex, 0, len(s.Validators))
@@ -89,9 +100,18 @@ func getTotalBalance(c *types.Config, s *pq.BeaconState, indices []types.Validat
 	return max(c.EffectiveBalanceIncrement, total)
 }
 
+// getTotalActiveBalance sums in one pass rather than through the active index list.
+//
 // https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/phase0/beacon-chain.md#get_total_active_balance
 func getTotalActiveBalance(c *types.Config, s *pq.BeaconState) types.Gwei {
-	return getTotalBalance(c, s, getActiveValidatorIndices(s, getCurrentEpoch(c, s)))
+	epoch := getCurrentEpoch(c, s)
+	var total types.Gwei
+	for i := range s.Validators {
+		if isActiveValidator(&s.Validators[i], epoch) {
+			total += s.Validators[i].EffectiveBalance
+		}
+	}
+	return max(c.EffectiveBalanceIncrement, total)
 }
 
 // https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/phase0/beacon-chain.md#increase_balance
