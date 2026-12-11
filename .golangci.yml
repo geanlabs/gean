@@ -6,6 +6,9 @@ version: "2"
 
 run:
   go: "1.26"
+  # Lint the reference-test handlers too.
+  build-tags:
+    - spectests
 
 linters:
   default: none
