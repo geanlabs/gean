@@ -44,6 +44,10 @@ type Config struct {
 	EpochsPerHistoricalVector               uint64
 	MinSeedLookahead                        uint64
 	ShuffleRoundCount                       uint64
+	MaxWithdrawalsPerPayload                uint64
+	MaxValidatorsPerWithdrawalsSweep        uint64
+	MaxPendingPartialsPerWithdrawalsSweep   uint64
+	MaxBuildersPerWithdrawalsSweep          uint64
 }
 
 type scheduledFork struct {
@@ -95,6 +99,10 @@ func ParseConfig(data []byte) (*Config, error) {
 		{"EPOCHS_PER_HISTORICAL_VECTOR", &c.EpochsPerHistoricalVector},
 		{"MIN_SEED_LOOKAHEAD", &c.MinSeedLookahead},
 		{"SHUFFLE_ROUND_COUNT", &c.ShuffleRoundCount},
+		{"MAX_WITHDRAWALS_PER_PAYLOAD", &c.MaxWithdrawalsPerPayload},
+		{"MAX_VALIDATORS_PER_WITHDRAWALS_SWEEP", &c.MaxValidatorsPerWithdrawalsSweep},
+		{"MAX_PENDING_PARTIALS_PER_WITHDRAWALS_SWEEP", &c.MaxPendingPartialsPerWithdrawalsSweep},
+		{"MAX_BUILDERS_PER_WITHDRAWALS_SWEEP", &c.MaxBuildersPerWithdrawalsSweep},
 	} {
 		value, ok := p.values[v.name].(uint64)
 		if !ok {

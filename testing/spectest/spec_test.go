@@ -17,29 +17,31 @@ var supported = registry{
 	forks: []string{"pq"},
 	handlers: map[string]func(*testing.T, Case){
 		"ssz_static": sszStatic,
-		"epoch_processing/justification_and_finalization": epochProcessing(
+		"epoch_processing/justification_and_finalization": processing(
 			transition.ProcessJustificationAndFinalization),
-		"epoch_processing/inactivity_updates":    epochProcessing(transition.ProcessInactivityUpdates),
-		"epoch_processing/rewards_and_penalties": epochProcessing(transition.ProcessRewardsAndPenalties),
-		"epoch_processing/participation_flag_updates": epochProcessing(
+		"epoch_processing/inactivity_updates":    processing(transition.ProcessInactivityUpdates),
+		"epoch_processing/rewards_and_penalties": processing(transition.ProcessRewardsAndPenalties),
+		"epoch_processing/participation_flag_updates": processing(
 			func(_ *types.Config, s *pq.BeaconState) error {
 				transition.ProcessParticipationFlagUpdates(s)
 				return nil
 			}),
-		"epoch_processing/registry_updates":            epochProcessing(transition.ProcessRegistryUpdates),
-		"epoch_processing/slashings":                   epochProcessing(transition.ProcessSlashings),
-		"epoch_processing/effective_balance_updates":   epochProcessing(transition.ProcessEffectiveBalanceUpdates),
-		"epoch_processing/pending_consolidations":      epochProcessing(infallible(transition.ProcessPendingConsolidations)),
-		"epoch_processing/slashings_reset":             epochProcessing(infallible(transition.ProcessSlashingsReset)),
-		"epoch_processing/randao_mixes_reset":          epochProcessing(infallible(transition.ProcessRandaoMixesReset)),
-		"epoch_processing/historical_summaries_update": epochProcessing(transition.ProcessHistoricalSummariesUpdate),
-		"epoch_processing/proposer_lookahead":          epochProcessing(transition.ProcessProposerLookahead),
-		"epoch_processing/builder_pending_payments":    epochProcessing(infallible(transition.ProcessBuilderPendingPayments)),
-		"rewards": rewards,
+		"epoch_processing/registry_updates":            processing(transition.ProcessRegistryUpdates),
+		"epoch_processing/slashings":                   processing(transition.ProcessSlashings),
+		"epoch_processing/effective_balance_updates":   processing(transition.ProcessEffectiveBalanceUpdates),
+		"epoch_processing/pending_consolidations":      processing(infallible(transition.ProcessPendingConsolidations)),
+		"epoch_processing/slashings_reset":             processing(infallible(transition.ProcessSlashingsReset)),
+		"epoch_processing/randao_mixes_reset":          processing(infallible(transition.ProcessRandaoMixesReset)),
+		"epoch_processing/historical_summaries_update": processing(transition.ProcessHistoricalSummariesUpdate),
+		"epoch_processing/proposer_lookahead":          processing(transition.ProcessProposerLookahead),
+		"epoch_processing/builder_pending_payments":    processing(infallible(transition.ProcessBuilderPendingPayments)),
+		"operations/block_header":                      operation("block.ssz_snappy", transition.ProcessBlockHeader),
+		"operations/withdrawals":                       processing(transition.ProcessWithdrawals),
+		"rewards":                                      rewards,
 	},
 }
 
-// infallible adapts a step that cannot fail to epochProcessing.
+// infallible adapts a step that cannot fail to processing.
 func infallible(step func(*types.Config, *pq.BeaconState)) func(*types.Config, *pq.BeaconState) error {
 	return func(c *types.Config, s *pq.BeaconState) error {
 		step(c, s)

@@ -264,3 +264,39 @@ func computeShuffledIndex(c *types.Config, index, indexCount uint64, seed [32]by
 	}
 	return index
 }
+
+// https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/phase0/beacon-chain.md#block-header
+func ProcessBlockHeader(c *types.Config, s *pq.BeaconState, block *pq.BeaconBlock) error {
+	if block.Slot != s.Slot {
+		return fmt.Errorf("block slot %d at state slot %d", block.Slot, s.Slot)
+	}
+	if block.Slot <= s.LatestBlockHeader.Slot {
+		return fmt.Errorf("block slot %d is not after the latest block's %d", block.Slot, s.LatestBlockHeader.Slot)
+	}
+	if proposer := getBeaconProposerIndex(c, s); block.ProposerIndex != proposer {
+		return fmt.Errorf("block proposer %d, want %d", block.ProposerIndex, proposer)
+	}
+	parentRoot, err := c.SSZ().HashTreeRoot(&s.LatestBlockHeader)
+	if err != nil {
+		return err
+	}
+	if block.ParentRoot != parentRoot {
+		return fmt.Errorf("block parent root %x, want %x", block.ParentRoot, parentRoot)
+	}
+	bodyRoot, err := c.SSZ().HashTreeRoot(&block.Body)
+	if err != nil {
+		return err
+	}
+	// The state root stays zero until the next process_slot fills it in, as a state cannot contain
+	// its own root.
+	s.LatestBlockHeader = pq.BeaconBlockHeader{
+		Slot:          block.Slot,
+		ProposerIndex: block.ProposerIndex,
+		ParentRoot:    block.ParentRoot,
+		BodyRoot:      bodyRoot,
+	}
+	if s.Validators[block.ProposerIndex].Slashed {
+		return fmt.Errorf("proposer %d is slashed", block.ProposerIndex)
+	}
+	return nil
+}
