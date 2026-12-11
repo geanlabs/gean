@@ -39,7 +39,6 @@ subpackage (`transition/pq`) and the parent package holds what forks share; the 
 make build            # bin/gean
 make test             # unit tests
 make lint             # go vet and golangci-lint
-make vet              # go vet the spectests build
 make fmt              # gofmt
 make loc              # lines of code per package; BASE=origin/pq compares
 make spec-pq          # download the reference tests for the pin (needs gh)

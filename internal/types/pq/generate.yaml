@@ -1,0 +1,100 @@
+package: github.com/geanlabs/gean/internal/types/pq
+output: block_ssz.go
+types:
+  - Checkpoint
+  - AttestationData
+  - Attestation
+  - SingleAttestation
+  - IndexedAttestation
+  - AttesterSlashing
+  - AggregateAndProof
+  - SignedAggregateAndProof
+  - Eth1Data
+  - BeaconBlockHeader
+  - SignedBeaconBlockHeader
+  - ProposerSlashing
+  - DepositData
+  - DepositMessage
+  - Deposit
+  - BeaconBlockBody
+  - BeaconBlock
+  - SignedBeaconBlock
+  - PayloadAttestationData
+  - PayloadAttestationMessage
+  - Fork
+  - ForkData
+  - SigningData
+  - name: Withdrawal
+    output: execution_ssz.go
+  - name: ExecutionPayload
+    output: execution_ssz.go
+  - name: ExecutionPayloadBid
+    output: execution_ssz.go
+  - name: SignedExecutionPayloadBid
+    output: execution_ssz.go
+  - name: ExecutionPayloadEnvelope
+    output: execution_ssz.go
+  - name: SignedExecutionPayloadEnvelope
+    output: execution_ssz.go
+  - name: NewPayloadRequest
+    output: execution_ssz.go
+  - name: DepositRequest
+    output: execution_ssz.go
+  - name: WithdrawalRequest
+    output: execution_ssz.go
+  - name: ConsolidationRequest
+    output: execution_ssz.go
+  - name: BuilderDepositRequest
+    output: execution_ssz.go
+  - name: BuilderExitRequest
+    output: execution_ssz.go
+  - name: ValidatorPreregistrationRequest
+    output: execution_ssz.go
+  - name: BuilderPreregistrationRequest
+    output: execution_ssz.go
+  - name: VoluntaryExitRequest
+    output: execution_ssz.go
+  - name: ExecutionRequests
+    output: execution_ssz.go
+  - name: Validator
+    output: state_ssz.go
+  - name: Builder
+    output: state_ssz.go
+  - name: HistoricalSummary
+    output: state_ssz.go
+  - name: PendingDeposit
+    output: state_ssz.go
+  - name: PendingPartialWithdrawal
+    output: state_ssz.go
+  - name: PendingConsolidation
+    output: state_ssz.go
+  - name: BuilderPendingWithdrawal
+    output: state_ssz.go
+  - name: BuilderPendingPayment
+    output: state_ssz.go
+  - name: ValidatorPreregistration
+    output: state_ssz.go
+  - name: BuilderPreregistration
+    output: state_ssz.go
+  - name: BeaconState
+    output: state_ssz.go
+  - name: DataColumnsByRootIdentifier
+    output: network_ssz.go
+  - name: DataColumnSidecar
+    output: network_ssz.go
+  - name: MatrixEntry
+    output: network_ssz.go
+  - name: PartialDataColumnGroupID
+    output: network_ssz.go
+  - name: PartialDataColumnPartsMetadata
+    output: network_ssz.go
+  - name: PartialDataColumnSidecar
+    output: network_ssz.go
+  - name: ProposerPreferences
+    output: network_ssz.go
+  - name: SignedProposerPreferences
+    output: network_ssz.go
+  - name: Eth1Block
+    output: network_ssz.go
+  - name: PowBlock
+    output: network_ssz.go
