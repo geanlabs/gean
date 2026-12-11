@@ -6,12 +6,28 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	transition "github.com/geanlabs/gean/internal/transition/pq"
+	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/pq"
 )
 
 // supported is what gean runs. A case with no handler here skips as not implemented.
 var supported = registry{
-	forks:    []string{"pq"},
-	handlers: map[string]func(*testing.T, Case){"ssz_static": sszStatic},
+	forks: []string{"pq"},
+	handlers: map[string]func(*testing.T, Case){
+		"ssz_static": sszStatic,
+		"epoch_processing/justification_and_finalization": epochProcessing(
+			transition.ProcessJustificationAndFinalization),
+		"epoch_processing/inactivity_updates":    epochProcessing(transition.ProcessInactivityUpdates),
+		"epoch_processing/rewards_and_penalties": epochProcessing(transition.ProcessRewardsAndPenalties),
+		"epoch_processing/participation_flag_updates": epochProcessing(
+			func(_ *types.Config, s *pq.BeaconState) error {
+				transition.ProcessParticipationFlagUpdates(s)
+				return nil
+			}),
+		"rewards": rewards,
+	},
 }
 
 // TestSpec runs the reference tests in spectests/, which make spec-pq downloads and stamps with the
