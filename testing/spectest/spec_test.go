@@ -26,16 +26,25 @@ var supported = registry{
 				transition.ProcessParticipationFlagUpdates(s)
 				return nil
 			}),
-		"epoch_processing/registry_updates":          epochProcessing(transition.ProcessRegistryUpdates),
-		"epoch_processing/slashings":                 epochProcessing(transition.ProcessSlashings),
-		"epoch_processing/effective_balance_updates": epochProcessing(transition.ProcessEffectiveBalanceUpdates),
-		"epoch_processing/pending_consolidations": epochProcessing(
-			func(c *types.Config, s *pq.BeaconState) error {
-				transition.ProcessPendingConsolidations(c, s)
-				return nil
-			}),
+		"epoch_processing/registry_updates":            epochProcessing(transition.ProcessRegistryUpdates),
+		"epoch_processing/slashings":                   epochProcessing(transition.ProcessSlashings),
+		"epoch_processing/effective_balance_updates":   epochProcessing(transition.ProcessEffectiveBalanceUpdates),
+		"epoch_processing/pending_consolidations":      epochProcessing(infallible(transition.ProcessPendingConsolidations)),
+		"epoch_processing/slashings_reset":             epochProcessing(infallible(transition.ProcessSlashingsReset)),
+		"epoch_processing/randao_mixes_reset":          epochProcessing(infallible(transition.ProcessRandaoMixesReset)),
+		"epoch_processing/historical_summaries_update": epochProcessing(transition.ProcessHistoricalSummariesUpdate),
+		"epoch_processing/proposer_lookahead":          epochProcessing(transition.ProcessProposerLookahead),
+		"epoch_processing/builder_pending_payments":    epochProcessing(infallible(transition.ProcessBuilderPendingPayments)),
 		"rewards": rewards,
 	},
+}
+
+// infallible adapts a step that cannot fail to epochProcessing.
+func infallible(step func(*types.Config, *pq.BeaconState)) func(*types.Config, *pq.BeaconState) error {
+	return func(c *types.Config, s *pq.BeaconState) error {
+		step(c, s)
+		return nil
+	}
 }
 
 // TestSpec runs the reference tests in spectests/, which make spec-pq downloads and stamps with the

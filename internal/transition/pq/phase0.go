@@ -4,6 +4,8 @@
 package pq
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	"math"
 
@@ -205,4 +207,60 @@ func weighJustificationAndFinalization(c *types.Config, s *pq.BeaconState, total
 		s.FinalizedCheckpoint = oldCurrentJustified
 	}
 	return nil
+}
+
+// https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/phase0/beacon-chain.md#slashings-balances-updates
+func ProcessSlashingsReset(c *types.Config, s *pq.BeaconState) {
+	nextEpoch := uint64(getCurrentEpoch(c, s)) + 1
+	s.Slashings[nextEpoch%c.EpochsPerSlashingsVector] = 0
+}
+
+// https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/phase0/beacon-chain.md#randao-mixes-updates
+func ProcessRandaoMixesReset(c *types.Config, s *pq.BeaconState) {
+	currentEpoch := getCurrentEpoch(c, s)
+	nextEpoch := uint64(currentEpoch) + 1
+	s.RandaoMixes[nextEpoch%c.EpochsPerHistoricalVector] = getRandaoMix(c, s, currentEpoch)
+}
+
+// https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/phase0/beacon-chain.md#get_randao_mix
+func getRandaoMix(c *types.Config, s *pq.BeaconState, epoch types.Epoch) [32]byte {
+	return s.RandaoMixes[uint64(epoch)%c.EpochsPerHistoricalVector]
+}
+
+var domainBeaconProposer = [4]byte{0x00, 0x00, 0x00, 0x00}
+
+// https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/phase0/beacon-chain.md#get_seed
+func getSeed(c *types.Config, s *pq.BeaconState, epoch types.Epoch, domain [4]byte) [32]byte {
+	// Adding EPOCHS_PER_HISTORICAL_VECTOR keeps the subtraction from underflowing near genesis.
+	mix := getRandaoMix(c, s, epoch+types.Epoch(c.EpochsPerHistoricalVector-c.MinSeedLookahead-1))
+	var input [4 + 8 + 32]byte
+	copy(input[:4], domain[:])
+	binary.LittleEndian.PutUint64(input[4:12], uint64(epoch))
+	copy(input[12:], mix[:])
+	return sha256.Sum256(input[:])
+}
+
+// computeShuffledIndex runs the swap-or-not rounds on index alone. The spec writes it as one entry
+// of compute_shuffled_permutation, which gives the same position but shuffles every index to find
+// it. Callers pass an index below indexCount, as the spec asserts.
+//
+// https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/phase0/beacon-chain.md#compute_shuffled_index
+func computeShuffledIndex(c *types.Config, index, indexCount uint64, seed [32]byte) uint64 {
+	// The source hash takes the bucket as 4 bytes. Positions are below VALIDATOR_REGISTRY_LIMIT,
+	// 2**40, so the bucket fits; it is written as 8 bytes and the low 4 hashed.
+	var input [32 + 1 + 8]byte
+	copy(input[:32], seed[:])
+	for round := range c.ShuffleRoundCount {
+		input[32] = byte(round)
+		pivotHash := sha256.Sum256(input[:33])
+		pivot := binary.LittleEndian.Uint64(pivotHash[:8]) % indexCount
+		flip := (pivot + indexCount - index) % indexCount
+		position := max(index, flip)
+		binary.LittleEndian.PutUint64(input[33:], position/256)
+		source := sha256.Sum256(input[:37])
+		if source[(position%256)/8]>>(position%8)&1 == 1 {
+			index = flip
+		}
+	}
+	return index
 }

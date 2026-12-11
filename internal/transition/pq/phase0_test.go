@@ -1,6 +1,8 @@
 package pq
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
 	"slices"
 	"testing"
 
@@ -21,5 +23,21 @@ func TestGetEligibleValidatorIndicesSlashedBoundary(t *testing.T) {
 	}
 	if got := getEligibleValidatorIndices(c, s); !slices.Equal(got, []types.ValidatorIndex{1}) {
 		t.Errorf("eligible %v, want [1]", got)
+	}
+}
+
+// get_seed reads the mix MIN_SEED_LOOKAHEAD + 1 epochs back. The reference tests hold the same mix in
+// every entry, so they cannot tell which entry it reads.
+func TestGetSeedMixEpoch(t *testing.T) {
+	c := &types.Config{EpochsPerHistoricalVector: 8, MinSeedLookahead: 1}
+	s := &pq.BeaconState{RandaoMixes: make([][32]byte, 8)}
+	for i := range s.RandaoMixes {
+		s.RandaoMixes[i][0] = byte(i)
+	}
+	var input [4 + 8 + 32]byte
+	binary.LittleEndian.PutUint64(input[4:12], 1)
+	input[12] = 7 // epoch 1 reads the mix of epoch -1, entry 7
+	if got, want := getSeed(c, s, 1, domainBeaconProposer), sha256.Sum256(input[:]); got != want {
+		t.Errorf("seed %x, want %x", got, want)
 	}
 }
