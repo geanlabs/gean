@@ -8,3 +8,6 @@ bin/
 # make spec-pq's reference tests and its download directory
 spectests/
 spectests.download/
+
+# make devnet-pq's devnet files
+devnets/
