@@ -22,3 +22,19 @@ func ProcessProposerLookahead(c *types.Config, s *pq.BeaconState) error {
 	copy(s.ProposerLookahead[lastEpochStart:], proposers)
 	return nil
 }
+
+// fillLookaheadWindow shifts out a window's first epoch of per-slot entries and computes the
+// entries of the epoch MIN_SEED_LOOKAHEAD + 1 ahead, as the PTC and aggregation committee
+// windows do.
+func fillLookaheadWindow[T any](c *types.Config, s *pq.BeaconState, window []T,
+	compute func(*types.Config, *pq.BeaconState, types.Slot) (T, error)) error {
+	lastEpoch := window[copy(window, window[c.SlotsPerEpoch:]):]
+	startSlot := computeStartSlotAtEpoch(c, getCurrentEpoch(c, s)+types.Epoch(c.MinSeedLookahead)+1)
+	for i := range c.SlotsPerEpoch {
+		var err error
+		if lastEpoch[i], err = compute(c, s, startSlot+types.Slot(i)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
