@@ -1,4 +1,4 @@
-.PHONY: build clean docker-build fmt generate help lint loc presets spec-pq spectest test
+.PHONY: build clean devnet-pq docker-build fmt generate help lint loc presets spec-pq spectest test
 
 include pins.env
 
@@ -28,7 +28,7 @@ docker-build: ## Build the Docker image DOCKER_IMAGE:DOCKER_TAG
 test: ## Run unit tests
 	go test ./... -v -count=1
 
-spectest: ## Run the reference tests in spectests/ (make spec-pq) or GEAN_SPEC_TESTS_DIR
+spectest: ## Run the reference tests (make spec-pq, or GEAN_SPEC_TESTS_DIR) and devnet checks
 	go test -tags spectests ./testing/spectest/ -count=1 -v
 
 # consensus-specs' CI generates the reference tests for a commit, one tarball per preset, in the
@@ -39,7 +39,7 @@ SPEC_TESTS_API := repos/ethereum/consensus-specs/actions
 
 spec-pq: $(SPEC_TESTS_STAMP) ## Download the reference tests into spectests/ (needs gh)
 
-$(SPEC_TESTS_STAMP): pins.env
+$(SPEC_TESTS_STAMP):
 	@set -e; \
 	run=$(SPEC_TESTS_API)/runs/$(CONSENSUS_SPECS_RUN); \
 	sha=$$(gh api $$run --jq .head_sha); \
@@ -71,6 +71,22 @@ $(SPEC_TESTS_STAMP): pins.env
 	mv spectests.download/tests spectests
 	rm -rf spectests.download
 	touch $@
+
+# pq-devnet-3's genesis state, from the ethpandaops/pq-devnets commit pins.env names. It is 13 MB,
+# too large to commit; the devnet's config and genesis_validators_root are in
+# internal/types/testdata. A stamp names its own pin, so a change to the other pin in pins.env
+# downloads nothing.
+DEVNET_DIR := devnets/pq-devnet-3
+DEVNET_URL := https://raw.githubusercontent.com/ethpandaops/pq-devnets/$(PQ_DEVNET_COMMIT)/network-configs/devnet-3/metadata
+DEVNET_STAMP := $(DEVNET_DIR)/.commit-$(PQ_DEVNET_COMMIT)
+
+devnet-pq: $(DEVNET_STAMP) ## Download pq-devnet-3's genesis state into devnets/
+
+$(DEVNET_STAMP):
+	@rm -rf $(DEVNET_DIR)
+	@curl --fail --silent --show-error --location --create-dirs \
+		--output $(DEVNET_DIR)/genesis.ssz $(DEVNET_URL)/genesis.ssz
+	@touch $@
 
 ##@ Code
 

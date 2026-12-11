@@ -2,9 +2,9 @@ package types
 
 import "testing"
 
-func TestLoadPreset(t *testing.T) {
+func TestEncoder(t *testing.T) {
 	for _, name := range []string{"minimal", "mainnet"} {
-		if _, err := LoadPreset(name); err != nil {
+		if _, err := Encoder(name); err != nil {
 			t.Errorf("%s: %v", name, err)
 		}
 	}

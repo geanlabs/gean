@@ -209,18 +209,27 @@ func (s *summary) String() string {
 		passed, failed, skippedTotal, b.String())
 }
 
-// pinnedCommit reads CONSENSUS_SPECS_COMMIT from the pins.env at path.
-func pinnedCommit(path string) (string, error) {
+// pin reads name's value from the pins.env at path.
+func pin(path, name string) (string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return "", err
 	}
 	for line := range strings.Lines(string(data)) {
-		if v, ok := strings.CutPrefix(strings.TrimSpace(line), "CONSENSUS_SPECS_COMMIT="); ok {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(line), name+"="); ok {
 			return v, nil
 		}
 	}
-	return "", fmt.Errorf("no CONSENSUS_SPECS_COMMIT in %s", path)
+	return "", fmt.Errorf("no %s in %s", name, path)
+}
+
+// skipOrFail skips a test whose downloaded files are missing, or fails it when CI requires them.
+func skipOrFail(t *testing.T, problem string) {
+	t.Helper()
+	if os.Getenv("GEAN_REQUIRE_SPEC_TESTS") == "1" {
+		t.Fatal(problem)
+	}
+	t.Skip(problem)
 }
 
 // fixturesProblem says why root holds no usable reference tests, or returns "". With a non-empty

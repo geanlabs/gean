@@ -7,6 +7,9 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
+
+	dynssz "github.com/pk910/dynamic-ssz"
 )
 
 // presets holds the preset files of the forks PQ builds on, as make presets copies them from the
@@ -15,9 +18,36 @@ import (
 //go:embed presets
 var presets embed.FS
 
-// LoadPreset reads the preset called name, minimal or mainnet, mapping each name it sets, such as
-// SLOTS_PER_EPOCH, to its uint64 value: the spec values dynssz.NewDynSsz takes.
-func LoadPreset(name string) (map[string]any, error) {
+// Encoder encodes, decodes and hashes containers with the sizes of the preset called name, minimal
+// or mainnet.
+func Encoder(name string) (*dynssz.DynSsz, error) {
+	all, err := encoders()
+	if err != nil {
+		return nil, err
+	}
+	encoder, ok := all[name]
+	if !ok {
+		return nil, fmt.Errorf("no preset %q", name)
+	}
+	return encoder, nil
+}
+
+// encoders builds one encoder per preset, once, as each caches what it learns about the types.
+var encoders = sync.OnceValues(func() (map[string]*dynssz.DynSsz, error) {
+	all := map[string]*dynssz.DynSsz{}
+	for _, name := range []string{"minimal", "mainnet"} {
+		preset, err := loadPreset(name)
+		if err != nil {
+			return nil, err
+		}
+		all[name] = dynssz.NewDynSsz(preset)
+	}
+	return all, nil
+})
+
+// loadPreset reads the preset called name, mapping each name it sets, such as SLOTS_PER_EPOCH, to
+// its uint64 value: the spec values dynssz.NewDynSsz takes.
+func loadPreset(name string) (map[string]any, error) {
 	dir := path.Join("presets", name)
 	files, err := presets.ReadDir(dir)
 	if err != nil {

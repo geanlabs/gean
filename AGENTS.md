@@ -43,6 +43,7 @@ make fmt              # gofmt
 make loc              # lines of code per package; BASE=origin/pq compares
 make spec-pq          # download the reference tests for the pin (needs gh)
 make spectest         # run them
+make devnet-pq        # download pq-devnet-3's genesis state, which make spectest also checks
 go test ./internal/core/protoarray/ -run TestName -count=1   # one test
 ```
 
