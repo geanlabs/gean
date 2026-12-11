@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/geanlabs/gean/internal/types"
@@ -132,4 +133,210 @@ func ProcessBuilderPendingPayments(c *types.Config, s *pq.BeaconState) {
 	}
 	copy(s.BuilderPendingPayments, s.BuilderPendingPayments[c.SlotsPerEpoch:])
 	clear(s.BuilderPendingPayments[c.SlotsPerEpoch:])
+}
+
+// builderIndexFlag is BUILDER_INDEX_FLAG, set on a withdrawal's validator index when it pays a
+// builder.
+const builderIndexFlag = 1 << 40
+
+// https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/gloas/beacon-chain.md#new-is_builder_index
+func isBuilderIndex(index types.ValidatorIndex) bool {
+	return index&builderIndexFlag != 0
+}
+
+// https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/gloas/beacon-chain.md#new-convert_builder_index_to_validator_index
+func convertBuilderIndexToValidatorIndex(index types.BuilderIndex) types.ValidatorIndex {
+	return types.ValidatorIndex(index | builderIndexFlag)
+}
+
+// https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/gloas/beacon-chain.md#new-convert_validator_index_to_builder_index
+func convertValidatorIndexToBuilderIndex(index types.ValidatorIndex) types.BuilderIndex {
+	return types.BuilderIndex(index &^ builderIndexFlag)
+}
+
+// getBuilderWithdrawals returns withdrawals with the builders' pending withdrawals appended, and
+// how many it took.
+//
+// https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/gloas/beacon-chain.md#new-get_builder_withdrawals
+func getBuilderWithdrawals(c *types.Config, s *pq.BeaconState, withdrawals []pq.Withdrawal) ([]pq.Withdrawal, uint64) {
+	var processed uint64
+	for _, pending := range s.BuilderPendingWithdrawals {
+		if uint64(len(withdrawals)) >= c.MaxWithdrawalsPerPayload-1 {
+			break
+		}
+		withdrawals = append(withdrawals, pq.Withdrawal{
+			Index:          withdrawalIndex(s, withdrawals),
+			ValidatorIndex: convertBuilderIndexToValidatorIndex(pending.BuilderIndex),
+			Address:        pending.FeeRecipient,
+			Amount:         pending.Amount,
+		})
+		processed++
+	}
+	return withdrawals, processed
+}
+
+// https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/gloas/beacon-chain.md#new-get_builder_balance_after_withdrawals
+func getBuilderBalanceAfterWithdrawals(
+	s *pq.BeaconState, index types.BuilderIndex, withdrawals []pq.Withdrawal,
+) (types.Gwei, error) {
+	validatorIndex := convertBuilderIndexToValidatorIndex(index)
+	var withdrawn types.Gwei
+	for _, w := range withdrawals {
+		if w.ValidatorIndex == validatorIndex {
+			var err error
+			if withdrawn, err = checkedAdd(withdrawn, w.Amount, "builder withdrawals"); err != nil {
+				return 0, err
+			}
+		}
+	}
+	balance := s.Builders[index].Balance
+	return balance - min(withdrawn, balance), nil
+}
+
+// getBuildersSweepWithdrawals returns withdrawals with the builder sweep's appended, and how many
+// builders it swept.
+//
+// https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/gloas/beacon-chain.md#new-get_builders_sweep_withdrawals
+func getBuildersSweepWithdrawals(
+	c *types.Config, s *pq.BeaconState, withdrawals []pq.Withdrawal,
+) ([]pq.Withdrawal, uint64, error) {
+	epoch := getCurrentEpoch(c, s)
+	count := types.BuilderIndex(len(s.Builders))
+	builderIndex := s.NextWithdrawalBuilderIndex
+	var processed uint64
+	for range min(uint64(count), c.MaxBuildersPerWithdrawalsSweep) {
+		if uint64(len(withdrawals)) >= c.MaxWithdrawalsPerPayload-1 {
+			break
+		}
+		if builderIndex >= count {
+			return nil, 0, fmt.Errorf("next withdrawal builder %d out of range of %d", builderIndex, count)
+		}
+		builder := &s.Builders[builderIndex]
+		balance, err := getBuilderBalanceAfterWithdrawals(s, builderIndex, withdrawals)
+		if err != nil {
+			return nil, 0, err
+		}
+		if builder.WithdrawableEpoch <= epoch && balance > 0 {
+			withdrawals = append(withdrawals, pq.Withdrawal{
+				Index:          withdrawalIndex(s, withdrawals),
+				ValidatorIndex: convertBuilderIndexToValidatorIndex(builderIndex),
+				Address:        builder.ExecutionAddress,
+				Amount:         balance,
+			})
+		}
+		builderIndex = (builderIndex + 1) % count
+		processed++
+	}
+	return withdrawals, processed, nil
+}
+
+// expectedWithdrawals is the spec's ExpectedWithdrawals without the validator sweep's count,
+// which nothing reads.
+//
+// https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/gloas/beacon-chain.md#expectedwithdrawals
+type expectedWithdrawals struct {
+	withdrawals                 []pq.Withdrawal
+	processedBuilderWithdrawals uint64
+	processedPartialWithdrawals uint64
+	processedBuildersSweep      uint64
+}
+
+// Each step before the validator sweep stops once there are MAX_WITHDRAWALS_PER_PAYLOAD - 1
+// withdrawals, so the spec's asserts on prior_withdrawals always hold and are left out.
+//
+// https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/gloas/beacon-chain.md#modified-get_expected_withdrawals
+func getExpectedWithdrawals(c *types.Config, s *pq.BeaconState) (expectedWithdrawals, error) {
+	withdrawals := make([]pq.Withdrawal, 0, c.MaxWithdrawalsPerPayload)
+	withdrawals, builderWithdrawals := getBuilderWithdrawals(c, s, withdrawals)
+	withdrawals, partialWithdrawals, err := getPendingPartialWithdrawals(c, s, withdrawals)
+	if err != nil {
+		return expectedWithdrawals{}, err
+	}
+	withdrawals, buildersSweep, err := getBuildersSweepWithdrawals(c, s, withdrawals)
+	if err != nil {
+		return expectedWithdrawals{}, err
+	}
+	if withdrawals, err = getValidatorsSweepWithdrawals(c, s, withdrawals); err != nil {
+		return expectedWithdrawals{}, err
+	}
+	// The spec counts the index up once per withdrawal, which overflows exactly when this does.
+	if _, err := checkedAdd(s.NextWithdrawalIndex, types.WithdrawalIndex(len(withdrawals)), "withdrawal index"); err != nil {
+		return expectedWithdrawals{}, err
+	}
+	return expectedWithdrawals{
+		withdrawals:                 withdrawals,
+		processedBuilderWithdrawals: builderWithdrawals,
+		processedPartialWithdrawals: partialWithdrawals,
+		processedBuildersSweep:      buildersSweep,
+	}, nil
+}
+
+// withdrawalIndex is the index of the next withdrawal after withdrawals: the spec passes it from
+// step to step, adding one per withdrawal, so it is always next_withdrawal_index plus the count.
+// getExpectedWithdrawals checks the final sum for overflow.
+func withdrawalIndex(s *pq.BeaconState, withdrawals []pq.Withdrawal) types.WithdrawalIndex {
+	return s.NextWithdrawalIndex + types.WithdrawalIndex(len(withdrawals))
+}
+
+// https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/gloas/beacon-chain.md#modified-apply_withdrawals
+func applyWithdrawals(s *pq.BeaconState, withdrawals []pq.Withdrawal) error {
+	for _, w := range withdrawals {
+		if !isBuilderIndex(w.ValidatorIndex) {
+			decreaseBalance(s, w.ValidatorIndex, w.Amount)
+			continue
+		}
+		index := convertValidatorIndexToBuilderIndex(w.ValidatorIndex)
+		if uint64(index) >= uint64(len(s.Builders)) {
+			return fmt.Errorf("withdrawal for unknown builder %d", index)
+		}
+		builder := &s.Builders[index]
+		builder.Balance -= min(w.Amount, builder.Balance)
+	}
+	return nil
+}
+
+// https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/gloas/beacon-chain.md#new-update_payload_expected_withdrawals
+func updatePayloadExpectedWithdrawals(s *pq.BeaconState, withdrawals []pq.Withdrawal) {
+	s.PayloadExpectedWithdrawals = withdrawals
+}
+
+// https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/gloas/beacon-chain.md#new-update_builder_pending_withdrawals
+func updateBuilderPendingWithdrawals(s *pq.BeaconState, processed uint64) {
+	s.BuilderPendingWithdrawals = s.BuilderPendingWithdrawals[processed:]
+}
+
+// https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/gloas/beacon-chain.md#new-update_next_withdrawal_builder_index
+func updateNextWithdrawalBuilderIndex(s *pq.BeaconState, processed uint64) error {
+	if len(s.Builders) == 0 {
+		return nil
+	}
+	next, err := checkedAdd(s.NextWithdrawalBuilderIndex, types.BuilderIndex(processed), "next withdrawal builder index")
+	if err != nil {
+		return err
+	}
+	s.NextWithdrawalBuilderIndex = next % types.BuilderIndex(len(s.Builders))
+	return nil
+}
+
+// https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/gloas/beacon-chain.md#modified-process_withdrawals
+func ProcessWithdrawals(c *types.Config, s *pq.BeaconState) error {
+	// The parent block's payload was not revealed.
+	if s.LatestBlockHash != s.LatestExecutionPayloadBid.BlockHash {
+		return nil
+	}
+	expected, err := getExpectedWithdrawals(c, s)
+	if err != nil {
+		return err
+	}
+	if err := applyWithdrawals(s, expected.withdrawals); err != nil {
+		return err
+	}
+	updateNextWithdrawalIndex(s, expected.withdrawals)
+	updatePayloadExpectedWithdrawals(s, expected.withdrawals)
+	updateBuilderPendingWithdrawals(s, expected.processedBuilderWithdrawals)
+	updatePendingPartialWithdrawals(s, expected.processedPartialWithdrawals)
+	if err := updateNextWithdrawalBuilderIndex(s, expected.processedBuildersSweep); err != nil {
+		return err
+	}
+	return updateNextWithdrawalValidatorIndex(c, s, expected.withdrawals)
 }

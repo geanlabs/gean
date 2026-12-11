@@ -21,10 +21,10 @@ import (
 	"github.com/geanlabs/gean/internal/types/pq"
 )
 
-// epochProcessing returns the handler that runs step on a case's pre and checks the result
-// against post, or that step fails where the case has no post. A case's pre_epoch and post_epoch
-// belong to the whole epoch transition, which these handlers do not run.
-func epochProcessing(step func(*types.Config, *pq.BeaconState) error) func(*testing.T, Case) {
+// processing returns the handler that runs step on a case's pre and checks the result against
+// post, or that step fails where the case has no post. An epoch_processing case's pre_epoch and
+// post_epoch belong to the whole epoch transition, which these handlers do not run.
+func processing(step func(*types.Config, *pq.BeaconState) error) func(*testing.T, Case) {
 	return func(t *testing.T, c Case) {
 		config := caseConfig(t, c)
 		s := readState(t, config, filepath.Join(c.Dir, "pre.ssz_snappy"))
@@ -40,6 +40,20 @@ func epochProcessing(step func(*types.Config, *pq.BeaconState) error) func(*test
 			t.Fatalf("step: %v", err)
 		}
 		checkState(t, config, s, readSnappy(t, post))
+	}
+}
+
+// operation returns the handler that decodes a case's operation from file and runs step with it,
+// as processing does.
+func operation[T any](file string, step func(*types.Config, *pq.BeaconState, *T) error) func(*testing.T, Case) {
+	return func(t *testing.T, c Case) {
+		processing(func(config *types.Config, s *pq.BeaconState) error {
+			var op T
+			if err := config.SSZ().UnmarshalSSZ(&op, readSnappy(t, filepath.Join(c.Dir, file))); err != nil {
+				t.Fatalf("%s: %v", file, err)
+			}
+			return step(config, s, &op)
+		})(t, c)
 	}
 }
 

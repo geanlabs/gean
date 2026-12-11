@@ -1,6 +1,8 @@
 package pq
 
 import (
+	"fmt"
+
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/pq"
 )
@@ -126,4 +128,105 @@ func ProcessEffectiveBalanceUpdates(c *types.Config, s *pq.BeaconState) error {
 		}
 	}
 	return nil
+}
+
+// https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/electra/beacon-chain.md#new-has_execution_withdrawal_credential
+func hasExecutionWithdrawalCredential(v *pq.Validator) bool {
+	return hasEth1WithdrawalCredential(v) || hasCompoundingWithdrawalCredential(v)
+}
+
+// https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/electra/beacon-chain.md#modified-is_fully_withdrawable_validator
+func isFullyWithdrawableValidator(v *pq.Validator, balance types.Gwei, epoch types.Epoch) bool {
+	return hasExecutionWithdrawalCredential(v) && v.WithdrawableEpoch <= epoch && balance > 0
+}
+
+// https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/electra/beacon-chain.md#modified-is_partially_withdrawable_validator
+func isPartiallyWithdrawableValidator(c *types.Config, v *pq.Validator, balance types.Gwei) bool {
+	maxEffectiveBalance := getMaxEffectiveBalance(c, v)
+	return hasExecutionWithdrawalCredential(v) &&
+		v.EffectiveBalance == maxEffectiveBalance &&
+		balance > maxEffectiveBalance
+}
+
+// https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/electra/beacon-chain.md#new-is_eligible_for_partial_withdrawals
+func isEligibleForPartialWithdrawals(c *types.Config, v *pq.Validator, balance types.Gwei) bool {
+	return v.ExitEpoch == types.FarFutureEpoch &&
+		v.EffectiveBalance >= c.MinActivationBalance &&
+		balance > c.MinActivationBalance
+}
+
+// getPendingPartialWithdrawals returns withdrawals with the pending partial withdrawals now due
+// appended, and how many queue entries it took.
+//
+// https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/electra/beacon-chain.md#new-get_pending_partial_withdrawals
+func getPendingPartialWithdrawals(
+	c *types.Config, s *pq.BeaconState, withdrawals []pq.Withdrawal,
+) ([]pq.Withdrawal, uint64, error) {
+	epoch := getCurrentEpoch(c, s)
+	limit := min(uint64(len(withdrawals))+c.MaxPendingPartialsPerWithdrawalsSweep, c.MaxWithdrawalsPerPayload-1)
+	var processed uint64
+	for _, pending := range s.PendingPartialWithdrawals {
+		if pending.WithdrawableEpoch > epoch || uint64(len(withdrawals)) >= limit {
+			break
+		}
+		if uint64(pending.ValidatorIndex) >= uint64(len(s.Validators)) {
+			return nil, 0, fmt.Errorf("pending partial withdrawal of unknown validator %d", pending.ValidatorIndex)
+		}
+		v := &s.Validators[pending.ValidatorIndex]
+		balance := getBalanceAfterWithdrawals(s, pending.ValidatorIndex, withdrawals)
+		if isEligibleForPartialWithdrawals(c, v, balance) {
+			withdrawals = append(withdrawals, pq.Withdrawal{
+				Index:          withdrawalIndex(s, withdrawals),
+				ValidatorIndex: pending.ValidatorIndex,
+				Address:        withdrawalAddress(v),
+				Amount:         min(balance-c.MinActivationBalance, pending.Amount),
+			})
+		}
+		processed++
+	}
+	return withdrawals, processed, nil
+}
+
+// getValidatorsSweepWithdrawals returns withdrawals with the validator sweep's appended. The count
+// the spec also returns is unused after this last sweep.
+//
+// https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/electra/beacon-chain.md#modified-get_validators_sweep_withdrawals
+func getValidatorsSweepWithdrawals(
+	c *types.Config, s *pq.BeaconState, withdrawals []pq.Withdrawal,
+) ([]pq.Withdrawal, error) {
+	epoch := getCurrentEpoch(c, s)
+	count := types.ValidatorIndex(len(s.Validators))
+	validatorIndex := s.NextWithdrawalValidatorIndex
+	for range min(uint64(count), c.MaxValidatorsPerWithdrawalsSweep) {
+		if uint64(len(withdrawals)) >= c.MaxWithdrawalsPerPayload {
+			break
+		}
+		if validatorIndex >= count {
+			return nil, fmt.Errorf("next withdrawal validator %d out of range of %d", validatorIndex, count)
+		}
+		v := &s.Validators[validatorIndex]
+		balance := getBalanceAfterWithdrawals(s, validatorIndex, withdrawals)
+		var amount types.Gwei
+		switch {
+		case isFullyWithdrawableValidator(v, balance, epoch):
+			amount = balance
+		case isPartiallyWithdrawableValidator(c, v, balance):
+			amount = balance - getMaxEffectiveBalance(c, v)
+		}
+		if amount > 0 {
+			withdrawals = append(withdrawals, pq.Withdrawal{
+				Index:          withdrawalIndex(s, withdrawals),
+				ValidatorIndex: validatorIndex,
+				Address:        withdrawalAddress(v),
+				Amount:         amount,
+			})
+		}
+		validatorIndex = (validatorIndex + 1) % count
+	}
+	return withdrawals, nil
+}
+
+// https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/electra/beacon-chain.md#new-update_pending_partial_withdrawals
+func updatePendingPartialWithdrawals(s *pq.BeaconState, processed uint64) {
+	s.PendingPartialWithdrawals = s.PendingPartialWithdrawals[processed:]
 }
