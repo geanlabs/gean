@@ -21,26 +21,41 @@ var presets embed.FS
 // Encoder encodes, decodes and hashes containers with the sizes of the preset called name, minimal
 // or mainnet.
 func Encoder(name string) (*dynssz.DynSsz, error) {
-	all, err := encoders()
+	p, err := lookupPreset(name)
 	if err != nil {
 		return nil, err
 	}
-	encoder, ok := all[name]
-	if !ok {
-		return nil, fmt.Errorf("no preset %q", name)
-	}
-	return encoder, nil
+	return p.encoder, nil
 }
 
-// encoders builds one encoder per preset, once, as each caches what it learns about the types.
-var encoders = sync.OnceValues(func() (map[string]*dynssz.DynSsz, error) {
-	all := map[string]*dynssz.DynSsz{}
+// preset holds a preset's spec values and the encoder built from them.
+type preset struct {
+	values  map[string]any
+	encoder *dynssz.DynSsz
+}
+
+func lookupPreset(name string) (preset, error) {
+	all, err := allPresets()
+	if err != nil {
+		return preset{}, err
+	}
+	p, ok := all[name]
+	if !ok {
+		return preset{}, fmt.Errorf("no preset %q", name)
+	}
+	return p, nil
+}
+
+// allPresets reads each preset and builds its encoder, once, as an encoder caches what it learns
+// about the types.
+var allPresets = sync.OnceValues(func() (map[string]preset, error) {
+	all := map[string]preset{}
 	for _, name := range []string{"minimal", "mainnet"} {
-		preset, err := loadPreset(name)
+		values, err := loadPreset(name)
 		if err != nil {
 			return nil, err
 		}
-		all[name] = dynssz.NewDynSsz(preset)
+		all[name] = preset{values: values, encoder: dynssz.NewDynSsz(values)}
 	}
 	return all, nil
 })

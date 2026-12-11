@@ -9,7 +9,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Config holds a network's config.yaml values that gean uses, and the encoder for its preset.
+// Config holds the config.yaml and preset values that gean uses, and the encoder for its preset.
 // Every value it reads must be set: a missing fork epoch would otherwise read as zero and start
 // that fork at genesis.
 type Config struct {
@@ -19,6 +19,16 @@ type Config struct {
 	maxBlobsPerBlockElectra uint64
 	// ssz is PRESET_BASE's encoder.
 	ssz *dynssz.DynSsz
+
+	// The preset and config values the state transition reads, named as the spec names them.
+	SlotsPerEpoch                      uint64
+	SlotsPerHistoricalRoot             uint64
+	EffectiveBalanceIncrement          Gwei
+	MinEpochsToInactivityPenalty       uint64
+	BaseRewardFactor                   uint64
+	InactivityPenaltyQuotientBellatrix uint64
+	InactivityScoreBias                uint64
+	InactivityScoreRecoveryRate        uint64
 }
 
 type scheduledFork struct {
@@ -44,11 +54,34 @@ func ParseConfig(data []byte) (*Config, error) {
 	if err := raw.decode("PRESET_BASE", &presetBase); err != nil {
 		return nil, err
 	}
-	encoder, err := Encoder(presetBase)
+	p, err := lookupPreset(presetBase)
 	if err != nil {
 		return nil, fmt.Errorf("config: PRESET_BASE: %w", err)
 	}
-	c := &Config{ssz: encoder}
+	c := &Config{ssz: p.encoder}
+	for _, v := range []struct {
+		name string
+		out  *uint64
+	}{
+		{"SLOTS_PER_EPOCH", &c.SlotsPerEpoch},
+		{"SLOTS_PER_HISTORICAL_ROOT", &c.SlotsPerHistoricalRoot},
+		{"EFFECTIVE_BALANCE_INCREMENT", (*uint64)(&c.EffectiveBalanceIncrement)},
+		{"MIN_EPOCHS_TO_INACTIVITY_PENALTY", &c.MinEpochsToInactivityPenalty},
+		{"BASE_REWARD_FACTOR", &c.BaseRewardFactor},
+		{"INACTIVITY_PENALTY_QUOTIENT_BELLATRIX", &c.InactivityPenaltyQuotientBellatrix},
+	} {
+		value, ok := p.values[v.name].(uint64)
+		if !ok {
+			return nil, fmt.Errorf("config: preset %s has no %s", presetBase, v.name)
+		}
+		*v.out = value
+	}
+	if err := raw.decode("INACTIVITY_SCORE_BIAS", &c.InactivityScoreBias); err != nil {
+		return nil, err
+	}
+	if err := raw.decode("INACTIVITY_SCORE_RECOVERY_RATE", &c.InactivityScoreRecoveryRate); err != nil {
+		return nil, err
+	}
 	// An unscheduled fork is skipped in the order check, as a devnet may leave out a fork
 	// between two it runs.
 	previous := Phase0

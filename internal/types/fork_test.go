@@ -22,6 +22,7 @@ func testConfig(t *testing.T, values map[string]string) *Config {
 	t.Helper()
 	all := map[string]string{
 		"PRESET_BASE": "minimal", "GENESIS_FORK_VERSION": "0x00000000", "MAX_BLOBS_PER_BLOCK_ELECTRA": "9",
+		"INACTIVITY_SCORE_BIAS": "4", "INACTIVITY_SCORE_RECOVERY_RATE": "16",
 	}
 	for fork := Altair; fork < forkCount; fork++ {
 		all[fork.configName()+"_VERSION"] = "0x00000000"

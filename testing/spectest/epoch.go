@@ -1,0 +1,149 @@
+//go:build spectests
+
+package spectest
+
+import (
+	"bytes"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/golang/snappy"
+
+	"github.com/geanlabs/gean/internal/state"
+	transition "github.com/geanlabs/gean/internal/transition/pq"
+	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/pq"
+)
+
+// epochProcessing returns the handler that runs step on a case's pre and checks the result
+// against post, or that step fails where the case has no post. A case's pre_epoch and post_epoch
+// belong to the whole epoch transition, which these handlers do not run.
+func epochProcessing(step func(*types.Config, *pq.BeaconState) error) func(*testing.T, Case) {
+	return func(t *testing.T, c Case) {
+		config := caseConfig(t, c)
+		s := readState(t, config, filepath.Join(c.Dir, "pre.ssz_snappy"))
+		post := filepath.Join(c.Dir, "post.ssz_snappy")
+		err := step(config, s)
+		if _, statErr := os.Stat(post); errors.Is(statErr, fs.ErrNotExist) {
+			if err == nil {
+				t.Fatal("step succeeded, want an error")
+			}
+			return
+		}
+		if err != nil {
+			t.Fatalf("step: %v", err)
+		}
+		checkState(t, config, s, readSnappy(t, post))
+	}
+}
+
+// rewards checks the deltas of each participation flag and of the inactivity penalty against the
+// case's.
+func rewards(t *testing.T, c Case) {
+	config := caseConfig(t, c)
+	s := readState(t, config, filepath.Join(c.Dir, "pre.ssz_snappy"))
+	for _, flag := range []struct {
+		file  string
+		index int
+	}{
+		{"source_deltas.ssz_snappy", transition.TimelySourceFlagIndex},
+		{"target_deltas.ssz_snappy", transition.TimelyTargetFlagIndex},
+		{"head_deltas.ssz_snappy", transition.TimelyHeadFlagIndex},
+	} {
+		r, p, err := transition.GetFlagIndexDeltas(config, s, flag.index)
+		if err != nil {
+			t.Fatalf("%s: %v", flag.file, err)
+		}
+		checkDeltas(t, config, filepath.Join(c.Dir, flag.file), r, p)
+	}
+	r, p := transition.GetInactivityPenaltyDeltas(config, s)
+	checkDeltas(t, config, filepath.Join(c.Dir, "inactivity_penalty_deltas.ssz_snappy"), r, p)
+}
+
+// deltas is the Deltas container of the spec's test helpers, which holds progressive lists.
+type deltas struct {
+	Rewards   []types.Gwei `ssz-type:"progressive-list"`
+	Penalties []types.Gwei `ssz-type:"progressive-list"`
+}
+
+func checkDeltas(t *testing.T, config *types.Config, path string, rewards, penalties []types.Gwei) {
+	t.Helper()
+	var want deltas
+	if err := config.SSZ().UnmarshalSSZ(&want, readSnappy(t, path)); err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	if !slices.Equal(rewards, want.Rewards) || !slices.Equal(penalties, want.Penalties) {
+		t.Errorf("%s: deltas differ\n got rewards %v penalties %v\nwant rewards %v penalties %v",
+			filepath.Base(path), rewards, penalties, want.Rewards, want.Penalties)
+	}
+}
+
+// caseConfig reads the case's config.yaml, or its preset's default config when it has none.
+func caseConfig(t *testing.T, c Case) *types.Config {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(c.Dir, "config.yaml"))
+	if errors.Is(err, fs.ErrNotExist) {
+		data, err = os.ReadFile(filepath.Join("configs", c.Preset+".yaml"))
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	config, err := types.ParseConfig(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return config
+}
+
+func readSnappy(t *testing.T, path string) []byte {
+	t.Helper()
+	compressed, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := snappy.Decode(nil, compressed)
+	if err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	return data
+}
+
+func readState(t *testing.T, config *types.Config, path string) *pq.BeaconState {
+	t.Helper()
+	s, err := state.Decode(config, readSnappy(t, path))
+	if err != nil {
+		t.Fatalf("%s: %v", path, err)
+	}
+	return s
+}
+
+// checkState compares s's encoding with the encoded post state, and on a mismatch decodes the post
+// state to name the fields that differ.
+func checkState(t *testing.T, config *types.Config, s *pq.BeaconState, want []byte) {
+	t.Helper()
+	got, err := config.SSZ().MarshalSSZ(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Equal(got, want) {
+		return
+	}
+	var w pq.BeaconState
+	if err := config.SSZ().UnmarshalSSZ(&w, want); err != nil {
+		t.Fatalf("post state differs, and does not decode: %v", err)
+	}
+	g, wv := reflect.ValueOf(s).Elem(), reflect.ValueOf(&w).Elem()
+	var fields []string
+	for i := range g.NumField() {
+		if !reflect.DeepEqual(g.Field(i).Interface(), wv.Field(i).Interface()) {
+			fields = append(fields, g.Type().Field(i).Name)
+		}
+	}
+	t.Errorf("post state differs: %s", strings.Join(fields, ", "))
+}

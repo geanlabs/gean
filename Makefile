@@ -93,13 +93,15 @@ $(DEVNET_STAMP):
 # The presets of the forks PQ builds on, copied from the pinned commit so the types' sizes follow
 # the pin.
 PRESET_FORKS := phase0 altair bellatrix capella deneb electra fulu gloas eip8483 pq
-PRESETS_URL := https://raw.githubusercontent.com/ethereum/consensus-specs/$(CONSENSUS_SPECS_COMMIT)/presets
+SPECS_URL := https://raw.githubusercontent.com/ethereum/consensus-specs/$(CONSENSUS_SPECS_COMMIT)
 
-presets: ## Copy the pinned consensus-specs presets into internal/types/presets
-	@rm -rf internal/types/presets
+# A reference test without its own config.yaml runs with its preset's default config.
+presets: ## Copy the pinned consensus-specs presets and default configs into the repo
+	@rm -rf internal/types/presets testing/spectest/configs
 	@curl --parallel --fail --silent --show-error --location --create-dirs \
 		$(foreach preset,minimal mainnet,$(foreach fork,$(PRESET_FORKS), \
-			--output internal/types/presets/$(preset)/$(fork).yaml $(PRESETS_URL)/$(preset)/$(fork).yaml))
+			--output internal/types/presets/$(preset)/$(fork).yaml $(SPECS_URL)/presets/$(preset)/$(fork).yaml) \
+			--output testing/spectest/configs/$(preset).yaml $(SPECS_URL)/configs/$(preset).yaml)
 
 generate: ## Regenerate the SSZ code from the containers
 	go generate ./internal/types/...

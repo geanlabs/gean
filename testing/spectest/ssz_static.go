@@ -11,8 +11,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/golang/snappy"
-
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/pq"
 )
@@ -28,14 +26,7 @@ func sszStatic(t *testing.T, c Case) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	compressed, err := os.ReadFile(filepath.Join(c.Dir, "serialized.ssz_snappy"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	encoded, err := snappy.Decode(nil, compressed)
-	if err != nil {
-		t.Fatal(err)
-	}
+	encoded := readSnappy(t, filepath.Join(c.Dir, "serialized.ssz_snappy"))
 	want, err := readRoot(filepath.Join(c.Dir, "roots.yaml"))
 	if err != nil {
 		t.Fatal(err)
