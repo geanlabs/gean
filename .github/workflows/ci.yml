@@ -33,6 +33,10 @@ jobs:
       # make lint leaves formatting to gofmt.
       - run: "! gofmt -l . | grep ."
       - run: go mod tidy -diff
+      # The SSZ code and the presets must be what the containers and the pin produce.
+      - run: |
+          make presets generate
+          test -z "$(git status --porcelain | tee /dev/stderr)"
       - run: make lint
       - run: make vet
 
