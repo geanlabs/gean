@@ -1,4 +1,4 @@
-.PHONY: build clean docker-build fmt help lint loc presets spec-pq spectest test vet
+.PHONY: build clean docker-build fmt generate help lint loc presets spec-pq spectest test vet
 
 include pins.env
 
@@ -84,6 +84,9 @@ presets: ## Copy the pinned consensus-specs presets into internal/types/presets
 	@curl --parallel --fail --silent --show-error --location --create-dirs \
 		$(foreach preset,minimal mainnet,$(foreach fork,$(PRESET_FORKS), \
 			--output internal/types/presets/$(preset)/$(fork).yaml $(PRESETS_URL)/$(preset)/$(fork).yaml))
+
+generate: ## Regenerate the SSZ code from the containers
+	go generate ./internal/types/...
 
 lint: ## Run linters; any finding fails
 	@command -v golangci-lint >/dev/null || { echo "golangci-lint not found: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest"; exit 1; }
