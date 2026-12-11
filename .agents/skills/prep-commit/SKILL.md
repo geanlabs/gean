@@ -149,13 +149,12 @@ its cause and the fix you propose, and wait for the go-ahead; then run that step
    gofmt -l .
    ```
 
-2. **Lint**, plus the checks CI's lint job adds: modules tidy and the build-tagged code vetted.
-   Skip the last two lines if no `.go` file or `go.mod` changed. Any finding fails it:
+2. **Lint**, plus the check CI's lint job adds: modules tidy. Skip the last line if no `.go`
+   file or `go.mod` changed. Any finding fails it:
 
    ```bash
    make lint
    go mod tidy -diff
-   make vet
    ```
 
 3. **Build:**

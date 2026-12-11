@@ -1,4 +1,4 @@
-.PHONY: build clean docker-build fmt generate help lint loc presets spec-pq spectest test vet
+.PHONY: build clean docker-build fmt generate help lint loc presets spec-pq spectest test
 
 include pins.env
 
@@ -90,11 +90,8 @@ generate: ## Regenerate the SSZ code from the containers
 
 lint: ## Run linters; any finding fails
 	@command -v golangci-lint >/dev/null || { echo "golangci-lint not found: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest"; exit 1; }
-	go vet ./...
+	go vet -tags spectests ./...
 	golangci-lint run ./...
-
-vet: ## Vet the spectests build, which make lint leaves out
-	go vet -tags spectests ./testing/...
 
 fmt: ## Format Go code
 	gofmt -w .
