@@ -48,6 +48,13 @@ type Config struct {
 	MaxValidatorsPerWithdrawalsSweep        uint64
 	MaxPendingPartialsPerWithdrawalsSweep   uint64
 	MaxBuildersPerWithdrawalsSweep          uint64
+	TargetCommitteeSize                     uint64
+	MinAttestationInclusionDelayPQ          uint64
+	PTCSize                                 uint64
+	XMaxCommitteeCountPerSlot               uint64
+	// XCommitteeCounts is X_COMMITTEE_COUNTS, in its order: empty, or the committee count of each
+	// eight-epoch stage of a devnet's rotation.
+	XCommitteeCounts []uint64
 }
 
 type scheduledFork struct {
@@ -78,6 +85,7 @@ func ParseConfig(data []byte) (*Config, error) {
 		return nil, fmt.Errorf("config: PRESET_BASE: %w", err)
 	}
 	c := &Config{ssz: p.encoder}
+	var maxCommitteesPerSlot uint64
 	for _, v := range []struct {
 		name string
 		out  *uint64
@@ -103,6 +111,10 @@ func ParseConfig(data []byte) (*Config, error) {
 		{"MAX_VALIDATORS_PER_WITHDRAWALS_SWEEP", &c.MaxValidatorsPerWithdrawalsSweep},
 		{"MAX_PENDING_PARTIALS_PER_WITHDRAWALS_SWEEP", &c.MaxPendingPartialsPerWithdrawalsSweep},
 		{"MAX_BUILDERS_PER_WITHDRAWALS_SWEEP", &c.MaxBuildersPerWithdrawalsSweep},
+		{"TARGET_COMMITTEE_SIZE", &c.TargetCommitteeSize},
+		{"MIN_ATTESTATION_INCLUSION_DELAY_PQ", &c.MinAttestationInclusionDelayPQ},
+		{"PTC_SIZE", &c.PTCSize},
+		{"MAX_COMMITTEES_PER_SLOT_PQ", &maxCommitteesPerSlot},
 	} {
 		value, ok := p.values[v.name].(uint64)
 		if !ok {
@@ -120,10 +132,15 @@ func ParseConfig(data []byte) (*Config, error) {
 		{"MIN_VALIDATOR_WITHDRAWABILITY_DELAY", &c.MinValidatorWithdrawabilityDelay},
 		{"MIN_PER_EPOCH_CHURN_LIMIT_ELECTRA", &c.MinPerEpochChurnLimitElectra},
 		{"CHURN_LIMIT_QUOTIENT_GLOAS", &c.ChurnLimitQuotientGloas},
+		{"X_MAX_COMMITTEE_COUNT_PER_SLOT", &c.XMaxCommitteeCountPerSlot},
+		{"X_COMMITTEE_COUNTS", &c.XCommitteeCounts},
 	} {
 		if err := raw.decode(v.name, v.out); err != nil {
 			return nil, err
 		}
+	}
+	if err := checkCommitteeCounts(c, maxCommitteesPerSlot); err != nil {
+		return nil, err
 	}
 	// An unscheduled fork is skipped in the order check, as a devnet may leave out a fork
 	// between two it runs.
@@ -169,6 +186,27 @@ func ParseConfig(data []byte) (*Config, error) {
 		}
 	}
 	return c, nil
+}
+
+// checkCommitteeCounts refuses the committee counts the spec's committee rotation rules out. The
+// checks it makes before accepting an experiment's genesis belong where a genesis is accepted.
+//
+// https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/_features/pq/beacon-chain.md#experimental-committee-rotation
+func checkCommitteeCounts(c *Config, maxCommitteesPerSlot uint64) error {
+	if c.XMaxCommitteeCountPerSlot < 1 || c.XMaxCommitteeCountPerSlot > maxCommitteesPerSlot {
+		return fmt.Errorf("config: X_MAX_COMMITTEE_COUNT_PER_SLOT is %d, want 1 to %d",
+			c.XMaxCommitteeCountPerSlot, maxCommitteesPerSlot)
+	}
+	for i, count := range c.XCommitteeCounts {
+		if count == 0 || count&(count-1) != 0 || count > c.XMaxCommitteeCountPerSlot {
+			return fmt.Errorf("config: X_COMMITTEE_COUNTS has %d, want a power of two up to %d",
+				count, c.XMaxCommitteeCountPerSlot)
+		}
+		if slices.Contains(c.XCommitteeCounts[:i], count) {
+			return fmt.Errorf("config: X_COMMITTEE_COUNTS has %d twice", count)
+		}
+	}
+	return nil
 }
 
 // SSZ encodes and decodes containers with the sizes of the network's preset.

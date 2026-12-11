@@ -25,6 +25,7 @@ func testConfig(t *testing.T, values map[string]string) *Config {
 		"INACTIVITY_SCORE_BIAS": "4", "INACTIVITY_SCORE_RECOVERY_RATE": "16",
 		"EJECTION_BALANCE": "16000000000", "MIN_VALIDATOR_WITHDRAWABILITY_DELAY": "256",
 		"MIN_PER_EPOCH_CHURN_LIMIT_ELECTRA": "64000000000", "CHURN_LIMIT_QUOTIENT_GLOAS": "16",
+		"X_MAX_COMMITTEE_COUNT_PER_SLOT": "4", "X_COMMITTEE_COUNTS": "[]",
 	}
 	for fork := Altair; fork < forkCount; fork++ {
 		all[fork.configName()+"_VERSION"] = "0x00000000"
@@ -196,6 +197,18 @@ func TestParseConfigRefuses(t *testing.T) {
 		{"a blob schedule epoch before Fulu", []string{"FULU_FORK_EPOCH: 0", "FULU_FORK_EPOCH: 1",
 			"GLOAS_FORK_EPOCH: 0", "GLOAS_FORK_EPOCH: 1", "PQ_FORK_EPOCH: 0", "PQ_FORK_EPOCH: 1"},
 			"epoch 0, before Fulu"},
+		{"a committee count cap above the committee bits", []string{"X_MAX_COMMITTEE_COUNT_PER_SLOT: 16",
+			"X_MAX_COMMITTEE_COUNT_PER_SLOT: 17"}, "X_MAX_COMMITTEE_COUNT_PER_SLOT is 17, want 1 to 16"},
+		{"a committee count cap of zero", []string{"X_MAX_COMMITTEE_COUNT_PER_SLOT: 16",
+			"X_MAX_COMMITTEE_COUNT_PER_SLOT: 0"}, "X_MAX_COMMITTEE_COUNT_PER_SLOT is 0, want 1 to 16"},
+		{"a committee count not a power of two", []string{"[1, 2, 4, 8, 16]", "[1, 3]"},
+			"X_COMMITTEE_COUNTS has 3, want a power of two up to 16"},
+		{"a committee count of zero", []string{"[1, 2, 4, 8, 16]", "[0]"},
+			"X_COMMITTEE_COUNTS has 0, want a power of two up to 16"},
+		{"a committee count above the cap", []string{"[1, 2, 4, 8, 16]", "[32]"},
+			"X_COMMITTEE_COUNTS has 32, want a power of two up to 16"},
+		{"a committee count twice", []string{"[1, 2, 4, 8, 16]", "[2, 1, 2]"},
+			"X_COMMITTEE_COUNTS has 2 twice"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			changed := strings.NewReplacer(tc.edits...).Replace(string(data))

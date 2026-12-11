@@ -230,3 +230,14 @@ func getValidatorsSweepWithdrawals(
 func updatePendingPartialWithdrawals(s *pq.BeaconState, processed uint64) {
 	s.PendingPartialWithdrawals = s.PendingPartialWithdrawals[processed:]
 }
+
+// https://github.com/ethereum/consensus-specs/blob/66f143ec87da07452e3059b0954584014043125e/specs/electra/beacon-chain.md#new-get_committee_indices
+func getCommitteeIndices(committeeBits []byte) []types.CommitteeIndex {
+	var indices []types.CommitteeIndex
+	for i := range uint64(len(committeeBits)) * 8 {
+		if bit(committeeBits, i) {
+			indices = append(indices, types.CommitteeIndex(i))
+		}
+	}
+	return indices
+}

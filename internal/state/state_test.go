@@ -1,7 +1,6 @@
 package state
 
 import (
-	"bytes"
 	"os"
 	"strings"
 	"testing"
@@ -15,10 +14,14 @@ func TestDecode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The devnet with the minimal preset, so a state is small. The states below are encoded with
-	// the minimal encoder itself: decoding them through the config shows PRESET_BASE chose it.
-	c, err := types.ParseConfig(bytes.Replace(data, []byte("PRESET_BASE: 'mainnet'"),
-		[]byte("PRESET_BASE: 'minimal'"), 1))
+	// The devnet with the minimal preset, so a state is small, and committee counts that fit
+	// minimal's committee_bits. The states below are encoded with the minimal encoder itself:
+	// decoding them through the config shows PRESET_BASE chose it.
+	c, err := types.ParseConfig([]byte(strings.NewReplacer(
+		"PRESET_BASE: 'mainnet'", "PRESET_BASE: 'minimal'",
+		"X_MAX_COMMITTEE_COUNT_PER_SLOT: 16", "X_MAX_COMMITTEE_COUNT_PER_SLOT: 4",
+		"X_COMMITTEE_COUNTS: [1, 2, 4, 8, 16]", "X_COMMITTEE_COUNTS: [1, 2, 4]",
+	).Replace(string(data))))
 	if err != nil {
 		t.Fatal(err)
 	}

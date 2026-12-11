@@ -5,11 +5,13 @@ import (
 	"github.com/geanlabs/gean/internal/types/pq"
 )
 
-// The participation flag indices, and WEIGHT_DENOMINATOR, the denominator of their weights.
+// The participation flag indices; the weights of the flags and the proposer are out of
+// WEIGHT_DENOMINATOR.
 const (
 	TimelySourceFlagIndex = 0
 	TimelyTargetFlagIndex = 1
 	TimelyHeadFlagIndex   = 2
+	proposerWeight        = 8
 	weightDenominator     = 64
 )
 
