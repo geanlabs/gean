@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/p2p/enr"
 
 	"github.com/geanlabs/gean/internal/core/p2p/discovery"
@@ -19,7 +20,9 @@ import (
 // set, BLOB_SCHEDULE among them.
 func testConfig(t *testing.T, values map[string]string) *Config {
 	t.Helper()
-	all := map[string]string{"GENESIS_FORK_VERSION": "0x00000000", "MAX_BLOBS_PER_BLOCK_ELECTRA": "9"}
+	all := map[string]string{
+		"PRESET_BASE": "minimal", "GENESIS_FORK_VERSION": "0x00000000", "MAX_BLOBS_PER_BLOCK_ELECTRA": "9",
+	}
 	for fork := Altair; fork < forkCount; fork++ {
 		all[fork.configName()+"_VERSION"] = "0x00000000"
 		all[fork.configName()+"_EPOCH"] = "18446744073709551615"
@@ -128,14 +131,17 @@ func TestDevnetENRs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// From the devnet's genesis_validators_root.txt.
-	root, err := hex.DecodeString("386687e86ad6e2933e474bf3ca177f290805c114078b914a27794d91004b6cf9")
+	text, err := os.ReadFile("testdata/pq-devnet-3/genesis_validators_root.txt")
 	if err != nil {
+		t.Fatal(err)
+	}
+	var root Root
+	if err := hexutil.UnmarshalFixedText("Root", bytes.TrimSpace(text), root[:]); err != nil {
 		t.Fatal(err)
 	}
 	// The devnet schedules nothing after genesis, so every epoch has these values, and the next
 	// fork's version is the current one.
-	digest := c.ComputeForkDigest(Root(root), 0)
+	digest := c.ComputeForkDigest(root, 0)
 	version := c.ComputeForkVersion(0)
 	var want [16]byte
 	copy(want[:4], digest[:])
@@ -176,6 +182,8 @@ func TestParseConfigRefuses(t *testing.T) {
 		edits []string // pairs of text and its replacement
 		want  string
 	}{
+		{"an unknown preset", []string{"PRESET_BASE: 'mainnet'", "PRESET_BASE: 'gnosis'"},
+			`PRESET_BASE: no preset "gnosis"`},
 		{"a missing fork epoch", []string{"PQ_FORK_EPOCH: 0\n", ""}, "PQ_FORK_EPOCH is not set"},
 		{"a short fork version", []string{"PQ_FORK_VERSION: 0xe0397780", "PQ_FORK_VERSION: 0xe03977"},
 			"PQ_FORK_VERSION: hex string has length 6, want 8"},

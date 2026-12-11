@@ -9,11 +9,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/golang/snappy"
-	dynssz "github.com/pk910/dynamic-ssz"
 
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/pq"
@@ -26,13 +24,9 @@ func sszStatic(t *testing.T, c Case) {
 	if !ok {
 		t.Skipf("no container %s", c.Handler)
 	}
-	encoders, err := loadEncoders()
+	ds, err := types.Encoder(c.Preset)
 	if err != nil {
 		t.Fatal(err)
-	}
-	ds, ok := encoders[c.Preset]
-	if !ok {
-		t.Fatalf("no preset %s", c.Preset)
 	}
 	compressed, err := os.ReadFile(filepath.Join(c.Dir, "serialized.ssz_snappy"))
 	if err != nil {
@@ -65,19 +59,6 @@ func sszStatic(t *testing.T, c Case) {
 		t.Errorf("encodes to %x, want %x", again, encoded)
 	}
 }
-
-// loadEncoders builds one encoder per preset, once, as each caches what it learns about the types.
-var loadEncoders = sync.OnceValues(func() (map[string]*dynssz.DynSsz, error) {
-	encoders := map[string]*dynssz.DynSsz{}
-	for _, name := range []string{"minimal", "mainnet"} {
-		preset, err := types.LoadPreset(name)
-		if err != nil {
-			return nil, err
-		}
-		encoders[name] = dynssz.NewDynSsz(preset)
-	}
-	return encoders, nil
-})
 
 // readRoot reads roots.yaml, which holds root: '0x...'.
 func readRoot(path string) ([32]byte, error) {

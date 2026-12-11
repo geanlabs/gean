@@ -3,8 +3,8 @@
 // with those it keeps from earlier forks. Field order, types and limits are the spec's: a change
 // moves every root.
 //
-// Sizes the spec takes from a preset resolve at run time, so encode and hash these through an
-// encoder made from one: dynssz.NewDynSsz with types.LoadPreset's values. A progressive
+// Sizes the spec takes from a preset resolve at run time, so encode and hash these through the
+// preset's encoder: a network's types.Config.SSZ, or types.Encoder. A progressive
 // container's fields carry their ssz-index; a gap is a field the fork removed.
 package pq
 

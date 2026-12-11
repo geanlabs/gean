@@ -5,16 +5,20 @@ import (
 	"fmt"
 	"slices"
 
+	dynssz "github.com/pk910/dynamic-ssz"
 	"gopkg.in/yaml.v3"
 )
 
-// Config holds a network's config.yaml values that gean uses. Every value it reads must be set:
-// a missing fork epoch would otherwise read as zero and start that fork at genesis.
+// Config holds a network's config.yaml values that gean uses, and the encoder for its preset.
+// Every value it reads must be set: a missing fork epoch would otherwise read as zero and start
+// that fork at genesis.
 type Config struct {
 	forks [forkCount]scheduledFork
 	// blobSchedule is BLOB_SCHEDULE, oldest entry first.
 	blobSchedule            []BlobParameters
 	maxBlobsPerBlockElectra uint64
+	// ssz is PRESET_BASE's encoder.
+	ssz *dynssz.DynSsz
 }
 
 type scheduledFork struct {
@@ -36,7 +40,15 @@ func ParseConfig(data []byte) (*Config, error) {
 	if err := yaml.Unmarshal(data, &raw); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
-	c := &Config{}
+	var presetBase string
+	if err := raw.decode("PRESET_BASE", &presetBase); err != nil {
+		return nil, err
+	}
+	encoder, err := Encoder(presetBase)
+	if err != nil {
+		return nil, fmt.Errorf("config: PRESET_BASE: %w", err)
+	}
+	c := &Config{ssz: encoder}
 	// An unscheduled fork is skipped in the order check, as a devnet may leave out a fork
 	// between two it runs.
 	previous := Phase0
@@ -81,6 +93,16 @@ func ParseConfig(data []byte) (*Config, error) {
 		}
 	}
 	return c, nil
+}
+
+// SSZ encodes and decodes containers with the sizes of the network's preset.
+func (c *Config) SSZ() *dynssz.DynSsz {
+	return c.ssz
+}
+
+// ForkVersion is fork's version on the network.
+func (c *Config) ForkVersion(fork Fork) Version {
+	return c.forks[fork].version
 }
 
 // configValues is a config.yaml's top-level values, read only as gean asks for them.
