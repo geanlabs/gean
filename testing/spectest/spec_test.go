@@ -26,6 +26,14 @@ var supported = registry{
 				transition.ProcessParticipationFlagUpdates(s)
 				return nil
 			}),
+		"epoch_processing/registry_updates":          epochProcessing(transition.ProcessRegistryUpdates),
+		"epoch_processing/slashings":                 epochProcessing(transition.ProcessSlashings),
+		"epoch_processing/effective_balance_updates": epochProcessing(transition.ProcessEffectiveBalanceUpdates),
+		"epoch_processing/pending_consolidations": epochProcessing(
+			func(c *types.Config, s *pq.BeaconState) error {
+				transition.ProcessPendingConsolidations(c, s)
+				return nil
+			}),
 		"rewards": rewards,
 	},
 }

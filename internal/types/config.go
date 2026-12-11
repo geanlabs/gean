@@ -21,14 +21,26 @@ type Config struct {
 	ssz *dynssz.DynSsz
 
 	// The preset and config values the state transition reads, named as the spec names them.
-	SlotsPerEpoch                      uint64
-	SlotsPerHistoricalRoot             uint64
-	EffectiveBalanceIncrement          Gwei
-	MinEpochsToInactivityPenalty       uint64
-	BaseRewardFactor                   uint64
-	InactivityPenaltyQuotientBellatrix uint64
-	InactivityScoreBias                uint64
-	InactivityScoreRecoveryRate        uint64
+	SlotsPerEpoch                           uint64
+	SlotsPerHistoricalRoot                  uint64
+	EffectiveBalanceIncrement               Gwei
+	MinEpochsToInactivityPenalty            uint64
+	BaseRewardFactor                        uint64
+	InactivityPenaltyQuotientBellatrix      uint64
+	InactivityScoreBias                     uint64
+	InactivityScoreRecoveryRate             uint64
+	MaxSeedLookahead                        uint64
+	MinActivationBalance                    Gwei
+	MaxEffectiveBalanceElectra              Gwei
+	ProportionalSlashingMultiplierBellatrix uint64
+	EpochsPerSlashingsVector                uint64
+	HysteresisQuotient                      uint64
+	HysteresisDownwardMultiplier            uint64
+	HysteresisUpwardMultiplier              uint64
+	EjectionBalance                         Gwei
+	MinValidatorWithdrawabilityDelay        uint64
+	MinPerEpochChurnLimitElectra            Gwei
+	ChurnLimitQuotientGloas                 uint64
 }
 
 type scheduledFork struct {
@@ -69,6 +81,14 @@ func ParseConfig(data []byte) (*Config, error) {
 		{"MIN_EPOCHS_TO_INACTIVITY_PENALTY", &c.MinEpochsToInactivityPenalty},
 		{"BASE_REWARD_FACTOR", &c.BaseRewardFactor},
 		{"INACTIVITY_PENALTY_QUOTIENT_BELLATRIX", &c.InactivityPenaltyQuotientBellatrix},
+		{"MAX_SEED_LOOKAHEAD", &c.MaxSeedLookahead},
+		{"MIN_ACTIVATION_BALANCE", (*uint64)(&c.MinActivationBalance)},
+		{"MAX_EFFECTIVE_BALANCE_ELECTRA", (*uint64)(&c.MaxEffectiveBalanceElectra)},
+		{"PROPORTIONAL_SLASHING_MULTIPLIER_BELLATRIX", &c.ProportionalSlashingMultiplierBellatrix},
+		{"EPOCHS_PER_SLASHINGS_VECTOR", &c.EpochsPerSlashingsVector},
+		{"HYSTERESIS_QUOTIENT", &c.HysteresisQuotient},
+		{"HYSTERESIS_DOWNWARD_MULTIPLIER", &c.HysteresisDownwardMultiplier},
+		{"HYSTERESIS_UPWARD_MULTIPLIER", &c.HysteresisUpwardMultiplier},
 	} {
 		value, ok := p.values[v.name].(uint64)
 		if !ok {
@@ -76,11 +96,20 @@ func ParseConfig(data []byte) (*Config, error) {
 		}
 		*v.out = value
 	}
-	if err := raw.decode("INACTIVITY_SCORE_BIAS", &c.InactivityScoreBias); err != nil {
-		return nil, err
-	}
-	if err := raw.decode("INACTIVITY_SCORE_RECOVERY_RATE", &c.InactivityScoreRecoveryRate); err != nil {
-		return nil, err
+	for _, v := range []struct {
+		name string
+		out  any
+	}{
+		{"INACTIVITY_SCORE_BIAS", &c.InactivityScoreBias},
+		{"INACTIVITY_SCORE_RECOVERY_RATE", &c.InactivityScoreRecoveryRate},
+		{"EJECTION_BALANCE", &c.EjectionBalance},
+		{"MIN_VALIDATOR_WITHDRAWABILITY_DELAY", &c.MinValidatorWithdrawabilityDelay},
+		{"MIN_PER_EPOCH_CHURN_LIMIT_ELECTRA", &c.MinPerEpochChurnLimitElectra},
+		{"CHURN_LIMIT_QUOTIENT_GLOAS", &c.ChurnLimitQuotientGloas},
+	} {
+		if err := raw.decode(v.name, v.out); err != nil {
+			return nil, err
+		}
 	}
 	// An unscheduled fork is skipped in the order check, as a devnet may leave out a fork
 	// between two it runs.
