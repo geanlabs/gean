@@ -189,6 +189,8 @@ func TestParseConfigRefuses(t *testing.T) {
 		{"an unknown preset", []string{"PRESET_BASE: 'mainnet'", "PRESET_BASE: 'gnosis'"},
 			`PRESET_BASE: no preset "gnosis"`},
 		{"a missing fork epoch", []string{"PQ_FORK_EPOCH: 0\n", ""}, "PQ_FORK_EPOCH is not set"},
+		{"an empty fork epoch", []string{"PQ_FORK_EPOCH: 0\n", "PQ_FORK_EPOCH:\n"},
+			`PQ_FORK_EPOCH: unexpected !!null ""`},
 		{"a short fork version", []string{"PQ_FORK_VERSION: 0xe0397780", "PQ_FORK_VERSION: 0xe03977"},
 			"PQ_FORK_VERSION: hex string has length 6, want 8"},
 		{"a fork before the one it builds on", []string{"GLOAS_FORK_EPOCH: 0", "GLOAS_FORK_EPOCH: 5"},
@@ -209,6 +211,10 @@ func TestParseConfigRefuses(t *testing.T) {
 			"X_COMMITTEE_COUNTS has 32, want a power of two up to 16"},
 		{"a committee count twice", []string{"[1, 2, 4, 8, 16]", "[2, 1, 2]"},
 			"X_COMMITTEE_COUNTS has 2 twice"},
+		{"a fractional committee count", []string{"[1, 2, 4, 8, 16]", "[1, 2.5]"},
+			`X_COMMITTEE_COUNTS: unexpected !!float "2.5"`},
+		{"null committee counts", []string{"[1, 2, 4, 8, 16]", "null"},
+			`X_COMMITTEE_COUNTS: unexpected !!null "null"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			changed := strings.NewReplacer(tc.edits...).Replace(string(data))

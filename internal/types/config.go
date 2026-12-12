@@ -227,8 +227,25 @@ func (v configValues) decode(name string, out any) error {
 	if !ok {
 		return fmt.Errorf("config: %s is not set", name)
 	}
+	if err := refuseNullAndFloat(&node); err != nil {
+		return fmt.Errorf("config: %s: %w", name, err)
+	}
 	if err := node.Decode(out); err != nil {
 		return fmt.Errorf("config: %s: %w", name, err)
+	}
+	return nil
+}
+
+// refuseNullAndFloat refuses the values yaml decodes into an integer without an error but changes:
+// it reads null as zero, or drops it from a list, and cuts 2.5 down to 2.
+func refuseNullAndFloat(node *yaml.Node) error {
+	if tag := node.ShortTag(); tag == "!!null" || tag == "!!float" {
+		return fmt.Errorf("unexpected %s %q", tag, node.Value)
+	}
+	for _, child := range node.Content {
+		if err := refuseNullAndFloat(child); err != nil {
+			return err
+		}
 	}
 	return nil
 }
