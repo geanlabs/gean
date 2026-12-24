@@ -957,6 +957,8 @@ func ProcessExecutionPayloadBid(c *types.Config, s *izar.BeaconState, signed *iz
 		}
 	}
 	s.LatestExecutionPayloadBid = *bid
+	// The state outlives the block, so it takes its own copy of the one slice in the bid.
+	s.LatestExecutionPayloadBid.BlobKZGCommitments = slices.Clone(bid.BlobKZGCommitments)
 	return nil
 }
 
