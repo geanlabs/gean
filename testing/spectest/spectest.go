@@ -233,11 +233,11 @@ func skipOrFail(t *testing.T, problem string) {
 }
 
 // fixturesProblem says why root holds no usable reference tests, or returns "". With a non-empty
-// stamp it also checks that make spec-pq downloaded root for that commit, so tests from an earlier
+// stamp it also checks that make spec-tests downloaded root for that commit, so tests from an earlier
 // pin don't run as if they were current.
 func fixturesProblem(root, stamp string) string {
 	if _, err := os.Stat(root); errors.Is(err, fs.ErrNotExist) {
-		return fmt.Sprintf("no reference tests at %s. Run `make spec-pq` to download them for "+
+		return fmt.Sprintf("no reference tests at %s. Run `make spec-tests` to download them for "+
 			"the commit pins.env pins, or set GEAN_SPEC_TESTS_DIR to a generated reftests "+
 			"directory.", root)
 	} else if err != nil {
@@ -248,7 +248,7 @@ func fixturesProblem(root, stamp string) string {
 	}
 	if _, err := os.Stat(filepath.Join(root, ".commit-"+stamp)); err != nil {
 		return fmt.Sprintf("the reference tests at %s are not for %s, the commit pins.env pins. "+
-			"Run `make spec-pq` to download them again.", root, stamp)
+			"Run `make spec-tests` to download them again.", root, stamp)
 	}
 	return ""
 }

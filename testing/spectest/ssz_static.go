@@ -5,20 +5,23 @@ package spectest
 import (
 	"bytes"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/geanlabs/gean/internal/types"
-	"github.com/geanlabs/gean/internal/types/pq"
+	"github.com/geanlabs/gean/internal/types/izar"
 )
 
 // sszStatic checks one container against a case: it decodes serialized.ssz_snappy, hashes the
-// container to roots.yaml's root, and encodes it back to the same bytes.
+// container to roots.yaml's root, and encodes it back to the same bytes. A case without a root, such
+// as a list over its limit, must not decode.
 func sszStatic(t *testing.T, c Case) {
-	newContainer, ok := pqContainers[c.Handler]
+	newContainer, ok := izarContainers[c.Handler]
 	if !ok {
 		t.Skipf("no container %s", c.Handler)
 	}
@@ -27,11 +30,17 @@ func sszStatic(t *testing.T, c Case) {
 		t.Fatal(err)
 	}
 	encoded := readSnappy(t, filepath.Join(c.Dir, "serialized.ssz_snappy"))
+	container := newContainer()
 	want, err := readRoot(filepath.Join(c.Dir, "roots.yaml"))
+	if errors.Is(err, fs.ErrNotExist) {
+		if err := ds.UnmarshalSSZ(container, encoded); err == nil {
+			t.Fatal("decoded a container the case has no root for, want an error")
+		}
+		return
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	container := newContainer()
 	if err := ds.UnmarshalSSZ(container, encoded); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
@@ -72,66 +81,58 @@ func readRoot(path string) ([32]byte, error) {
 
 func zero[T any]() any { return new(T) }
 
-// pqContainers makes a zero value of each PQ container, by the spec's name for it.
-var pqContainers = map[string]func() any{
-	"AggregateAndProof":               zero[pq.AggregateAndProof],
-	"Attestation":                     zero[pq.Attestation],
-	"AttestationData":                 zero[pq.AttestationData],
-	"AttesterSlashing":                zero[pq.AttesterSlashing],
-	"BeaconBlock":                     zero[pq.BeaconBlock],
-	"BeaconBlockBody":                 zero[pq.BeaconBlockBody],
-	"BeaconBlockHeader":               zero[pq.BeaconBlockHeader],
-	"BeaconState":                     zero[pq.BeaconState],
-	"Builder":                         zero[pq.Builder],
-	"BuilderDepositRequest":           zero[pq.BuilderDepositRequest],
-	"BuilderExitRequest":              zero[pq.BuilderExitRequest],
-	"BuilderPendingPayment":           zero[pq.BuilderPendingPayment],
-	"BuilderPendingWithdrawal":        zero[pq.BuilderPendingWithdrawal],
-	"BuilderPreregistration":          zero[pq.BuilderPreregistration],
-	"BuilderPreregistrationRequest":   zero[pq.BuilderPreregistrationRequest],
-	"Checkpoint":                      zero[pq.Checkpoint],
-	"ConsolidationRequest":            zero[pq.ConsolidationRequest],
-	"DataColumnsByRootIdentifier":     zero[pq.DataColumnsByRootIdentifier],
-	"DataColumnSidecar":               zero[pq.DataColumnSidecar],
-	"Deposit":                         zero[pq.Deposit],
-	"DepositData":                     zero[pq.DepositData],
-	"DepositMessage":                  zero[pq.DepositMessage],
-	"DepositRequest":                  zero[pq.DepositRequest],
-	"Eth1Block":                       zero[pq.Eth1Block],
-	"Eth1Data":                        zero[pq.Eth1Data],
-	"ExecutionPayload":                zero[pq.ExecutionPayload],
-	"ExecutionPayloadBid":             zero[pq.ExecutionPayloadBid],
-	"ExecutionPayloadEnvelope":        zero[pq.ExecutionPayloadEnvelope],
-	"ExecutionRequests":               zero[pq.ExecutionRequests],
-	"Fork":                            zero[pq.Fork],
-	"ForkData":                        zero[pq.ForkData],
-	"HistoricalSummary":               zero[pq.HistoricalSummary],
-	"IndexedAttestation":              zero[pq.IndexedAttestation],
-	"MatrixEntry":                     zero[pq.MatrixEntry],
-	"NewPayloadRequest":               zero[pq.NewPayloadRequest],
-	"PartialDataColumnGroupID":        zero[pq.PartialDataColumnGroupID],
-	"PartialDataColumnPartsMetadata":  zero[pq.PartialDataColumnPartsMetadata],
-	"PartialDataColumnSidecar":        zero[pq.PartialDataColumnSidecar],
-	"PayloadAttestationData":          zero[pq.PayloadAttestationData],
-	"PayloadAttestationMessage":       zero[pq.PayloadAttestationMessage],
-	"PendingConsolidation":            zero[pq.PendingConsolidation],
-	"PendingDeposit":                  zero[pq.PendingDeposit],
-	"PendingPartialWithdrawal":        zero[pq.PendingPartialWithdrawal],
-	"PowBlock":                        zero[pq.PowBlock],
-	"ProposerPreferences":             zero[pq.ProposerPreferences],
-	"ProposerSlashing":                zero[pq.ProposerSlashing],
-	"SignedAggregateAndProof":         zero[pq.SignedAggregateAndProof],
-	"SignedBeaconBlock":               zero[pq.SignedBeaconBlock],
-	"SignedBeaconBlockHeader":         zero[pq.SignedBeaconBlockHeader],
-	"SignedExecutionPayloadBid":       zero[pq.SignedExecutionPayloadBid],
-	"SignedExecutionPayloadEnvelope":  zero[pq.SignedExecutionPayloadEnvelope],
-	"SignedProposerPreferences":       zero[pq.SignedProposerPreferences],
-	"SigningData":                     zero[pq.SigningData],
-	"SingleAttestation":               zero[pq.SingleAttestation],
-	"Validator":                       zero[pq.Validator],
-	"ValidatorPreregistration":        zero[pq.ValidatorPreregistration],
-	"ValidatorPreregistrationRequest": zero[pq.ValidatorPreregistrationRequest],
-	"VoluntaryExitRequest":            zero[pq.VoluntaryExitRequest],
-	"Withdrawal":                      zero[pq.Withdrawal],
-	"WithdrawalRequest":               zero[pq.WithdrawalRequest],
+// izarContainers makes a zero value of each Izar container, by the spec's name for it.
+var izarContainers = map[string]func() any{
+	"Attestation":                    zero[izar.Attestation],
+	"AttestationData":                zero[izar.AttestationData],
+	"AttestingSet":                   zero[izar.AttestingSet],
+	"AttesterSlashing":               zero[izar.AttesterSlashing],
+	"BeaconBlock":                    zero[izar.BeaconBlock],
+	"BeaconBlockBody":                zero[izar.BeaconBlockBody],
+	"BeaconBlockHeader":              zero[izar.BeaconBlockHeader],
+	"BeaconState":                    zero[izar.BeaconState],
+	"Builder":                        zero[izar.Builder],
+	"BuilderDepositRequest":          zero[izar.BuilderDepositRequest],
+	"BuilderExitRequest":             zero[izar.BuilderExitRequest],
+	"BuilderPQRegistrationRequest":   zero[izar.BuilderPQRegistrationRequest],
+	"ValidatorPQRegistrationRequest": zero[izar.ValidatorPQRegistrationRequest],
+	"BuilderPendingPayment":          zero[izar.BuilderPendingPayment],
+	"BuilderPendingWithdrawal":       zero[izar.BuilderPendingWithdrawal],
+	"Checkpoint":                     zero[izar.Checkpoint],
+	"ConsolidationRequest":           zero[izar.ConsolidationRequest],
+	"DataColumnsByRootIdentifier":    zero[izar.DataColumnsByRootIdentifier],
+	"DataColumnSidecar":              zero[izar.DataColumnSidecar],
+	"DepositRequest":                 zero[izar.DepositRequest],
+	"Eth1Block":                      zero[izar.Eth1Block],
+	"ExecutionPayload":               zero[izar.ExecutionPayload],
+	"ExecutionPayloadBid":            zero[izar.ExecutionPayloadBid],
+	"ExecutionPayloadEnvelope":       zero[izar.ExecutionPayloadEnvelope],
+	"ExecutionRequests":              zero[izar.ExecutionRequests],
+	"Fork":                           zero[izar.Fork],
+	"ForkData":                       zero[izar.ForkData],
+	"HistoricalSummary":              zero[izar.HistoricalSummary],
+	"IndexedAttestation":             zero[izar.IndexedAttestation],
+	"MatrixEntry":                    zero[izar.MatrixEntry],
+	"NewPayloadRequest":              zero[izar.NewPayloadRequest],
+	"PartialDataColumnGroupID":       zero[izar.PartialDataColumnGroupID],
+	"PartialDataColumnPartsMetadata": zero[izar.PartialDataColumnPartsMetadata],
+	"PartialDataColumnSidecar":       zero[izar.PartialDataColumnSidecar],
+	"PayloadAttestationData":         zero[izar.PayloadAttestationData],
+	"PayloadAttestationMessage":      zero[izar.PayloadAttestationMessage],
+	"PendingConsolidation":           zero[izar.PendingConsolidation],
+	"PendingDeposit":                 zero[izar.PendingDeposit],
+	"PendingPartialWithdrawal":       zero[izar.PendingPartialWithdrawal],
+	"PowBlock":                       zero[izar.PowBlock],
+	"ProposerPreferences":            zero[izar.ProposerPreferences],
+	"ProposerSlashing":               zero[izar.ProposerSlashing],
+	"SignedBeaconBlock":              zero[izar.SignedBeaconBlock],
+	"SignedBeaconBlockHeader":        zero[izar.SignedBeaconBlockHeader],
+	"SignedExecutionPayloadBid":      zero[izar.SignedExecutionPayloadBid],
+	"SignedExecutionPayloadEnvelope": zero[izar.SignedExecutionPayloadEnvelope],
+	"SignedProposerPreferences":      zero[izar.SignedProposerPreferences],
+	"SigningData":                    zero[izar.SigningData],
+	"SingleAttestation":              zero[izar.SingleAttestation],
+	"Validator":                      zero[izar.Validator],
+	"Withdrawal":                     zero[izar.Withdrawal],
+	"WithdrawalRequest":              zero[izar.WithdrawalRequest],
 }

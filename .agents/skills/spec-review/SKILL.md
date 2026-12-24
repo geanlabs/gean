@@ -20,7 +20,7 @@ head, which moves ahead of the devnets. In a consensus-specs clone, check for th
 use `git show <commit>:<path>` and `git grep <commit>`. Without a clone, read
 `https://raw.githubusercontent.com/ethereum/consensus-specs/<commit>/<path>`.
 
-A fork has its own directory (PQ: `specs/_features/pq/`) and marks what it changes with
+A fork has its own directory (Izar: `specs/izar/`) and marks what it changes with
 `[New in <Fork>]` and `[Modified in <Fork>]`. Its spec states only those changes, so for a
 function it doesn't restate, read the latest earlier fork that defines it
 (`git grep -n 'def <name>(' <commit> -- specs`), not every fork.
