@@ -1,4 +1,4 @@
-.PHONY: build clean devnet-pq docker-build fmt generate help lint loc presets spec-pq spectest test
+.PHONY: build clean docker-build fmt generate help lint loc presets spec-tests spectest test
 
 include pins.env
 
@@ -28,71 +28,38 @@ docker-build: ## Build the Docker image DOCKER_IMAGE:DOCKER_TAG
 test: ## Run unit tests
 	go test ./... -v -count=1
 
-spectest: ## Run the reference tests (make spec-pq, or GEAN_SPEC_TESTS_DIR) and devnet checks
+spectest: ## Run the reference tests (make spec-tests, or GEAN_SPEC_TESTS_DIR)
 	go test -tags spectests ./testing/spectest/ -count=1 -v
 
-# consensus-specs' CI generates the reference tests for a commit, one tarball per preset, in the
-# run pins.env names. Its artifacts expire after 90 days. Each tarball is checked against the
-# digest GitHub recorded before it is unpacked.
+# The reference tests of the consensus-specs release pins.env names, one tarball per preset, each
+# checked against its pinned digest. A tarball holds every fork's tests; only Izar's are unpacked.
 SPEC_TESTS_STAMP := spectests/.commit-$(CONSENSUS_SPECS_COMMIT)
-SPEC_TESTS_API := repos/ethereum/consensus-specs/actions
+SPEC_TESTS_URL := https://github.com/ethereum/consensus-specs/releases/download/$(CONSENSUS_SPECS_VERSION)
 
-spec-pq: $(SPEC_TESTS_STAMP) ## Download the reference tests into spectests/ (needs gh)
+spec-tests: $(SPEC_TESTS_STAMP) ## Download the reference tests into spectests/
 
 $(SPEC_TESTS_STAMP):
-	@set -e; \
-	run=$(SPEC_TESTS_API)/runs/$(CONSENSUS_SPECS_RUN); \
-	sha=$$(gh api $$run --jq .head_sha); \
-	if [ "$$sha" != "$(CONSENSUS_SPECS_COMMIT)" ]; then \
-		echo "run $(CONSENSUS_SPECS_RUN) built $$sha, not $(CONSENSUS_SPECS_COMMIT)" >&2; \
-		exit 1; \
-	fi; \
-	artifacts=$$(gh api $$run/artifacts --paginate \
-		--jq '.artifacts[] | "\(.name) \(.id) \(.digest) \(.expired)"'); \
-	rm -rf spectests.download; \
-	mkdir spectests.download; \
-	for preset in minimal mainnet; do \
-		artifact=$$(echo "$$artifacts" | grep "^$$preset.tar.gz ") || \
-			{ echo "run $(CONSENSUS_SPECS_RUN) has no $$preset.tar.gz" >&2; exit 1; }; \
-		if [ "$$(echo "$$artifact" | cut -d' ' -f4)" = true ]; then \
-			echo "run $(CONSENSUS_SPECS_RUN)'s $$preset.tar.gz has expired" >&2; \
-			exit 1; \
-		fi; \
-		id=$$(echo "$$artifact" | cut -d' ' -f2); \
-		digest=$$(echo "$$artifact" | cut -d' ' -f3); \
-		tarball=spectests.download/$$preset.tar.gz; \
-		echo "downloading $$preset.tar.gz"; \
-		gh api $(SPEC_TESTS_API)/artifacts/$$id/zip > $$tarball; \
-		echo "$${digest#sha256:}  $$tarball" | sha256sum --check --quiet; \
-		tar -xzf $$tarball -C spectests.download; \
-		rm $$tarball; \
+	@rm -rf spectests.download
+	@mkdir spectests.download
+	curl --parallel --fail --silent --show-error --location --retry 3 \
+		$(foreach preset,minimal mainnet,--output spectests.download/$(preset).tar.gz $(SPEC_TESTS_URL)/$(preset).tar.gz)
+	@cd spectests.download && printf '%s  %s\n' \
+		$(CONSENSUS_SPECS_MINIMAL_SHA256) minimal.tar.gz \
+		$(CONSENSUS_SPECS_MAINNET_SHA256) mainnet.tar.gz | sha256sum --check --quiet
+	@for preset in minimal mainnet; do \
+		tar -xzf spectests.download/$$preset.tar.gz -C spectests.download tests/$$preset/izar || exit 1; \
+		rm spectests.download/$$preset.tar.gz; \
 	done
 	rm -rf spectests
 	mv spectests.download/tests spectests
 	rm -rf spectests.download
 	touch $@
 
-# pq-devnet-3's genesis state, from the ethpandaops/pq-devnets commit pins.env names. It is 13 MB,
-# too large to commit; the devnet's config and genesis_validators_root are in
-# internal/types/testdata. A stamp names its own pin, so a change to the other pin in pins.env
-# downloads nothing.
-DEVNET_DIR := devnets/pq-devnet-3
-DEVNET_URL := https://raw.githubusercontent.com/ethpandaops/pq-devnets/$(PQ_DEVNET_COMMIT)/network-configs/devnet-3/metadata
-DEVNET_STAMP := $(DEVNET_DIR)/.commit-$(PQ_DEVNET_COMMIT)
-
-devnet-pq: $(DEVNET_STAMP) ## Download pq-devnet-3's genesis state into devnets/
-
-$(DEVNET_STAMP):
-	@rm -rf $(DEVNET_DIR)
-	@curl --fail --silent --show-error --location --create-dirs \
-		--output $(DEVNET_DIR)/genesis.ssz $(DEVNET_URL)/genesis.ssz
-	@touch $@
-
 ##@ Code
 
-# The presets of the forks PQ builds on, copied from the pinned commit so the types' sizes follow
+# The presets of the forks Izar builds on, copied from the pinned commit so the types' sizes follow
 # the pin.
-PRESET_FORKS := phase0 altair bellatrix capella deneb electra fulu gloas eip8483 pq
+PRESET_FORKS := phase0 altair bellatrix capella deneb electra fulu gloas heze izar
 SPECS_URL := https://raw.githubusercontent.com/ethereum/consensus-specs/$(CONSENSUS_SPECS_COMMIT)
 
 # A reference test without its own config.yaml runs with its preset's default config.

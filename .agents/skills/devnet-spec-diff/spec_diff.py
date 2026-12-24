@@ -6,7 +6,7 @@ Usage: spec_diff.py <consensus-specs clone> <old commit> <new commit>
 Prints the fork lineage at each commit, then, for every spec file that changed, the spec items
 (functions, containers, constants and other definitions in code blocks, and table rows of
 constants) that are new, modified or removed. Preset and config YAML files are compared key by
-key. Files of the forks PQ builds on come first; other forks, such as decoupled consensus
+key. Files of the forks Izar builds on come first; other forks, such as decoupled consensus
 (eip8453), follow.
 """
 
@@ -110,7 +110,7 @@ def main():
     repo, old, new = sys.argv[1:]
 
     old_parents, new_parents = lineage(repo, old), lineage(repo, new)
-    old_chain, new_chain = chain(old_parents, "PQ"), chain(new_parents, "PQ")
+    old_chain, new_chain = chain(old_parents, "IZAR"), chain(new_parents, "IZAR")
     print(f"## Fork lineage\n\n- {old[:8]}: {' <- '.join(old_chain)}")
     print(f"- {new[:8]}: {' <- '.join(new_chain)}")
     for fork in sorted(set(old_parents) | set(new_parents)):
@@ -126,7 +126,7 @@ def main():
     ours = [e for e in entries if fork_of(e[1]) in lineage_forks or fork_of(e[1]) is None]
     others = [e for e in entries if e not in ours]
 
-    print("\n## PQ and the forks it builds on\n")
+    print("\n## Izar and the forks it builds on\n")
     report(repo, old, new, ours)
     print("## Other forks\n")
     report(repo, old, new, others)

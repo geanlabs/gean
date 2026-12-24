@@ -21,18 +21,18 @@ func writeTree(t *testing.T, paths ...string) string {
 }
 
 var tree = []string{
-	"minimal/pq/operations/randao/pyspec_tests/valid",
-	"minimal/pq/operations/randao/pyspec_tests/invalid",
-	"minimal/pq/ssz_static/Checkpoint/ssz_random/case_0",
-	"minimal/pq/sanity/blocks/pyspec_tests/one",
-	"mainnet/pq/operations/randao/pyspec_tests/valid",
+	"minimal/izar/operations/randao/pyspec_tests/valid",
+	"minimal/izar/operations/randao/pyspec_tests/invalid",
+	"minimal/izar/ssz_static/Checkpoint/ssz_random/case_0",
+	"minimal/izar/sanity/blocks/pyspec_tests/one",
+	"mainnet/izar/operations/randao/pyspec_tests/valid",
 }
 
 // Cases are the directories six levels down; a file at that depth and a directory above it are
 // not cases.
 func TestDiscover(t *testing.T) {
-	root := writeTree(t, append(slices.Clone(tree), "minimal/pq/sanity/slots")...)
-	stray := filepath.Join(root, "minimal/pq/operations/randao/pyspec_tests/README.md")
+	root := writeTree(t, append(slices.Clone(tree), "minimal/izar/sanity/slots")...)
+	stray := filepath.Join(root, "minimal/izar/operations/randao/pyspec_tests/README.md")
 	if err := os.WriteFile(stray, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -60,13 +60,13 @@ func TestCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := registry{
-		forks: []string{"pq"},
+		forks: []string{"izar"},
 		handlers: map[string]func(*testing.T, Case){
 			"operations/randao":  func(*testing.T, Case) {},
 			"operations/deposit": func(*testing.T, Case) {},
 			"ssz_static":         func(*testing.T, Case) {},
 		},
-		excluded: map[string]string{"sanity": "later", "light_client": "not in PQ"},
+		excluded: map[string]string{"sanity": "later", "light_client": "not in Izar"},
 	}
 	tests := []struct {
 		name  string
@@ -94,7 +94,7 @@ func TestCheck(t *testing.T) {
 func TestRun(t *testing.T) {
 	root := writeTree(t, tree...)
 	r := registry{
-		forks: []string{"pq"},
+		forks: []string{"izar"},
 		handlers: map[string]func(*testing.T, Case){
 			"operations/randao": func(*testing.T, Case) {},
 			"ssz_static":        func(t *testing.T, _ Case) { t.Skip("type not modelled") },
@@ -106,9 +106,9 @@ func TestRun(t *testing.T) {
 	t.Run("registry", func(t *testing.T) { r.run(t, root, &out) })
 	for _, want := range []string{
 		"spec tests: 3 passed, 0 failed, 2 skipped\n",
-		"  minimal/pq/operations/randao: 2 passed, 0 failed, 0 skipped\n",
-		"  minimal/pq/sanity/blocks: 0 passed, 0 failed, 1 skipped (excluded: 1)\n",
-		"  minimal/pq/ssz_static/Checkpoint: 0 passed, 0 failed, 1 skipped " +
+		"  minimal/izar/operations/randao: 2 passed, 0 failed, 0 skipped\n",
+		"  minimal/izar/sanity/blocks: 0 passed, 0 failed, 1 skipped (excluded: 1)\n",
+		"  minimal/izar/ssz_static/Checkpoint: 0 passed, 0 failed, 1 skipped " +
 			"(skipped by handler: 1)\n",
 	} {
 		if !strings.Contains(out.String(), want) {
@@ -119,12 +119,12 @@ func TestRun(t *testing.T) {
 
 func TestSummary(t *testing.T) {
 	s := &summary{counts: map[string]*counts{}}
-	key := "minimal/pq/operations/randao"
+	key := "minimal/izar/operations/randao"
 	s.add(key, func(n *counts) { n.passed++ })
 	s.add(key, func(n *counts) { n.failed += 2 })
 	s.add(key, func(n *counts) { n.skips[skipNotImplemented]++ })
 	want := "spec tests: 1 passed, 2 failed, 1 skipped\n" +
-		"  minimal/pq/operations/randao: 1 passed, 2 failed, 1 skipped (not implemented: 1)\n"
+		"  minimal/izar/operations/randao: 1 passed, 2 failed, 1 skipped (not implemented: 1)\n"
 	if got := s.String(); got != want {
 		t.Fatalf("summary = %q, want %q", got, want)
 	}
@@ -133,11 +133,11 @@ func TestSummary(t *testing.T) {
 func TestPin(t *testing.T) {
 	dir := t.TempDir()
 	pins := filepath.Join(dir, "pins.env")
-	pinsFile := []byte("# comment\nCONSENSUS_SPECS_COMMIT=abc123\nPQ_DEVNET_COMMIT=def456\n")
+	pinsFile := []byte("# comment\nCONSENSUS_SPECS_COMMIT=abc123\nCONSENSUS_SPECS_VERSION=def456\n")
 	if err := os.WriteFile(pins, pinsFile, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for name, want := range map[string]string{"CONSENSUS_SPECS_COMMIT": "abc123", "PQ_DEVNET_COMMIT": "def456"} {
+	for name, want := range map[string]string{"CONSENSUS_SPECS_COMMIT": "abc123", "CONSENSUS_SPECS_VERSION": "def456"} {
 		if got, err := pin(pins, name); err != nil || got != want {
 			t.Errorf("pin %s = %q, %v; want %s", name, got, err, want)
 		}
@@ -161,8 +161,8 @@ func TestFixturesProblem(t *testing.T) {
 		name, root, stamp string
 		want              string // a part of the problem, or "" for none
 	}{
-		{"missing", missing, "abc123", "make spec-pq"},
-		{"missing, unstamped", missing, "", "make spec-pq"},
+		{"missing", missing, "abc123", "make spec-tests"},
+		{"missing, unstamped", missing, "", "make spec-tests"},
 		{"current", current, "abc123", ""},
 		{"stale", stale, "abc123", "abc123"},
 		{"unstamped", stale, "", ""},

@@ -16,16 +16,15 @@ import (
 	"github.com/golang/snappy"
 	"gopkg.in/yaml.v3"
 
-	"github.com/geanlabs/gean/internal/state"
-	transition "github.com/geanlabs/gean/internal/transition/pq"
+	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
-	"github.com/geanlabs/gean/internal/types/pq"
+	"github.com/geanlabs/gean/internal/types/izar"
 )
 
 // processing returns the handler that runs step on a case's pre and checks the result against
 // post, or that step fails where the case has no post. An epoch_processing case's pre_epoch and
 // post_epoch belong to the whole epoch transition, which these handlers do not run.
-func processing(step func(*types.Config, *pq.BeaconState) error) func(*testing.T, Case) {
+func processing(step func(*types.Config, *izar.BeaconState) error) func(*testing.T, Case) {
 	return func(t *testing.T, c Case) {
 		config := caseConfig(t, c)
 		s := readState(t, config, filepath.Join(c.Dir, "pre.ssz_snappy"))
@@ -46,9 +45,9 @@ func processing(step func(*types.Config, *pq.BeaconState) error) func(*testing.T
 
 // operation returns the handler that decodes a case's operation from file and runs step with it,
 // as processing does.
-func operation[T any](file string, step func(*types.Config, *pq.BeaconState, *T) error) func(*testing.T, Case) {
+func operation[T any](file string, step func(*types.Config, *izar.BeaconState, *T) error) func(*testing.T, Case) {
 	return func(t *testing.T, c Case) {
-		processing(func(config *types.Config, s *pq.BeaconState) error {
+		processing(func(config *types.Config, s *izar.BeaconState) error {
 			var op T
 			if err := config.SSZ().UnmarshalSSZ(&op, readSnappy(t, filepath.Join(c.Dir, file))); err != nil {
 				t.Fatalf("%s: %v", file, err)
@@ -73,7 +72,7 @@ func attestation(t *testing.T, c Case) {
 	if meta.ParentSlot == nil {
 		t.Fatal("meta.yaml has no parent_slot")
 	}
-	operation("attestation.ssz_snappy", func(config *types.Config, s *pq.BeaconState, a *pq.Attestation) error {
+	operation("attestation.ssz_snappy", func(config *types.Config, s *izar.BeaconState, a *izar.Attestation) error {
 		return transition.ProcessAttestation(config, s, a, *meta.ParentSlot)
 	})(t, c)
 }
@@ -97,7 +96,10 @@ func rewards(t *testing.T, c Case) {
 		}
 		checkDeltas(t, config, filepath.Join(c.Dir, flag.file), r, p)
 	}
-	r, p := transition.GetInactivityPenaltyDeltas(config, s)
+	r, p, err := transition.GetInactivityPenaltyDeltas(config, s)
+	if err != nil {
+		t.Fatal(err)
+	}
 	checkDeltas(t, config, filepath.Join(c.Dir, "inactivity_penalty_deltas.ssz_snappy"), r, p)
 }
 
@@ -149,10 +151,11 @@ func readSnappy(t *testing.T, path string) []byte {
 	return data
 }
 
-func readState(t *testing.T, config *types.Config, path string) *pq.BeaconState {
+// readState decodes a state directly, as some cases set a fork version state.Decode refuses.
+func readState(t *testing.T, config *types.Config, path string) *izar.BeaconState {
 	t.Helper()
-	s, err := state.Decode(config, readSnappy(t, path))
-	if err != nil {
+	s := &izar.BeaconState{}
+	if err := config.SSZ().UnmarshalSSZ(s, readSnappy(t, path)); err != nil {
 		t.Fatalf("%s: %v", path, err)
 	}
 	return s
@@ -160,7 +163,7 @@ func readState(t *testing.T, config *types.Config, path string) *pq.BeaconState 
 
 // checkState compares s's encoding with the encoded post state, and on a mismatch decodes the post
 // state to name the fields that differ.
-func checkState(t *testing.T, config *types.Config, s *pq.BeaconState, want []byte) {
+func checkState(t *testing.T, config *types.Config, s *izar.BeaconState, want []byte) {
 	t.Helper()
 	got, err := config.SSZ().MarshalSSZ(s)
 	if err != nil {
@@ -169,7 +172,7 @@ func checkState(t *testing.T, config *types.Config, s *pq.BeaconState, want []by
 	if bytes.Equal(got, want) {
 		return
 	}
-	var w pq.BeaconState
+	var w izar.BeaconState
 	if err := config.SSZ().UnmarshalSSZ(&w, want); err != nil {
 		t.Fatalf("post state differs, and does not decode: %v", err)
 	}

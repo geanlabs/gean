@@ -7,14 +7,14 @@ import (
 	"path/filepath"
 	"testing"
 
-	transition "github.com/geanlabs/gean/internal/transition/pq"
+	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
-	"github.com/geanlabs/gean/internal/types/pq"
+	"github.com/geanlabs/gean/internal/types/izar"
 )
 
 // supported is what gean runs. A case with no handler here skips as not implemented.
 var supported = registry{
-	forks: []string{"pq"},
+	forks: []string{"izar"},
 	handlers: map[string]func(*testing.T, Case){
 		"ssz_static": sszStatic,
 		"epoch_processing/justification_and_finalization": processing(
@@ -22,37 +22,38 @@ var supported = registry{
 		"epoch_processing/inactivity_updates":    processing(transition.ProcessInactivityUpdates),
 		"epoch_processing/rewards_and_penalties": processing(transition.ProcessRewardsAndPenalties),
 		"epoch_processing/participation_flag_updates": processing(
-			func(_ *types.Config, s *pq.BeaconState) error {
+			func(_ *types.Config, s *izar.BeaconState) error {
 				transition.ProcessParticipationFlagUpdates(s)
 				return nil
 			}),
-		"epoch_processing/registry_updates":             processing(transition.ProcessRegistryUpdates),
-		"epoch_processing/slashings":                    processing(transition.ProcessSlashings),
-		"epoch_processing/effective_balance_updates":    processing(transition.ProcessEffectiveBalanceUpdates),
-		"epoch_processing/pending_consolidations":       processing(infallible(transition.ProcessPendingConsolidations)),
-		"epoch_processing/slashings_reset":              processing(infallible(transition.ProcessSlashingsReset)),
-		"epoch_processing/randao_mixes_reset":           processing(infallible(transition.ProcessRandaoMixesReset)),
-		"epoch_processing/historical_summaries_update":  processing(transition.ProcessHistoricalSummariesUpdate),
-		"epoch_processing/proposer_lookahead":           processing(transition.ProcessProposerLookahead),
-		"epoch_processing/builder_pending_payments":     processing(infallible(transition.ProcessBuilderPendingPayments)),
-		"epoch_processing/ptc_window":                   processing(transition.ProcessPTCWindow),
-		"epoch_processing/aggregation_committee_window": processing(transition.ProcessAggregationCommitteeWindow),
-		"operations/attestation":                        attestation,
-		"operations/block_header":                       operation("block.ssz_snappy", transition.ProcessBlockHeader),
-		"operations/withdrawals":                        processing(transition.ProcessWithdrawals),
-		"rewards":                                       rewards,
+		"epoch_processing/registry_updates":            processing(transition.ProcessRegistryUpdates),
+		"epoch_processing/slashings":                   processing(transition.ProcessSlashings),
+		"epoch_processing/effective_balance_updates":   processing(transition.ProcessEffectiveBalanceUpdates),
+		"epoch_processing/slashings_reset":             processing(infallible(transition.ProcessSlashingsReset)),
+		"epoch_processing/randao_mixes_reset":          processing(infallible(transition.ProcessRandaoMixesReset)),
+		"epoch_processing/historical_summaries_update": processing(transition.ProcessHistoricalSummariesUpdate),
+		"epoch_processing/proposer_lookahead":          processing(transition.ProcessProposerLookahead),
+		"epoch_processing/builder_pending_payments":    processing(transition.ProcessBuilderPendingPayments),
+		"epoch_processing/ptc_window":                  processing(transition.ProcessPTCWindow),
+		"epoch_processing/attesting_set_update":        processing(transition.ProcessAttestingSetUpdate),
+		"epoch_processing/pending_deposits":            processing(transition.ProcessPendingDeposits),
+		"epoch_processing/pending_deposits_churn":      processing(transition.ProcessPendingDeposits),
+		"operations/attestation":                       attestation,
+		"operations/block_header":                      operation("block.ssz_snappy", transition.ProcessBlockHeader),
+		"operations/withdrawals":                       processing(transition.ProcessWithdrawals),
+		"rewards":                                      rewards,
 	},
 }
 
 // infallible adapts a step that cannot fail to processing.
-func infallible(step func(*types.Config, *pq.BeaconState)) func(*types.Config, *pq.BeaconState) error {
-	return func(c *types.Config, s *pq.BeaconState) error {
+func infallible(step func(*types.Config, *izar.BeaconState)) func(*types.Config, *izar.BeaconState) error {
+	return func(c *types.Config, s *izar.BeaconState) error {
 		step(c, s)
 		return nil
 	}
 }
 
-// TestSpec runs the reference tests in spectests/, which make spec-pq downloads and stamps with the
+// TestSpec runs the reference tests in spectests/, which make spec-tests downloads and stamps with the
 // pinned commit, or in GEAN_SPEC_TESTS_DIR, which is taken as it is.
 func TestSpec(t *testing.T) {
 	root := os.Getenv("GEAN_SPEC_TESTS_DIR")
