@@ -89,7 +89,7 @@ func TestProcessAttestationBuilderPaymentWeight(t *testing.T) {
 				t.Fatal(err)
 			}
 			attestation.Signature = []izar.XMSSSignature{signature}
-			if err := ProcessAttestation(c, s, attestation, 0); err != nil {
+			if err := ProcessAttestation(c, s, attestation, 0, xmss.Verify); err != nil {
 				t.Fatal(err)
 			}
 			if payment.Weight != tc.want {

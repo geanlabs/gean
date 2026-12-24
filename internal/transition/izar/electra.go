@@ -70,7 +70,7 @@ func ProcessSlashings(c *types.Config, s *izar.BeaconState) error {
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#new-process_pending_consolidations
-func ProcessPendingConsolidations(c *types.Config, s *izar.BeaconState) {
+func ProcessPendingConsolidations(c *types.Config, s *izar.BeaconState) error {
 	nextEpoch := getCurrentEpoch(c, s) + 1
 	next := 0
 	for _, consolidation := range s.PendingConsolidations {
@@ -89,6 +89,7 @@ func ProcessPendingConsolidations(c *types.Config, s *izar.BeaconState) {
 		next++
 	}
 	s.PendingConsolidations = s.PendingConsolidations[next:]
+	return nil
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#new-is_eligible_for_partial_withdrawals
@@ -171,4 +172,70 @@ func getAttestingIndices(c *types.Config, s *izar.BeaconState, attestation *izar
 	}
 	slices.Sort(attesters)
 	return attesters, nil
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#new-get_pending_balance_to_withdraw
+func getPendingBalanceToWithdraw(s *izar.BeaconState, index types.ValidatorIndex) (types.Gwei, error) {
+	var balance types.Gwei
+	for _, withdrawal := range s.PendingPartialWithdrawals {
+		if withdrawal.ValidatorIndex == index {
+			var err error
+			if balance, err = checkedAdd(balance, withdrawal.Amount, "pending withdrawals"); err != nil {
+				return 0, err
+			}
+		}
+	}
+	return balance, nil
+}
+
+// consumeChurn spends balance from a queue whose earliest epoch has toConsume left of perEpoch,
+// moving to later epochs as each runs out.
+func consumeChurn(balance, toConsume, perEpoch types.Gwei, earliest types.Epoch) (types.Gwei, types.Epoch, error) {
+	if balance > toConsume {
+		additionalEpochs := (balance-toConsume-1)/perEpoch + 1
+		added, err := checkedMul(additionalEpochs, perEpoch, "churn")
+		if err != nil {
+			return 0, 0, err
+		}
+		if earliest, err = checkedAdd(earliest, types.Epoch(additionalEpochs), "earliest churn epoch"); err != nil {
+			return 0, 0, err
+		}
+		if toConsume, err = checkedAdd(toConsume, added, "churn to consume"); err != nil {
+			return 0, 0, err
+		}
+	}
+	return toConsume - balance, earliest, nil
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#new-compute_consolidation_epoch_and_update_churn
+func computeConsolidationEpochAndUpdateChurn(c *types.Config, s *izar.BeaconState, balance types.Gwei) (types.Epoch, error) {
+	earliest := max(s.EarliestConsolidationEpoch, computeActivationExitEpoch(c, getCurrentEpoch(c, s)))
+	perEpochChurn, err := getConsolidationChurnLimit(c, s)
+	if err != nil {
+		return 0, err
+	}
+	toConsume := s.ConsolidationBalanceToConsume
+	// A later earliest consolidation epoch has none of its churn spent yet.
+	if s.EarliestConsolidationEpoch < earliest {
+		toConsume = perEpochChurn
+	}
+	s.ConsolidationBalanceToConsume, s.EarliestConsolidationEpoch, err = consumeChurn(balance, toConsume, perEpochChurn, earliest)
+	return s.EarliestConsolidationEpoch, err
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#new-initiate_validator_consolidation
+func initiateValidatorConsolidation(c *types.Config, s *izar.BeaconState, source, target types.ValidatorIndex) error {
+	v := &s.Validators[source]
+	exitEpoch, err := computeConsolidationEpochAndUpdateChurn(c, s, v.EffectiveBalance)
+	if err != nil {
+		return err
+	}
+	v.ExitEpoch = exitEpoch
+	if v.WithdrawableEpoch, err = checkedAdd(exitEpoch, types.Epoch(c.MinValidatorWithdrawabilityDelay),
+		"withdrawable epoch"); err != nil {
+		return err
+	}
+	s.PendingConsolidations = append(s.PendingConsolidations,
+		izar.PendingConsolidation{SourceIndex: source, TargetIndex: target})
+	return nil
 }
