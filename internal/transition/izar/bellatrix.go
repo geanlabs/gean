@@ -24,7 +24,11 @@ func GetInactivityPenaltyDeltas(c *types.Config, s *izar.BeaconState) (rewards, 
 	denominator := c.InactivityScoreBias * c.InactivityPenaltyQuotientBellatrix
 	for _, index := range eligible {
 		if !isTarget[index] {
-			numerator := uint64(s.Validators[index].EffectiveBalance) * s.InactivityScores[index]
+			numerator, err := checkedMul(uint64(s.Validators[index].EffectiveBalance), s.InactivityScores[index],
+				"inactivity penalty")
+			if err != nil {
+				return nil, nil, err
+			}
 			penalties[index] += types.Gwei(numerator / denominator)
 		}
 	}

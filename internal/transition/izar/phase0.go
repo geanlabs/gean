@@ -98,11 +98,12 @@ func getTotalBalance(c *types.Config, s *izar.BeaconState, indices []types.Valid
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#get_total_active_balance
 func getTotalActiveBalance(c *types.Config, s *izar.BeaconState) (types.Gwei, error) {
-	indices, err := getActiveValidatorIndices(s, getCurrentEpoch(c, s))
+	set, err := getAttestingSet(s, getCurrentEpoch(c, s))
 	if err != nil {
 		return 0, err
 	}
-	return getTotalBalance(c, s, indices), nil
+	// A sum needs no order. Every exit asks for this one, so it skips sorting the set.
+	return getTotalBalance(c, s, slices.Concat(set.Core, set.Orbit)), nil
 }
 
 // getCommitteeCountPerSlot takes the size of the epoch's attesting set.
@@ -358,6 +359,9 @@ func ProcessSlots(c *types.Config, s *izar.BeaconState, slot types.Slot) error {
 
 // StateTransition applies a block to its parent's post state, checking the block's signature and
 // state root. The state is only valid if it returns nil: an error leaves it partly changed.
+//
+// It runs every slot up to the block's before it checks anything else, so the caller must first
+// refuse a block from the future.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#beacon-chain-state-transition-function
 func StateTransition(c *types.Config, s *izar.BeaconState, signed *izar.SignedBeaconBlock, verify SignatureVerifier) error {
