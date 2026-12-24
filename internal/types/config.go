@@ -54,6 +54,17 @@ type Config struct {
 	MaxPendingDepositsPerEpoch              uint64
 	MaxPerEpochActivationChurnLimitGloas    Gwei
 	PTCSizeIzar                             uint64
+	MinDepositAmount                        Gwei
+	MinSlashingPenaltyQuotientElectra       uint64
+	WhistleblowerRewardQuotientElectra      uint64
+	PendingPartialWithdrawalsLimit          uint64
+	PendingConsolidationsLimit              uint64
+	MaxAttestationSignaturesPerBlock        uint64
+	MaxAttesterSlashingSignaturesPerBlock   uint64
+	MaxOrbitAttestationSignaturesPerBlock   uint64
+	ShardCommitteePeriod                    uint64
+	MinBuilderWithdrawabilityDelay          uint64
+	ConsolidationChurnLimitQuotient         uint64
 	CoreSize                                uint64
 	OrbitSize                               uint64
 }
@@ -116,6 +127,14 @@ func ParseConfig(data []byte) (*Config, error) {
 		{"MIN_ATTESTATION_INCLUSION_DELAY", &c.MinAttestationInclusionDelay},
 		{"MAX_PENDING_DEPOSITS_PER_EPOCH", &c.MaxPendingDepositsPerEpoch},
 		{"PTC_SIZE_IZAR", &c.PTCSizeIzar},
+		{"MIN_DEPOSIT_AMOUNT", (*uint64)(&c.MinDepositAmount)},
+		{"MIN_SLASHING_PENALTY_QUOTIENT_ELECTRA", &c.MinSlashingPenaltyQuotientElectra},
+		{"WHISTLEBLOWER_REWARD_QUOTIENT_ELECTRA", &c.WhistleblowerRewardQuotientElectra},
+		{"PENDING_PARTIAL_WITHDRAWALS_LIMIT", &c.PendingPartialWithdrawalsLimit},
+		{"PENDING_CONSOLIDATIONS_LIMIT", &c.PendingConsolidationsLimit},
+		{"MAX_ATTESTATION_SIGNATURES_PER_BLOCK", &c.MaxAttestationSignaturesPerBlock},
+		{"MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK", &c.MaxAttesterSlashingSignaturesPerBlock},
+		{"MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK", &c.MaxOrbitAttestationSignaturesPerBlock},
 	} {
 		value, ok := p.values[v.name].(uint64)
 		if !ok {
@@ -134,6 +153,9 @@ func ParseConfig(data []byte) (*Config, error) {
 		{"MIN_PER_EPOCH_CHURN_LIMIT_ELECTRA", &c.MinPerEpochChurnLimitElectra},
 		{"CHURN_LIMIT_QUOTIENT_GLOAS", &c.ChurnLimitQuotientGloas},
 		{"MAX_PER_EPOCH_ACTIVATION_CHURN_LIMIT_GLOAS", &c.MaxPerEpochActivationChurnLimitGloas},
+		{"SHARD_COMMITTEE_PERIOD", &c.ShardCommitteePeriod},
+		{"MIN_BUILDER_WITHDRAWABILITY_DELAY", &c.MinBuilderWithdrawabilityDelay},
+		{"CONSOLIDATION_CHURN_LIMIT_QUOTIENT", &c.ConsolidationChurnLimitQuotient},
 		{"CORE_SIZE", &c.CoreSize},
 		{"ORBIT_SIZE", &c.OrbitSize},
 	} {

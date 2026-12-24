@@ -6,8 +6,10 @@ package izar
 import (
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
@@ -211,16 +213,18 @@ func weighJustificationAndFinalization(c *types.Config, s *izar.BeaconState, tot
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#slashings-balances-updates
-func ProcessSlashingsReset(c *types.Config, s *izar.BeaconState) {
+func ProcessSlashingsReset(c *types.Config, s *izar.BeaconState) error {
 	nextEpoch := uint64(getCurrentEpoch(c, s)) + 1
 	s.Slashings[nextEpoch%c.EpochsPerSlashingsVector] = 0
+	return nil
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#randao-mixes-updates
-func ProcessRandaoMixesReset(c *types.Config, s *izar.BeaconState) {
+func ProcessRandaoMixesReset(c *types.Config, s *izar.BeaconState) error {
 	currentEpoch := getCurrentEpoch(c, s)
 	nextEpoch := uint64(currentEpoch) + 1
 	s.RandaoMixes[nextEpoch%c.EpochsPerHistoricalVector] = getRandaoMix(c, s, currentEpoch)
+	return nil
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#get_randao_mix
@@ -329,4 +333,98 @@ func getDomain(s *izar.BeaconState, domainType [4]byte, epoch types.Epoch) types
 	copy(domain[:4], domainType[:])
 	copy(domain[4:], root[:28])
 	return domain
+}
+
+// ProcessSlots advances the state to slot, running epoch processing at each epoch's last slot.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#beacon-chain-state-transition-function
+func ProcessSlots(c *types.Config, s *izar.BeaconState, slot types.Slot) error {
+	if s.Slot >= slot {
+		return fmt.Errorf("process slots to %d from slot %d", slot, s.Slot)
+	}
+	for s.Slot < slot {
+		if err := processSlot(c, s); err != nil {
+			return err
+		}
+		if (uint64(s.Slot)+1)%c.SlotsPerEpoch == 0 {
+			if err := processEpoch(c, s); err != nil {
+				return fmt.Errorf("epoch %d: %w", getCurrentEpoch(c, s), err)
+			}
+		}
+		s.Slot++
+	}
+	return nil
+}
+
+// StateTransition applies a block to its parent's post state, checking the block's signature and
+// state root. The state is only valid if it returns nil: an error leaves it partly changed.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#beacon-chain-state-transition-function
+func StateTransition(c *types.Config, s *izar.BeaconState, signed *izar.SignedBeaconBlock, verify SignatureVerifier) error {
+	block := &signed.Message
+	if err := ProcessSlots(c, s, block.Slot); err != nil {
+		return err
+	}
+	if err := verifyBlockSignature(c, s, signed, verify); err != nil {
+		return err
+	}
+	if err := ProcessBlock(c, s, block, verify); err != nil {
+		return err
+	}
+	root, err := c.SSZ().HashTreeRoot(s)
+	if err != nil {
+		return err
+	}
+	if block.StateRoot != root {
+		return fmt.Errorf("block state root %x, want %x", block.StateRoot, root)
+	}
+	return nil
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#is_slashable_validator
+func isSlashableValidator(v *izar.Validator, epoch types.Epoch) bool {
+	return !v.Slashed && v.ActivationEpoch <= epoch && epoch < v.WithdrawableEpoch
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#is_slashable_attestation_data
+func isSlashableAttestationData(data1, data2 *izar.AttestationData) bool {
+	doubleVote := *data1 != *data2 && data1.Target.Epoch == data2.Target.Epoch
+	surroundVote := data1.Source.Epoch < data2.Source.Epoch && data2.Target.Epoch < data1.Target.Epoch
+	return doubleVote || surroundVote
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#attester-slashings
+func ProcessAttesterSlashing(c *types.Config, s *izar.BeaconState, slashing *izar.AttesterSlashing, verify SignatureVerifier) error {
+	attestation1, attestation2 := &slashing.Attestation1, &slashing.Attestation2
+	if !isSlashableAttestationData(&attestation1.Data, &attestation2.Data) {
+		return errors.New("attester slashing's votes do not conflict")
+	}
+	for _, attestation := range []*izar.IndexedAttestation{attestation1, attestation2} {
+		if err := checkIndexedAttestation(s, attestation); err != nil {
+			return err
+		}
+	}
+	epoch := getCurrentEpoch(c, s)
+	var slashable []types.ValidatorIndex
+	for _, index := range attestation1.AttestingIndices {
+		if _, both := slices.BinarySearch(attestation2.AttestingIndices, index); both &&
+			isSlashableValidator(&s.Validators[index], epoch) {
+			slashable = append(slashable, index)
+		}
+	}
+	if len(slashable) == 0 {
+		return errors.New("attester slashing slashes no validator")
+	}
+	// The signatures cost the most, so they come last.
+	for _, attestation := range []*izar.IndexedAttestation{attestation1, attestation2} {
+		if err := verifyAttestationSignatures(c, s, attestation, verify); err != nil {
+			return err
+		}
+	}
+	for _, index := range slashable {
+		if err := slashValidator(c, s, index); err != nil {
+			return err
+		}
+	}
+	return nil
 }

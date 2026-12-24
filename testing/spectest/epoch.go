@@ -5,6 +5,7 @@ package spectest
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"github.com/golang/snappy"
 	"gopkg.in/yaml.v3"
 
+	"github.com/geanlabs/gean/internal/core/crypto/xmss"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
@@ -57,24 +59,97 @@ func operation[T any](file string, step func(*types.Config, *izar.BeaconState, *
 	}
 }
 
+// signedOperation is operation for a step that verifies signatures.
+func signedOperation[T any](file string,
+	step func(*types.Config, *izar.BeaconState, *T, transition.SignatureVerifier) error) func(*testing.T, Case) {
+	return func(t *testing.T, c Case) {
+		verify := readMeta(t, c).verifier()
+		operation(file, func(config *types.Config, s *izar.BeaconState, op *T) error {
+			return step(config, s, op, verify)
+		})(t, c)
+	}
+}
+
 // attestation runs process_attestation with the parent block's slot from the case's meta.yaml.
 func attestation(t *testing.T, c Case) {
-	data, err := os.ReadFile(filepath.Join(c.Dir, "meta.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var meta struct {
-		ParentSlot *types.Slot `yaml:"parent_slot"`
-	}
-	if err := yaml.Unmarshal(data, &meta); err != nil {
-		t.Fatalf("meta.yaml: %v", err)
-	}
+	meta := readMeta(t, c)
 	if meta.ParentSlot == nil {
 		t.Fatal("meta.yaml has no parent_slot")
 	}
 	operation("attestation.ssz_snappy", func(config *types.Config, s *izar.BeaconState, a *izar.Attestation) error {
-		return transition.ProcessAttestation(config, s, a, *meta.ParentSlot)
+		return transition.ProcessAttestation(config, s, a, *meta.ParentSlot, meta.verifier())
 	})(t, c)
+}
+
+// blocks applies the case's blocks in turn.
+func blocks(t *testing.T, c Case) {
+	meta := readMeta(t, c)
+	if meta.BlocksCount == nil {
+		t.Fatal("meta.yaml has no blocks_count")
+	}
+	processing(func(config *types.Config, s *izar.BeaconState) error {
+		for i := range *meta.BlocksCount {
+			var block izar.SignedBeaconBlock
+			encoded := readSnappy(t, filepath.Join(c.Dir, fmt.Sprintf("blocks_%d.ssz_snappy", i)))
+			// A block over one of its lists' limits is invalid because it does not decode.
+			if err := config.SSZ().UnmarshalSSZ(&block, encoded); err != nil {
+				return fmt.Errorf("block %d: %w", i, err)
+			}
+			if err := transition.StateTransition(config, s, &block, meta.verifier()); err != nil {
+				return fmt.Errorf("block %d: %w", i, err)
+			}
+		}
+		return nil
+	})(t, c)
+}
+
+// slots advances the state by the number of slots in the case's slots.yaml.
+func slots(t *testing.T, c Case) {
+	data, err := os.ReadFile(filepath.Join(c.Dir, "slots.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var count types.Slot
+	if err := yaml.Unmarshal(data, &count); err != nil {
+		t.Fatalf("slots.yaml: %v", err)
+	}
+	processing(func(config *types.Config, s *izar.BeaconState) error {
+		return transition.ProcessSlots(config, s, s.Slot+count)
+	})(t, c)
+}
+
+// meta is what gean reads of a case's meta.yaml.
+type meta struct {
+	BLSSetting  int         `yaml:"bls_setting"`
+	ParentSlot  *types.Slot `yaml:"parent_slot"`
+	BlocksCount *int        `yaml:"blocks_count"`
+}
+
+// readMeta reads the case's meta.yaml, which a case with nothing to say leaves out.
+func readMeta(t *testing.T, c Case) meta {
+	t.Helper()
+	var m meta
+	data, err := os.ReadFile(filepath.Join(c.Dir, "meta.yaml"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return m
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := yaml.Unmarshal(data, &m); err != nil {
+		t.Fatalf("meta.yaml: %v", err)
+	}
+	return m
+}
+
+// verifier returns xmss.Verify, or for a case generated without real signatures one that accepts
+// any.
+func (m meta) verifier() transition.SignatureVerifier {
+	const signaturesIgnored = 2
+	if m.BLSSetting == signaturesIgnored {
+		return func(xmss.PublicKey, xmss.Message, xmss.Signature) error { return nil }
+	}
+	return xmss.Verify
 }
 
 // rewards checks the deltas of each participation flag and of the inactivity penalty against the

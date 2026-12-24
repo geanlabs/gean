@@ -125,7 +125,8 @@ func applyDeltas(s *izar.BeaconState, rewards, penalties []types.Gwei) {
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/beacon-chain.md#participation-flags-updates
-func ProcessParticipationFlagUpdates(s *izar.BeaconState) {
+func ProcessParticipationFlagUpdates(_ *types.Config, s *izar.BeaconState) error {
 	s.PreviousEpochParticipation = s.CurrentEpochParticipation
 	s.CurrentEpochParticipation = make([]types.ParticipationFlags, len(s.Validators))
+	return nil
 }

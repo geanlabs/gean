@@ -11,9 +11,16 @@ import (
 	"golang.org/x/crypto/sha3"
 
 	"github.com/geanlabs/gean/internal/core/crypto/xmss"
+	"github.com/geanlabs/gean/internal/crypto/vrf"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
 )
+
+// SignatureVerifier returns nil only for a valid signature. Importing a block takes xmss.Verify; a
+// caller that knows the signatures to be valid, or is building a block still unsigned, takes one
+// that skips the work. Signatures of deposits and VRF proofs decide the post state, so they are
+// verified whatever the verifier.
+type SignatureVerifier func(publicKey xmss.PublicKey, message xmss.Message, signature xmss.Signature) error
 
 var domainOrbit = [4]byte{0x12, 0x00, 0x00, 0x00}
 
@@ -667,8 +674,11 @@ func getValidatorsSweepWithdrawals(
 	return withdrawals, nil
 }
 
+// checkIndexedAttestation makes is_valid_indexed_attestation's checks that need no signature.
+// verifyAttestationSignatures makes the rest.
+//
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/beacon-chain.md#modified-is_valid_indexed_attestation
-func verifyIndexedAttestation(c *types.Config, s *izar.BeaconState, attestation *izar.IndexedAttestation) error {
+func checkIndexedAttestation(s *izar.BeaconState, attestation *izar.IndexedAttestation) error {
 	indices := attestation.AttestingIndices
 	if len(indices) == 0 {
 		return errors.New("indexed attestation has no attester")
@@ -684,13 +694,21 @@ func verifyIndexedAttestation(c *types.Config, s *izar.BeaconState, attestation 
 	if len(attestation.Signature) != len(indices) {
 		return fmt.Errorf("%d signatures for %d attesters", len(attestation.Signature), len(indices))
 	}
+	return nil
+}
+
+// verifyAttestationSignatures verifies the signatures of an attestation that
+// checkIndexedAttestation accepted.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/beacon-chain.md#modified-is_valid_indexed_attestation
+func verifyAttestationSignatures(c *types.Config, s *izar.BeaconState, attestation *izar.IndexedAttestation, verify SignatureVerifier) error {
 	root, err := c.SSZ().HashTreeRoot(&attestation.Data)
 	if err != nil {
 		return err
 	}
 	message := computeSigningRoot(root, getDomain(s, domainBeaconAttester, attestation.Data.Target.Epoch))
-	for i, index := range indices {
-		if err := xmss.Verify(s.Validators[index].Pubkey, message, attestation.Signature[i]); err != nil {
+	for i, index := range attestation.AttestingIndices {
+		if err := verify(s.Validators[index].Pubkey, message, attestation.Signature[i]); err != nil {
 			return fmt.Errorf("attester %d: %w", index, err)
 		}
 	}
@@ -701,7 +719,7 @@ func verifyIndexedAttestation(c *types.Config, s *izar.BeaconState, attestation 
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/beacon-chain.md#modified-process_attestation
 func ProcessAttestation(c *types.Config, s *izar.BeaconState, attestation *izar.Attestation,
-	parentSlot types.Slot) error {
+	parentSlot types.Slot, verify SignatureVerifier) error {
 	data := &attestation.Data
 	currentEpoch := getCurrentEpoch(c, s)
 	if data.Target.Epoch != getPreviousEpoch(c, s) && data.Target.Epoch != currentEpoch {
@@ -733,9 +751,11 @@ func ProcessAttestation(c *types.Config, s *izar.BeaconState, attestation *izar.
 	if err != nil {
 		return err
 	}
-	if err := verifyIndexedAttestation(c, s, &izar.IndexedAttestation{
-		AttestingIndices: attesters, Data: *data, Signature: attestation.Signature,
-	}); err != nil {
+	indexed := &izar.IndexedAttestation{AttestingIndices: attesters, Data: *data, Signature: attestation.Signature}
+	if err := checkIndexedAttestation(s, indexed); err != nil {
+		return err
+	}
+	if err := verifyAttestationSignatures(c, s, indexed, verify); err != nil {
 		return err
 	}
 
@@ -775,4 +795,557 @@ func ProcessAttestation(c *types.Config, s *izar.BeaconState, attestation *izar.
 	const proposerRewardDenominator = (weightDenominator - proposerWeight) * weightDenominator / proposerWeight
 	increaseBalance(s, getBeaconProposerIndex(c, s), proposerRewardNumerator/proposerRewardDenominator)
 	return nil
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/beacon-chain.md#modified-verify_block_signature
+func verifyBlockSignature(c *types.Config, s *izar.BeaconState, signed *izar.SignedBeaconBlock, verify SignatureVerifier) error {
+	proposer := signed.Message.ProposerIndex
+	if uint64(proposer) >= uint64(len(s.Validators)) {
+		return fmt.Errorf("unknown proposer %d", proposer)
+	}
+	root, err := c.SSZ().HashTreeRoot(&signed.Message)
+	if err != nil {
+		return err
+	}
+	message := computeSigningRoot(root, getDomain(s, domainBeaconProposer, getCurrentEpoch(c, s)))
+	if err := verify(s.Validators[proposer].Pubkey, message, signed.Signature); err != nil {
+		return fmt.Errorf("block signature: %w", err)
+	}
+	return nil
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/beacon-chain.md#modified-process_epoch
+func processEpoch(c *types.Config, s *izar.BeaconState) error {
+	for _, step := range []func(*types.Config, *izar.BeaconState) error{
+		ProcessJustificationAndFinalization,
+		ProcessInactivityUpdates,
+		ProcessRewardsAndPenalties,
+		ProcessRegistryUpdates,
+		ProcessSlashings,
+		ProcessPendingDeposits,
+		ProcessPendingConsolidations,
+		ProcessBuilderPendingPayments,
+		ProcessEffectiveBalanceUpdates,
+		ProcessSlashingsReset,
+		ProcessRandaoMixesReset,
+		ProcessHistoricalSummariesUpdate,
+		ProcessParticipationFlagUpdates,
+		ProcessProposerLookahead,
+		// After the effective balances it ranks by, and before the PTC window, which reads the
+		// committees of the set it fixes.
+		ProcessAttestingSetUpdate,
+		ProcessPTCWindow,
+	} {
+		if err := step(c, s); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ProcessBlock applies a block to a state already at its slot. An error leaves the state partly
+// changed.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/beacon-chain.md#modified-process_block
+func ProcessBlock(c *types.Config, s *izar.BeaconState, block *izar.BeaconBlock, verify SignatureVerifier) error {
+	parentSlot := s.LatestBlockHeader.Slot
+	if err := ProcessParentExecutionPayload(c, s, block); err != nil {
+		return fmt.Errorf("parent execution payload: %w", err)
+	}
+	if err := ProcessBlockHeader(c, s, block); err != nil {
+		return err
+	}
+	if err := ProcessWithdrawals(c, s); err != nil {
+		return fmt.Errorf("withdrawals: %w", err)
+	}
+	if err := ProcessExecutionPayloadBid(c, s, &block.Body.SignedExecutionPayloadBid, verify); err != nil {
+		return fmt.Errorf("execution payload bid: %w", err)
+	}
+	if err := ProcessRandao(c, s, &block.Body); err != nil {
+		return err
+	}
+	return processOperations(c, s, &block.Body, parentSlot, verify)
+}
+
+var domainRandao = [4]byte{0x02, 0x00, 0x00, 0x00}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/beacon-chain.md#modified-process_randao
+func ProcessRandao(c *types.Config, s *izar.BeaconState, body *izar.BeaconBlockBody) error {
+	proposer := &s.Validators[getBeaconProposerIndex(c, s)]
+	reveal := (*[33][40]byte)(&body.RandaoReveal)
+	if err := vrf.Verify(proposer.VRFRoot, uint64(s.Slot), reveal); err != nil {
+		return fmt.Errorf("randao reveal: %w", err)
+	}
+	epoch := getCurrentEpoch(c, s)
+	mix := getRandaoMix(c, s, epoch)
+	s.RandaoMixes[uint64(epoch)%c.EpochsPerHistoricalVector] = sha256.Sum256(
+		slices.Concat(mix[:], reveal[0][:], domainRandao[:]))
+	return nil
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/beacon-chain.md#modified-verify_execution_payload_bid_signature
+func verifyExecutionPayloadBidSignature(c *types.Config, s *izar.BeaconState, signed *izar.SignedExecutionPayloadBid, verify SignatureVerifier) error {
+	root, err := c.SSZ().HashTreeRoot(&signed.Message)
+	if err != nil {
+		return err
+	}
+	message := computeSigningRoot(root, getDomain(s, domainBeaconBuilder, getCurrentEpoch(c, s)))
+	return verify(s.Builders[signed.Message.BuilderIndex].Pubkey, message, signed.Signature)
+}
+
+// checkBuilderBid checks a bid that a builder, not the proposer, made.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/beacon-chain.md#modified-process_execution_payload_bid
+func checkBuilderBid(c *types.Config, s *izar.BeaconState, signed *izar.SignedExecutionPayloadBid, verify SignatureVerifier) error {
+	index := signed.Message.BuilderIndex
+	if uint64(index) >= uint64(len(s.Builders)) {
+		return fmt.Errorf("unknown builder %d", index)
+	}
+	if !isActiveBuilder(s, index) {
+		return fmt.Errorf("builder %d is not active", index)
+	}
+	if version := s.Builders[index].Version; version != payloadBuilderVersion {
+		return fmt.Errorf("builder %d has version %d, not a payload builder's", index, version)
+	}
+	covered, err := canBuilderCoverBid(c, s, index, signed.Message.Value)
+	if err != nil {
+		return err
+	}
+	if !covered {
+		return fmt.Errorf("builder %d cannot cover its bid of %d", index, signed.Message.Value)
+	}
+	return verifyExecutionPayloadBidSignature(c, s, signed, verify)
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/beacon-chain.md#modified-process_execution_payload_bid
+func ProcessExecutionPayloadBid(c *types.Config, s *izar.BeaconState, signed *izar.SignedExecutionPayloadBid, verify SignatureVerifier) error {
+	bid := &signed.Message
+	epoch := getCurrentEpoch(c, s)
+	switch {
+	case s.Slot == 0 || bid.Slot != s.Slot:
+		return fmt.Errorf("bid for slot %d at slot %d", bid.Slot, s.Slot)
+	case uint64(len(bid.BlobKZGCommitments)) > c.GetBlobParameters(epoch).MaxBlobsPerBlock:
+		return fmt.Errorf("bid has %d blobs, over the limit", len(bid.BlobKZGCommitments))
+	case bid.ParentBlockHash != s.LatestBlockHash:
+		return fmt.Errorf("bid's parent block hash %x, want %x", bid.ParentBlockHash, s.LatestBlockHash)
+	case bid.BlockHash == bid.ParentBlockHash:
+		return errors.New("bid's block hash is its parent's")
+	case bid.PrevRandao != getRandaoMix(c, s, epoch):
+		return errors.New("bid's prev_randao is not the epoch's mix")
+	}
+	parentRoot, err := getBlockRootAtSlot(c, s, s.Slot-1)
+	if err != nil {
+		return err
+	}
+	if bid.ParentBlockRoot != parentRoot {
+		return fmt.Errorf("bid's parent block root %x, want %x", bid.ParentBlockRoot, parentRoot)
+	}
+	if bid.BuilderIndex != builderIndexSelfBuild {
+		if err := checkBuilderBid(c, s, signed, verify); err != nil {
+			return err
+		}
+	} else if bid.Value != 0 || signed.Signature != (izar.XMSSSignature{}) {
+		return errors.New("self-built bid has a value or a signature")
+	}
+
+	if bid.Value > 0 {
+		s.BuilderPendingPayments[c.SlotsPerEpoch+uint64(bid.Slot)%c.SlotsPerEpoch] = izar.BuilderPendingPayment{
+			Withdrawal: izar.BuilderPendingWithdrawal{
+				FeeRecipient: bid.FeeRecipient, Amount: bid.Value, BuilderIndex: bid.BuilderIndex,
+			},
+			ProposerIndex: getBeaconProposerIndex(c, s),
+		}
+	}
+	s.LatestExecutionPayloadBid = *bid
+	return nil
+}
+
+// checkSignatureCounts bounds what a block's signatures cost before any is verified.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/beacon-chain.md#new-has_valid_signature_counts
+func checkSignatureCounts(c *types.Config, body *izar.BeaconBlockBody) error {
+	slashings := 0
+	for i := range body.AttesterSlashings {
+		slashing := &body.AttesterSlashings[i]
+		slashings += len(slashing.Attestation1.AttestingIndices) + len(slashing.Attestation2.AttestingIndices)
+	}
+	if uint64(slashings) > c.MaxAttesterSlashingSignaturesPerBlock {
+		return fmt.Errorf("block has %d attester slashing signatures, the limit is %d",
+			slashings, c.MaxAttesterSlashingSignaturesPerBlock)
+	}
+	total := slashings
+	for i := range body.Attestations {
+		total += bitlistCount(body.Attestations[i].AggregationBits)
+	}
+	if uint64(total) > c.MaxAttestationSignaturesPerBlock {
+		return fmt.Errorf("block has %d attestation signatures, the limit is %d",
+			total, c.MaxAttestationSignaturesPerBlock)
+	}
+	return nil
+}
+
+// checkOrbitSignatureCount bounds the orbit's signatures, so after missed slots the room goes to
+// the core.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/beacon-chain.md#new-get_orbit_attestation_signature_count
+func checkOrbitSignatureCount(c *types.Config, s *izar.BeaconState, body *izar.BeaconBlockBody) error {
+	count := uint64(0)
+	for i := range body.Attestations {
+		attestation := &body.Attestations[i]
+		set, err := getAttestingSet(s, attestation.Data.Target.Epoch)
+		if err != nil {
+			return err
+		}
+		attesters, err := getAttestingIndices(c, s, attestation)
+		if err != nil {
+			return err
+		}
+		for _, index := range attesters {
+			if _, inOrbit := slices.BinarySearch(set.Orbit, index); inOrbit {
+				count++
+			}
+		}
+	}
+	if count > c.MaxOrbitAttestationSignaturesPerBlock {
+		return fmt.Errorf("block has %d orbit signatures, the limit is %d",
+			count, c.MaxOrbitAttestationSignaturesPerBlock)
+	}
+	return nil
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/beacon-chain.md#modified-process_operations
+func processOperations(c *types.Config, s *izar.BeaconState, body *izar.BeaconBlockBody, parentSlot types.Slot, verify SignatureVerifier) error {
+	if err := checkSignatureCounts(c, body); err != nil {
+		return err
+	}
+	for i := range body.ProposerSlashings {
+		if err := ProcessProposerSlashing(c, s, &body.ProposerSlashings[i], verify); err != nil {
+			return fmt.Errorf("proposer slashing %d: %w", i, err)
+		}
+	}
+	for i := range body.AttesterSlashings {
+		if err := ProcessAttesterSlashing(c, s, &body.AttesterSlashings[i], verify); err != nil {
+			return fmt.Errorf("attester slashing %d: %w", i, err)
+		}
+	}
+	// Attestations change neither the attesting sets nor the seeds, so counting the orbit's
+	// signatures before processing them gives the spec's count, and costs no signature check.
+	if err := checkOrbitSignatureCount(c, s, body); err != nil {
+		return err
+	}
+	for i := range body.Attestations {
+		if err := ProcessAttestation(c, s, &body.Attestations[i], parentSlot, verify); err != nil {
+			return fmt.Errorf("attestation %d: %w", i, err)
+		}
+	}
+	return nil
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/beacon-chain.md#modified-process_proposer_slashing
+func ProcessProposerSlashing(c *types.Config, s *izar.BeaconState, slashing *izar.ProposerSlashing, verify SignatureVerifier) error {
+	header1, header2 := &slashing.SignedHeader1.Message, &slashing.SignedHeader2.Message
+	proposer := header1.ProposerIndex
+	switch {
+	case header1.Slot != header2.Slot:
+		return errors.New("headers are for different slots")
+	case proposer != header2.ProposerIndex:
+		return errors.New("headers have different proposers")
+	case *header1 == *header2:
+		return errors.New("headers are the same")
+	case uint64(proposer) >= uint64(len(s.Validators)):
+		return fmt.Errorf("unknown proposer %d", proposer)
+	case !isSlashableValidator(&s.Validators[proposer], getCurrentEpoch(c, s)):
+		return fmt.Errorf("proposer %d is not slashable", proposer)
+	}
+	domain := getDomain(s, domainBeaconProposer, computeEpochAtSlot(c, header1.Slot))
+	for _, signed := range []*izar.SignedBeaconBlockHeader{&slashing.SignedHeader1, &slashing.SignedHeader2} {
+		root, err := c.SSZ().HashTreeRoot(&signed.Message)
+		if err != nil {
+			return err
+		}
+		if err := verify(s.Validators[proposer].Pubkey, computeSigningRoot(root, domain), signed.Signature); err != nil {
+			return err
+		}
+	}
+	return slashValidator(c, s, proposer)
+}
+
+// ProcessDepositRequest ignores a request that names a BLS public key.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/beacon-chain.md#modified-process_deposit_request
+func ProcessDepositRequest(_ *types.Config, s *izar.BeaconState, request *izar.DepositRequest) error {
+	if isLegacyPubkey(request.Pubkey) {
+		return nil
+	}
+	s.PendingDeposits = append(s.PendingDeposits, izar.PendingDeposit{
+		Pubkey:                request.Pubkey,
+		WithdrawalCredentials: request.WithdrawalCredentials,
+		Amount:                request.Amount,
+		Signature:             request.Signature,
+		Slot:                  s.Slot,
+	})
+	return nil
+}
+
+// findValidator returns the index of the validator an execution request names, or false if the
+// request names a BLS public key or an unknown one.
+func findValidator(s *izar.BeaconState, requestPubkey [48]byte) (types.ValidatorIndex, bool) {
+	if isLegacyPubkey(requestPubkey) {
+		return 0, false
+	}
+	pubkey := izar.XMSSPubkey(requestPubkey[8:])
+	for i := range s.Validators {
+		if s.Validators[i].Pubkey == pubkey {
+			return types.ValidatorIndex(i), true
+		}
+	}
+	return 0, false
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/beacon-chain.md#modified-process_builder_deposit_request
+func ProcessBuilderDepositRequest(c *types.Config, s *izar.BeaconState, request *izar.BuilderDepositRequest) error {
+	if request.WithdrawalCredentials[0] != builderWithdrawalPrefix {
+		return nil
+	}
+	pubkey := computeDepositPubkey(request.Pubkey, request.WithdrawalCredentials)
+	address := types.ExecutionAddress(request.WithdrawalCredentials[12:])
+	index := slices.IndexFunc(s.Builders, func(b izar.Builder) bool { return b.Pubkey == pubkey })
+	if index < 0 {
+		builder := izar.Builder{
+			Pubkey:            pubkey,
+			Version:           payloadBuilderVersion,
+			ExecutionAddress:  address,
+			Balance:           request.Amount,
+			DepositEpoch:      getCurrentEpoch(c, s),
+			WithdrawableEpoch: types.FarFutureEpoch,
+		}
+		if isLegacyPubkey(request.Pubkey) {
+			initiateBuilderExit(c, s, &builder)
+		}
+		if index = getIndexForNewBuilder(c, s); index < len(s.Builders) {
+			s.Builders[index] = builder
+		} else {
+			s.Builders = append(s.Builders, builder)
+		}
+		return nil
+	}
+
+	builder := &s.Builders[index]
+	// A legacy deposit tops up only a builder with its own address.
+	if isLegacyPubkey(request.Pubkey) && builder.ExecutionAddress != address {
+		return nil
+	}
+	// An exited builder already swept to zero is swept again later.
+	if builder.WithdrawableEpoch != types.FarFutureEpoch && builder.Balance == 0 {
+		initiateBuilderExit(c, s, builder)
+	}
+	balance, err := checkedAdd(builder.Balance, request.Amount, "builder balance")
+	if err != nil {
+		return err
+	}
+	builder.Balance = balance
+	return nil
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/beacon-chain.md#modified-process_builder_exit_request
+func ProcessBuilderExitRequest(c *types.Config, s *izar.BeaconState, request *izar.BuilderExitRequest) error {
+	if isLegacyPubkey(request.Pubkey) {
+		return nil
+	}
+	pubkey := izar.XMSSPubkey(request.Pubkey[8:])
+	for i := range s.Builders {
+		builder := &s.Builders[i]
+		if builder.Pubkey != pubkey {
+			continue
+		}
+		index := types.BuilderIndex(i)
+		if !isActiveBuilder(s, index) || builder.ExecutionAddress != request.SourceAddress {
+			return nil
+		}
+		pending, err := getPendingBalanceToWithdrawForBuilder(s, index)
+		if err != nil || pending != 0 {
+			return err
+		}
+		initiateBuilderExit(c, s, builder)
+		return nil
+	}
+	return nil
+}
+
+// fullExitRequestAmount is FULL_EXIT_REQUEST_AMOUNT: a withdrawal request of it exits the validator.
+const fullExitRequestAmount = 0
+
+// canExit reports whether v is active, has not begun to exit and has been active long enough to.
+func canExit(c *types.Config, v *izar.Validator, epoch types.Epoch) bool {
+	return isActiveValidator(v, epoch) && v.ExitEpoch == types.FarFutureEpoch &&
+		uint64(epoch-v.ActivationEpoch) >= c.ShardCommitteePeriod
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/beacon-chain.md#modified-process_withdrawal_request
+func ProcessWithdrawalRequest(c *types.Config, s *izar.BeaconState, request *izar.WithdrawalRequest) error {
+	isFullExit := request.Amount == fullExitRequestAmount
+	// With the partial withdrawal queue full, only full exits are processed.
+	if uint64(len(s.PendingPartialWithdrawals)) == c.PendingPartialWithdrawalsLimit && !isFullExit {
+		return nil
+	}
+	index, ok := findValidator(s, request.ValidatorPubkey)
+	if !ok {
+		return nil
+	}
+	v := &s.Validators[index]
+	if v.ExecutionAddress != request.SourceAddress || !canExit(c, v, getCurrentEpoch(c, s)) {
+		return nil
+	}
+	pending, err := getPendingBalanceToWithdraw(s, index)
+	if err != nil {
+		return err
+	}
+	if isFullExit {
+		if pending != 0 {
+			return nil
+		}
+		return initiateValidatorExit(c, s, index)
+	}
+	kept, err := checkedAdd(c.MinActivationBalance, pending, "balance kept from withdrawal")
+	if err != nil {
+		return err
+	}
+	if v.EffectiveBalance < c.MinActivationBalance || s.Balances[index] <= kept {
+		return nil
+	}
+	amount := min(s.Balances[index]-kept, request.Amount)
+	exitEpoch, err := computeExitEpochAndUpdateChurn(c, s, amount)
+	if err != nil {
+		return err
+	}
+	withdrawableEpoch, err := checkedAdd(exitEpoch, types.Epoch(c.MinValidatorWithdrawabilityDelay), "withdrawable epoch")
+	if err != nil {
+		return err
+	}
+	s.PendingPartialWithdrawals = append(s.PendingPartialWithdrawals, izar.PendingPartialWithdrawal{
+		ValidatorIndex: index, Amount: amount, WithdrawableEpoch: withdrawableEpoch,
+	})
+	return nil
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/beacon-chain.md#modified-process_consolidation_request
+func ProcessConsolidationRequest(c *types.Config, s *izar.BeaconState, request *izar.ConsolidationRequest) error {
+	if request.SourcePubkey == request.TargetPubkey ||
+		uint64(len(s.PendingConsolidations)) == c.PendingConsolidationsLimit {
+		return nil
+	}
+	churn, err := getConsolidationChurnLimit(c, s)
+	if err != nil {
+		return err
+	}
+	if churn <= c.MinActivationBalance {
+		return nil
+	}
+	sourceIndex, ok := findValidator(s, request.SourcePubkey)
+	if !ok {
+		return nil
+	}
+	targetIndex, ok := findValidator(s, request.TargetPubkey)
+	if !ok {
+		return nil
+	}
+	source, target := &s.Validators[sourceIndex], &s.Validators[targetIndex]
+	if source.ExecutionAddress != request.SourceAddress {
+		return nil
+	}
+	// The sweep would at once withdraw what goes above the target's maximum.
+	consolidated, err := checkedAdd(s.Balances[sourceIndex], s.Balances[targetIndex], "consolidated balance")
+	if err != nil {
+		return err
+	}
+	limit, err := checkedAdd(target.MaxEffectiveBalance, c.EffectiveBalanceIncrement, "consolidation limit")
+	if err != nil {
+		return err
+	}
+	epoch := getCurrentEpoch(c, s)
+	if consolidated > limit || !canExit(c, source, epoch) ||
+		!isActiveValidator(target, epoch) || target.ExitEpoch != types.FarFutureEpoch {
+		return nil
+	}
+	pending, err := getPendingBalanceToWithdraw(s, sourceIndex)
+	if err != nil || pending > 0 {
+		return err
+	}
+	return initiateValidatorConsolidation(c, s, sourceIndex, targetIndex)
+}
+
+// forEach applies process to each of a payload's requests of one kind.
+func forEach[T any](c *types.Config, s *izar.BeaconState, requests []T,
+	process func(*types.Config, *izar.BeaconState, *T) error) error {
+	for i := range requests {
+		if err := process(c, s, &requests[i]); err != nil {
+			return fmt.Errorf("%T %d: %w", requests[i], i, err)
+		}
+	}
+	return nil
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/beacon-chain.md#modified-apply_parent_execution_payload
+func applyParentExecutionPayload(c *types.Config, s *izar.BeaconState, requests *izar.ExecutionRequests) error {
+	bid := &s.LatestExecutionPayloadBid
+	parentSlot := s.LatestBlockHeader.Slot
+	// The builder is paid before the requests, so its exit request is refused while the payment is
+	// pending.
+	switch computeEpochAtSlot(c, parentSlot) {
+	case getCurrentEpoch(c, s):
+		settleBuilderPayment(s, c.SlotsPerEpoch+uint64(parentSlot)%c.SlotsPerEpoch)
+	case getPreviousEpoch(c, s):
+		settleBuilderPayment(s, uint64(parentSlot)%c.SlotsPerEpoch)
+	default:
+		// An older parent's payment has left the window, so it is paid from its bid.
+		if bid.Value > 0 {
+			s.BuilderPendingWithdrawals = append(s.BuilderPendingWithdrawals, izar.BuilderPendingWithdrawal{
+				FeeRecipient: bid.FeeRecipient, Amount: bid.Value, BuilderIndex: bid.BuilderIndex,
+			})
+		}
+	}
+	if err := forEach(c, s, requests.Deposits, ProcessDepositRequest); err != nil {
+		return err
+	}
+	if err := forEach(c, s, requests.Withdrawals, ProcessWithdrawalRequest); err != nil {
+		return err
+	}
+	if err := forEach(c, s, requests.Consolidations, ProcessConsolidationRequest); err != nil {
+		return err
+	}
+	if err := forEach(c, s, requests.BuilderDeposits, ProcessBuilderDepositRequest); err != nil {
+		return err
+	}
+	if err := forEach(c, s, requests.BuilderExits, ProcessBuilderExitRequest); err != nil {
+		return err
+	}
+	setBit(s.ExecutionPayloadAvailability, uint64(parentSlot)%c.SlotsPerHistoricalRoot, true)
+	s.LatestBlockHash = bid.BlockHash
+	return nil
+}
+
+// ProcessParentExecutionPayload applies the parent's payload if block builds on it, and otherwise
+// checks that block carries no requests.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/beacon-chain.md#modified-process_parent_execution_payload
+func ProcessParentExecutionPayload(c *types.Config, s *izar.BeaconState, block *izar.BeaconBlock) error {
+	requests := &block.Body.ParentExecutionRequests
+	root, err := c.SSZ().HashTreeRoot(requests)
+	if err != nil {
+		return err
+	}
+	if block.Body.SignedExecutionPayloadBid.Message.ParentBlockHash != s.LatestExecutionPayloadBid.BlockHash {
+		empty, err := c.SSZ().HashTreeRoot(&izar.ExecutionRequests{})
+		if err != nil {
+			return err
+		}
+		if root != empty {
+			return errors.New("block carries requests of a payload it does not build on")
+		}
+		return nil
+	}
+	if want := s.LatestExecutionPayloadBid.ExecutionRequestsRoot; root != want {
+		return fmt.Errorf("execution requests root %x, want %x", root, want)
+	}
+	return applyParentExecutionPayload(c, s, requests)
 }
