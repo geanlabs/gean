@@ -1,9 +1,49 @@
 package: github.com/geanlabs/gean/internal/types/heze
-output: state_ssz.go
+output: block_ssz.go
 types:
-  - Validator
-  - Builder
-  - SyncCommittee
-  - ValidatorPQRegistration
-  - BuilderPQRegistration
-  - BeaconState
+  - Attestation
+  - SingleAttestation
+  - IndexedAttestation
+  - AttesterSlashing
+  - SignedBeaconBlockHeader
+  - ProposerSlashing
+  - VoluntaryExit
+  - SignedVoluntaryExit
+  - BLSToExecutionChange
+  - SignedBLSToExecutionChange
+  - SyncAggregate
+  - PayloadAttestation
+  - IndexedPayloadAttestation
+  - PayloadAttestationMessage
+  - SignedExecutionPayloadBid
+  - SignedExecutionPayloadEnvelope
+  - BeaconBlockBody
+  - BeaconBlock
+  - SignedBeaconBlock
+  - DepositMessage
+  - name: Validator
+    output: state_ssz.go
+  - name: Builder
+    output: state_ssz.go
+  - name: SyncCommittee
+    output: state_ssz.go
+  - name: ValidatorPQRegistration
+    output: state_ssz.go
+  - name: BuilderPQRegistration
+    output: state_ssz.go
+  - name: BeaconState
+    output: state_ssz.go
+  - name: AggregateAndProof
+    output: network_ssz.go
+  - name: SignedAggregateAndProof
+    output: network_ssz.go
+  - name: SyncCommitteeMessage
+    output: network_ssz.go
+  - name: SyncCommitteeContribution
+    output: network_ssz.go
+  - name: ContributionAndProof
+    output: network_ssz.go
+  - name: SignedContributionAndProof
+    output: network_ssz.go
+  - name: SignedProposerPreferences
+    output: network_ssz.go
