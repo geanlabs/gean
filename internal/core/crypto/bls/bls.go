@@ -1,4 +1,4 @@
-// Package bls verifies and aggregates the BLS signatures that validators and builders make before Izar.
+// Package bls makes, verifies and aggregates the BLS signatures of validators and builders before Izar.
 package bls
 
 import (
@@ -13,6 +13,7 @@ var (
 	// ErrInvalidSignature reports a signature that does not verify for its public keys and message.
 	ErrInvalidSignature = errors.New("invalid BLS signature")
 	errNoPublicKeys     = errors.New("no BLS public keys")
+	errInvalidSecretKey = errors.New("invalid BLS secret key")
 )
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#bls-signatures
@@ -31,6 +32,30 @@ func ParsePublicKey(compressed [48]byte) (*PublicKey, error) {
 		return nil, ErrInvalidPublicKey
 	}
 	return k, nil
+}
+
+// SecretKey is a key to sign with. It is safe for concurrent use.
+type SecretKey struct {
+	scalar *blst.SecretKey
+}
+
+// ParseSecretKey reads a secret key in big endian. It refuses 0, and numbers that are not below the order of the curve.
+func ParseSecretKey(encoded [32]byte) (*SecretKey, error) {
+	scalar := new(blst.SecretKey).Deserialize(encoded[:])
+	if scalar == nil || !scalar.Valid() {
+		return nil, errInvalidSecretKey
+	}
+	return &SecretKey{scalar}, nil
+}
+
+// PublicKey returns the key's public key, compressed.
+func (k *SecretKey) PublicKey() [48]byte {
+	return [48]byte(new(blst.P1Affine).From(k.scalar).Compress())
+}
+
+// Sign returns the signature of a message, compressed.
+func (k *SecretKey) Sign(message [32]byte) [96]byte {
+	return [96]byte(new(blst.P2Affine).Sign(k.scalar, message[:], domainSeparationTag).Compress())
 }
 
 // AggregatePublicKeys returns the sum of the keys, compressed.

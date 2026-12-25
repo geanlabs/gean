@@ -13,7 +13,9 @@ import (
 	"github.com/geanlabs/gean/internal/core/crypto/bls"
 	"github.com/geanlabs/gean/internal/transition"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/gloas"
 	"github.com/geanlabs/gean/internal/types/heze"
+	"github.com/geanlabs/gean/internal/types/izar"
 )
 
 // SignatureVerifier returns an error if signature is not the aggregate of a signature of message by each key.
@@ -118,4 +120,47 @@ func computeSigningRoot(c *types.Config, object any, domain types.Domain) (types
 // signingRoot is compute_signing_root of an object by its root.
 func signingRoot(root types.Root, domain types.Domain) types.Root {
 	return sha256.Sum256(slices.Concat(root[:], domain[:]))
+}
+
+// SigningRoot returns what a validator signs with its BLS key for an object, on the chain with a genesis validators root.
+// Most objects are given as a pointer to their container. An epoch is that of a randao reveal, a slot that of the proof of
+// who aggregates votes, and a message of the sync committee is signed without its other fields.
+func SigningRoot(c *types.Config, genesisValidatorsRoot types.Root, object any) (types.Root, error) {
+	var domainType [4]byte
+	var epoch types.Epoch
+	at := func(slot types.Slot) types.Epoch { return computeEpochAtSlot(c, slot) }
+	switch o := object.(type) {
+	case *gloas.BeaconBlock:
+		domainType, epoch = domainBeaconProposer, at(o.Slot)
+	case *heze.BeaconBlock:
+		domainType, epoch = domainBeaconProposer, at(o.Slot)
+	case types.Epoch:
+		domainType, epoch, object = domainRandao, o, &o
+	case *izar.AttestationData:
+		domainType, epoch = domainBeaconAttester, o.Target.Epoch
+	case types.Slot:
+		domainType, epoch, object = domainSelectionProof, at(o), &o
+	case *heze.AggregateAndProof:
+		domainType, epoch = domainAggregateAndProof, at(o.Aggregate.Data.Slot)
+	case *izar.PayloadAttestationData:
+		domainType, epoch = domainPTCAttester, at(o.Slot)
+	case *gloas.ExecutionPayloadEnvelope:
+		domainType, epoch = domainBeaconBuilder, at(types.Slot(o.Payload.SlotNumber))
+	case *izar.ExecutionPayloadEnvelope:
+		domainType, epoch = domainBeaconBuilder, at(types.Slot(o.Payload.SlotNumber))
+	case *izar.ProposerPreferences:
+		domainType, epoch = domainProposerPreferences, at(o.ProposalSlot)
+	case *heze.SyncCommitteeMessage:
+		domainType, epoch, object = domainSyncCommittee, at(o.Slot), &o.BeaconBlockRoot
+	case *SyncAggregatorSelection:
+		domainType, epoch = domainSyncCommitteeSelectionProof, at(o.Slot)
+	case *heze.ContributionAndProof:
+		domainType, epoch = domainContributionAndProof, at(o.Contribution.Slot)
+	default:
+		return types.Root{}, fmt.Errorf("validators do not sign %T with BLS keys", object)
+	}
+	if c.ForkAt(epoch) == types.Izar {
+		return types.Root{}, fmt.Errorf("epoch %d is of Izar, in which nobody signs %T with a BLS key", epoch, object)
+	}
+	return computeSigningRoot(c, object, transition.ComputeDomain(domainType, c.ComputeForkVersion(epoch), genesisValidatorsRoot))
 }
