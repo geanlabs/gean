@@ -58,41 +58,64 @@ func NewBlockProcessor(c *types.Config, cache *CommitteeCache, s *heze.BeaconSta
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#beacon-chain-state-transition-function
 func StateTransition(c *types.Config, h *state.HezeHasher, cache *CommitteeCache, s *heze.BeaconState, signed *heze.SignedBeaconBlock,
 	verify SignatureVerifier) error {
-	block := &signed.Message
-	if err := ProcessSlots(c, h, cache, s, block.Slot); err != nil {
+	if slot := signed.Message.Slot; types.Epoch(uint64(slot)/c.SlotsPerEpoch) >= c.ForkEpoch(types.Izar) {
+		return fmt.Errorf("block of slot %d is not of Heze", slot)
+	}
+	if err := ProcessSlots(c, h, cache, s, signed.Message.Slot); err != nil {
 		return err
 	}
-	if uint64(block.ProposerIndex) >= uint64(len(s.Validators)) {
-		return fmt.Errorf("unknown proposer %d", block.ProposerIndex)
+	return ApplyBlock(c, h, cache, s, signed, verify)
+}
+
+// ApplyBlock is StateTransition for a state already at the block's slot, as the upgrade to Heze leaves it for a block in
+// Heze's first slot.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#beacon-chain-state-transition-function
+func ApplyBlock(c *types.Config, h *state.HezeHasher, cache *CommitteeCache, s *heze.BeaconState, signed *heze.SignedBeaconBlock,
+	verify SignatureVerifier) error {
+	block := &signed.Message
+	root, err := c.SSZ().HashTreeRoot(block)
+	if err != nil {
+		return err
+	}
+	body, err := c.SSZ().HashTreeRoot(&block.Body)
+	if err != nil {
+		return err
 	}
 	p, err := NewBlockProcessor(c, cache, s, verify)
 	if err != nil {
 		return err
 	}
-	domain := getDomain(s, domainBeaconProposer, getCurrentEpoch(c, s))
-	if err := p.verifyOne(s.Validators[block.ProposerIndex].Pubkey, block, domain, signed.Signature); err != nil {
-		return fmt.Errorf("block signature: %w", err)
-	}
-	if err := p.processBlock(block); err != nil {
+	if err := p.ProcessBlock(block, root, body, signed.Signature); err != nil {
 		return err
 	}
-	root, err := h.Root(s)
+	post, err := h.Root(s)
 	if err != nil {
 		return err
 	}
-	if block.StateRoot != root {
-		return fmt.Errorf("block state root %x, want %x", block.StateRoot, root)
+	if block.StateRoot != post {
+		return fmt.Errorf("block state root %x, want %x", block.StateRoot, post)
 	}
 	return nil
 }
 
+// ProcessBlock is process_block after a check of the block's signature. It takes the roots of the block and of its body,
+// as a block of Gloas has other roots than what Heze's rules see of it.
+//
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/heze/beacon-chain.md#modified-process_block
-func (p *BlockProcessor) processBlock(block *heze.BeaconBlock) error {
+func (p *BlockProcessor) ProcessBlock(block *heze.BeaconBlock, root, body types.Root, signature types.BLSSignature) error {
+	if uint64(block.ProposerIndex) >= uint64(len(p.state.Validators)) {
+		return fmt.Errorf("unknown proposer %d", block.ProposerIndex)
+	}
+	message := signingRoot(root, getDomain(p.state, domainBeaconProposer, getCurrentEpoch(p.config, p.state)))
+	if err := p.verify([]types.BLSPubkey{p.state.Validators[block.ProposerIndex].Pubkey}, message, signature); err != nil {
+		return fmt.Errorf("block signature: %w", err)
+	}
 	parentSlot := p.state.LatestBlockHeader.Slot
 	if err := p.ProcessParentExecutionPayload(block); err != nil {
 		return fmt.Errorf("parent execution payload: %w", err)
 	}
-	if err := p.ProcessBlockHeader(block); err != nil {
+	if err := p.ProcessBlockHeader(block, body); err != nil {
 		return err
 	}
 	if err := ProcessWithdrawals(p.config, p.state); err != nil {
@@ -113,8 +136,10 @@ func (p *BlockProcessor) processBlock(block *heze.BeaconBlock) error {
 	return nil
 }
 
+// ProcessBlockHeader takes the root of the block's body.
+//
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#block-header
-func (p *BlockProcessor) ProcessBlockHeader(block *heze.BeaconBlock) error {
+func (p *BlockProcessor) ProcessBlockHeader(block *heze.BeaconBlock, body types.Root) error {
 	c, s := p.config, p.state
 	parent, err := c.SSZ().HashTreeRoot(&s.LatestBlockHeader)
 	if err != nil {
@@ -132,10 +157,6 @@ func (p *BlockProcessor) ProcessBlockHeader(block *heze.BeaconBlock) error {
 		return fmt.Errorf("block's parent root %x, want %x", block.ParentRoot, parent)
 	case s.Validators[proposer].Slashed:
 		return fmt.Errorf("proposer %d is slashed", proposer)
-	}
-	body, err := c.SSZ().HashTreeRoot(&block.Body)
-	if err != nil {
-		return err
 	}
 	// The next slot sets the state root.
 	s.LatestBlockHeader = izar.BeaconBlockHeader{

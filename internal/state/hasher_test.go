@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/gloas"
 	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
 )
@@ -118,6 +119,14 @@ func TestHasherReadsEveryField(t *testing.T) {
 			s := emptyState(c)
 			return &heze.BeaconState{BlockRoots: s.BlockRoots, StateRoots: s.StateRoots, RandaoMixes: s.RandaoMixes, Slashings: s.Slashings}
 		})
+	})
+}
+
+func TestGloasHasherReadsEveryField(t *testing.T) {
+	c := minimalConfig(t)
+	readsEveryField(t, c, NewGloasHasher(c), func() *gloas.BeaconState {
+		s := emptyState(c)
+		return &gloas.BeaconState{BlockRoots: s.BlockRoots, StateRoots: s.StateRoots, RandaoMixes: s.RandaoMixes, Slashings: s.Slashings}
 	})
 }
 

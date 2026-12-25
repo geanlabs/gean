@@ -7,6 +7,7 @@ import (
 
 	"github.com/geanlabs/gean/internal/transition"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/gloas"
 	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
 )
@@ -16,15 +17,6 @@ const (
 	payloadBuilderVersion   = 0
 	fullExitRequestAmount   = 0
 )
-
-// gloasExecutionRequests are the requests that a Gloas bid commits to.
-type gloasExecutionRequests struct {
-	Deposits        []izar.DepositRequest        `ssz-index:"0" ssz-type:"progressive-list"`
-	Withdrawals     []izar.WithdrawalRequest     `ssz-index:"1" ssz-type:"progressive-list"`
-	Consolidations  []izar.ConsolidationRequest  `ssz-index:"2" ssz-type:"progressive-list"`
-	BuilderDeposits []izar.BuilderDepositRequest `ssz-index:"3" ssz-type:"progressive-list"`
-	BuilderExits    []izar.BuilderExitRequest    `ssz-index:"4" ssz-type:"progressive-list"`
-}
 
 // ProcessParentExecutionPayload applies the parent's payload if block builds on it, and otherwise checks that block
 // has no requests.
@@ -45,9 +37,7 @@ func (p *BlockProcessor) ProcessParentExecutionPayload(block *heze.BeaconBlock) 
 		if registrations != 0 {
 			return errors.New("a payload from before Heze has no PQ registrations")
 		}
-		committed = &gloasExecutionRequests{
-			requests.Deposits, requests.Withdrawals, requests.Consolidations, requests.BuilderDeposits, requests.BuilderExits,
-		}
+		committed = gloas.NewExecutionRequests(requests)
 	}
 	root, err := c.SSZ().HashTreeRoot(committed)
 	if err != nil {

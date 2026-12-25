@@ -18,10 +18,10 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/geanlabs/gean/internal/core/crypto/xmss"
-	"github.com/geanlabs/gean/internal/state"
 	"github.com/geanlabs/gean/internal/transition/heze"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
+	gloastypes "github.com/geanlabs/gean/internal/types/gloas"
 	hezetypes "github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
 )
@@ -75,10 +75,30 @@ func signedOperation[T any](file string,
 
 // hezeOperation is operation for a step of a Heze block.
 func hezeOperation[T any](file string, step func(*heze.BlockProcessor, *T) error) func(*testing.T, Case) {
+	return blockOperation(file, sharedOfHeze, step)
+}
+
+// gloasOperation is operation for a step of a Gloas block, which Heze's rules process.
+func gloasOperation[T any](file string, step func(*heze.BlockProcessor, *T) error) func(*testing.T, Case) {
+	return blockOperation(file, sharedOfGloas, step)
+}
+
+func sharedOfHeze(s *hezetypes.BeaconState) (*hezetypes.BeaconState, func()) { return s, func() {} }
+
+func sharedOfGloas(s *gloastypes.BeaconState) (*hezetypes.BeaconState, func()) {
+	shared := s.Heze()
+	return shared, func() { s.SetHeze(shared) }
+}
+
+// blockOperation takes what returns the state that step changes, and what to do after it.
+func blockOperation[S, T any](file string, shared func(*S) (*hezetypes.BeaconState, func()),
+	step func(*heze.BlockProcessor, *T) error) func(*testing.T, Case) {
 	return func(t *testing.T, c Case) {
 		verify := readMeta(t, c).hezeVerifier()
-		operation(file, func(config *types.Config, s *hezetypes.BeaconState, op *T) error {
-			p, err := heze.NewBlockProcessor(config, new(heze.CommitteeCache), s, verify)
+		operation(file, func(config *types.Config, s *S, op *T) error {
+			state, done := shared(s)
+			defer done()
+			p, err := heze.NewBlockProcessor(config, new(heze.CommitteeCache), state, verify)
 			if err != nil {
 				return err
 			}
@@ -87,14 +107,41 @@ func hezeOperation[T any](file string, step func(*heze.BlockProcessor, *T) error
 	}
 }
 
-func hezeAttestation(t *testing.T, c Case) {
-	parentSlot := readMeta(t, c).ParentSlot
-	if parentSlot == nil {
-		t.Fatal("meta.yaml has no parent_slot")
+// gloasProcessing is processing for a step that Heze's rules make of a Gloas state.
+func gloasProcessing(step heze.EpochStep) func(*testing.T, Case) {
+	return processing(func(config *types.Config, s *gloastypes.BeaconState) error {
+		shared := s.Heze()
+		defer s.SetHeze(shared)
+		return step(config, shared)
+	})
+}
+
+// voteOperation runs process_attestation of Gloas or Heze with the parent block's slot from the case's meta.yaml.
+func voteOperation(operation func(string, func(*heze.BlockProcessor, *hezetypes.Attestation) error) func(*testing.T, Case)) func(*testing.T, Case) {
+	return func(t *testing.T, c Case) {
+		parentSlot := readMeta(t, c).ParentSlot
+		if parentSlot == nil {
+			t.Fatal("meta.yaml has no parent_slot")
+		}
+		operation("attestation.ssz_snappy", func(p *heze.BlockProcessor, a *hezetypes.Attestation) error {
+			return p.ProcessAttestation(a, *parentSlot)
+		})(t, c)
 	}
-	hezeOperation("attestation.ssz_snappy", func(p *heze.BlockProcessor, a *hezetypes.Attestation) error {
-		return p.ProcessAttestation(a, *parentSlot)
-	})(t, c)
+}
+
+// blockHeader runs process_block_header, which takes the root of the block's body.
+func blockHeader[S, B any](block func(*B) (*hezetypes.BeaconBlock, any), shared func(*S) (*hezetypes.BeaconState, func())) func(*testing.T, Case) {
+	return func(t *testing.T, c Case) {
+		config := caseConfig(t, c)
+		blockOperation("block.ssz_snappy", shared, func(p *heze.BlockProcessor, b *B) error {
+			header, body := block(b)
+			root, err := config.SSZ().HashTreeRoot(body)
+			if err != nil {
+				return err
+			}
+			return p.ProcessBlockHeader(header, root)
+		})(t, c)
+	}
 }
 
 // attestation runs process_attestation with the parent block's slot from the case's meta.yaml.
@@ -108,46 +155,33 @@ func attestation(t *testing.T, c Case) {
 	})(t, c)
 }
 
-// blocks returns the handler that applies the case's blocks in turn. start returns the fork's state transition.
-func blocks[S, B any](start func(*types.Config, meta) func(*S, *B) error) func(*testing.T, Case) {
+// blocks returns the handler that applies the case's blocks in turn.
+func blocks[S, B any](fork func(*types.Config, meta) chain[S, B]) func(*testing.T, Case) {
 	return func(t *testing.T, c Case) {
 		meta := readMeta(t, c)
 		if meta.BlocksCount == nil {
 			t.Fatal("meta.yaml has no blocks_count")
 		}
 		processing(func(config *types.Config, s *S) error {
-			apply := start(config, meta)
+			chain := fork(config, meta)
 			for i := range *meta.BlocksCount {
 				var block B
 				encoded := readSnappy(t, filepath.Join(c.Dir, fmt.Sprintf("blocks_%d.ssz_snappy", i)))
 				// A block over one of its lists' limits is invalid because it does not decode.
-				if err := config.SSZ().UnmarshalSSZ(&block, encoded); err != nil {
-					return fmt.Errorf("block %d: %w", i, err)
+				err := config.SSZ().UnmarshalSSZ(&block, encoded)
+				if err == nil {
+					err = chain.block(s, &block)
 				}
-				if err := apply(s, &block); err != nil {
+				if err != nil && i < *meta.BlocksCount-1 {
 					// Only the last block of a case may be one to refuse.
-					if i < *meta.BlocksCount-1 {
-						t.Fatalf("block %d: %v", i, err)
-					}
+					t.Fatalf("block %d: %v", i, err)
+				}
+				if err != nil {
 					return fmt.Errorf("block %d: %w", i, err)
 				}
 			}
 			return nil
 		})(t, c)
-	}
-}
-
-func izarBlocks(config *types.Config, m meta) func(*izar.BeaconState, *izar.SignedBeaconBlock) error {
-	hasher := state.NewHasher(config)
-	return func(s *izar.BeaconState, block *izar.SignedBeaconBlock) error {
-		return transition.StateTransition(config, hasher, s, block, m.verifier())
-	}
-}
-
-func hezeBlocks(config *types.Config, m meta) func(*hezetypes.BeaconState, *hezetypes.SignedBeaconBlock) error {
-	hasher, cache, verify := state.NewHezeHasher(config), new(heze.CommitteeCache), m.hezeVerifier()
-	return func(s *hezetypes.BeaconState, block *hezetypes.SignedBeaconBlock) error {
-		return heze.StateTransition(config, hasher, cache, s, block, verify)
 	}
 }
 
@@ -259,14 +293,15 @@ func checkDeltas(t *testing.T, config *types.Config, path string, rewards, penal
 	}
 }
 
-// izarValues are what gean requires of a config but only Izar has.
-var izarValues = []string{
+// laterValues are what gean requires of a config but only Heze or Izar has.
+var laterValues = []string{
+	"HEZE_FORK_VERSION", "HEZE_FORK_EPOCH",
 	"IZAR_FORK_VERSION", "IZAR_FORK_EPOCH", "CORE_SIZE", "ORBIT_SIZE", "ATTESTATION_SUBNET_COUNT_IZAR",
 	"UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY",
 }
 
 // caseConfig reads the case's config.yaml, or its preset's default config when it has none. A case of an
-// earlier fork takes Izar's values from the default, as its own config leaves them out.
+// earlier fork takes later forks' values from the default, as its own config leaves them out.
 func caseConfig(t *testing.T, c Case) *types.Config {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("configs", c.Preset+".yaml"))
@@ -284,7 +319,7 @@ func caseConfig(t *testing.T, c Case) *types.Config {
 		if err := errors.Join(yaml.Unmarshal(own, &values), yaml.Unmarshal(data, &defaults)); err != nil {
 			t.Fatal(err)
 		}
-		for _, name := range izarValues {
+		for _, name := range laterValues {
 			if _, ok := values[name]; !ok {
 				values[name] = defaults[name]
 			}

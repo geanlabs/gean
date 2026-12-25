@@ -276,33 +276,37 @@ func ProcessSlots(c *types.Config, h *state.HezeHasher, cache *CommitteeCache, s
 		return fmt.Errorf("state at slot %d cannot advance to slot %d", s.Slot, slot)
 	}
 	for s.Slot < slot {
-		if err := processSlot(c, h, s); err != nil {
+		root, err := h.Root(s)
+		if err != nil {
 			return err
 		}
-		if (uint64(s.Slot)+1)%c.SlotsPerEpoch == 0 {
-			if err := processEpoch(c, cache, s); err != nil {
-				return err
-			}
+		if err := ProcessSlot(c, cache, s, root, ProcessPendingDeposits); err != nil {
+			return err
 		}
-		s.Slot++
 	}
 	return nil
 }
 
+// ProcessSlot is one step of process_slots, with the epoch processing if it is an epoch's last. It takes the state's root,
+// and how the fork processes pending deposits, as those are what differs in Gloas.
+//
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-process_slot
-func processSlot(c *types.Config, h *state.HezeHasher, s *heze.BeaconState) error {
+func ProcessSlot(c *types.Config, cache *CommitteeCache, s *heze.BeaconState, root types.Root, pendingDeposits EpochStep) error {
 	index := uint64(s.Slot) % c.SlotsPerHistoricalRoot
-	root, err := h.Root(s)
-	if err != nil {
-		return err
-	}
 	s.StateRoots[index] = root
 	if s.LatestBlockHeader.StateRoot == (types.Root{}) {
 		s.LatestBlockHeader.StateRoot = root
 	}
+	var err error
 	if s.BlockRoots[index], err = c.SSZ().HashTreeRoot(&s.LatestBlockHeader); err != nil {
 		return err
 	}
 	transition.SetBit(s.ExecutionPayloadAvailability, (uint64(s.Slot)+1)%c.SlotsPerHistoricalRoot, false)
+	if (uint64(s.Slot)+1)%c.SlotsPerEpoch == 0 {
+		if err := processEpoch(c, cache, s, pendingDeposits); err != nil {
+			return err
+		}
+	}
+	s.Slot++
 	return nil
 }

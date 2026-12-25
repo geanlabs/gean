@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/gloas"
 	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
 )
@@ -20,6 +21,8 @@ type (
 	Hasher = hasher[izar.BeaconState]
 	// HezeHasher is for states of Heze.
 	HezeHasher = hasher[heze.BeaconState]
+	// GloasHasher is for states of Gloas.
+	GloasHasher = hasher[gloas.BeaconState]
 )
 
 // hasher computes the roots of a fork's states, and keeps the Merkle trees of the last state's large
@@ -52,6 +55,14 @@ func NewHezeHasher(c *types.Config) *HezeHasher {
 		"Builders":   list(get[heze.BeaconState, heze.Builder]("Builders"), 1, elementRoot[heze.Builder](c)),
 		"ValidatorPQRegistrations": list(get[heze.BeaconState, heze.ValidatorPQRegistration]("ValidatorPQRegistrations"), 1,
 			elementRoot[heze.ValidatorPQRegistration](c)),
+	})
+}
+
+// NewGloasHasher returns a hasher for the config's preset.
+func NewGloasHasher(c *types.Config) *GloasHasher {
+	return newHasher(c, map[string]fieldRoot[gloas.BeaconState]{
+		"Validators": list(get[gloas.BeaconState, heze.Validator]("Validators"), 1, elementRoot[heze.Validator](c)),
+		"Builders":   list(get[gloas.BeaconState, heze.Builder]("Builders"), 1, elementRoot[heze.Builder](c)),
 	})
 }
 
