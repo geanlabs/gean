@@ -88,6 +88,9 @@ func decimal(n uint64) string { return strconv.FormatUint(n, 10) }
 // keys it was of. It fails while a signer has it open. A leaf below any used one counts as used.
 func Import(dir string, data []byte) (keys int, err error) {
 	var in interchange
+	if !json.Valid(data) { // This also limits how deep checkNames goes.
+		return 0, errors.New("not JSON")
+	}
 	if err := checkNames(json.NewDecoder(bytes.NewReader(data))); err != nil {
 		return 0, err
 	}

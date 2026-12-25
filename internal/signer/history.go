@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -103,8 +102,9 @@ func decodeRecord(b []byte) (record, error) {
 // history is the records of keys on one chain, and a file with them. The file is replaced as a whole and ends
 // with a hash of the rest, so that damage never passes for an older history.
 type history struct {
-	dir     string
-	lock    *os.File
+	dir string
+	// held is the directory, locked. A lock on a file in it would be gone with the file.
+	held    *os.File
 	root    types.Root
 	records map[xmss.PublicKey]record
 	// failed is the error of a write, after which it is not known what is on disk.
@@ -113,9 +113,8 @@ type history struct {
 
 const (
 	historyFile = "history"
-	// lockFile is locked while the history is open. It has lockMark once there was a history.
-	lockFile = "lock"
-	lockMark = "there is a signing history\n"
+	// markFile is there once there was a history.
+	markFile = "initialized"
 	// historyStart begins the file.
 	historyStart = "gean signing history 1\n"
 	entrySize    = len(xmss.PublicKey{}) + recordSize
@@ -133,26 +132,27 @@ func openHistory(dir string, root *types.Root) (_ *history, err error) {
 		return nil, err
 	}
 	h := &history{dir: dir, records: map[xmss.PublicKey]record{}}
-	if h.lock, err = os.OpenFile(filepath.Join(dir, lockFile), os.O_RDWR|os.O_CREATE, 0o600); err != nil {
+	if h.held, err = os.Open(dir); err != nil {
 		return nil, err
 	}
 	defer func() {
 		if err != nil {
-			err = errors.Join(err, h.lock.Close())
+			err = errors.Join(err, h.held.Close())
 		}
 	}()
-	// This lock is of the open file, so it holds whatever path or process others come by.
-	if err := syscall.Flock(int(h.lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil { //nolint:gosec // Descriptors are small.
+	// This lock is of the open directory, so it holds whatever path or process others come by.
+	if err := syscall.Flock(int(h.held.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil { //nolint:gosec // Descriptors are small.
 		return nil, fmt.Errorf("the signing history in %s is in use: %w", dir, err)
 	}
-	mark, err := io.ReadAll(h.lock)
-	if err != nil {
+	_, err = os.Stat(filepath.Join(dir, markFile))
+	marked := err == nil
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 
 	encoded, err := os.ReadFile(filepath.Join(dir, historyFile))
 	switch {
-	case errors.Is(err, os.ErrNotExist) && len(mark) > 0:
+	case errors.Is(err, os.ErrNotExist) && marked:
 		return nil, fmt.Errorf("the signing history in %s is lost: without it, keys that signed must not sign again", dir)
 	case errors.Is(err, os.ErrNotExist) && root != nil:
 		h.root = *root
@@ -169,11 +169,8 @@ func openHistory(dir string, root *types.Root) (_ *history, err error) {
 			return nil, fmt.Errorf("the signing history in %s is of the chain with genesis validators root %x, not %x", dir, h.root, *root)
 		}
 	}
-	if len(mark) == 0 {
-		if _, err := h.lock.WriteString(lockMark); err != nil {
-			return nil, err
-		}
-		if err := h.lock.Sync(); err != nil {
+	if !marked {
+		if err := h.replace(markFile, []byte("There is a signing history.\n")); err != nil {
 			return nil, err
 		}
 	}
@@ -203,7 +200,7 @@ func syncDir(dir string) error {
 	return errors.Join(f.Sync(), f.Close())
 }
 
-func (h *history) close() error { return h.lock.Close() }
+func (h *history) close() error { return h.held.Close() }
 
 // get returns the record of a key, or ErrNoHistory.
 func (h *history) get(key xmss.PublicKey) (record, error) {
@@ -226,21 +223,31 @@ func (h *history) put(records map[xmss.PublicKey]record) error {
 	return h.failed
 }
 
-// save replaces the file. A crash leaves the old one or the new one.
-func (h *history) save() error {
-	path := filepath.Join(h.dir, historyFile)
+func (h *history) save() error { return h.replace(historyFile, h.encode()) }
+
+// replace writes a file. A crash leaves the old one or the new one.
+func (h *history) replace(name string, content []byte) error {
+	// Another signer may be using a directory that took this one's place.
+	held, err := h.held.Stat()
+	if err != nil {
+		return err
+	}
+	if now, err := os.Stat(h.dir); err != nil || !os.SameFile(held, now) {
+		return errors.Join(fmt.Errorf("the directory %s was moved while in use", h.dir), err)
+	}
+	path := filepath.Join(h.dir, name)
 	f, err := os.OpenFile(path+".new", os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
-	_, err = f.Write(h.encode())
+	_, err = f.Write(content)
 	if err := errors.Join(err, f.Sync(), f.Close()); err != nil {
 		return err
 	}
 	if err := os.Rename(path+".new", path); err != nil {
 		return err
 	}
-	return syncDir(h.dir)
+	return h.held.Sync()
 }
 
 func (h *history) encode() []byte {

@@ -329,11 +329,58 @@ func TestHistoryHasOneUser(t *testing.T) {
 	if err := os.Symlink(dir, link); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{dir, link, dir, link} {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := func(path string) {
+		t.Helper()
 		if s, err := New(Options{Config: testchain.Config(t), Dir: path, GenesisValidatorsRoot: chainRoot, Keys: []*keys.Key{k}}); err == nil {
 			t.Errorf("opened twice by %s", path)
 			_ = s.Close()
 		}
+	}
+	for _, path := range []string{dir, link, dir, link} {
+		refused(path)
+	}
+	// Nor does it help to delete what looks like a stale lock.
+	for _, entry := range entries {
+		if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil {
+			t.Fatal(err)
+		}
+		refused(dir)
+	}
+}
+
+// A signer whose directory was replaced stops, as another may be using the new one.
+func TestDirectoryMoved(t *testing.T) {
+	k := newKey(t, 1, 0, 15)
+	dir := filepath.Join(t.TempDir(), "signing")
+	s := open(t, dir, true, k)
+	if err := os.Rename(dir, dir+".old"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if result := s.Sign(Request{k.PublicKey, vote(1)})[0]; result.Err == nil {
+			t.Error("signed without its directory")
+		}
+		if err := os.CopyFS(dir, os.DirFS(dir+".old")); err != nil && !errors.Is(err, os.ErrExist) {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Without the new file in the old one's place there is no signature.
+func TestSignNeedsTheRename(t *testing.T) {
+	k := newKey(t, 1, 0, 15)
+	dir := t.TempDir()
+	s := open(t, dir, true, k)
+	path := filepath.Join(dir, historyFile)
+	if err := errors.Join(os.Remove(path), os.MkdirAll(filepath.Join(path, "full"), 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	if result := s.Sign(Request{k.PublicKey, vote(1)})[0]; result.Err == nil || result.Signature != (xmss.Signature{}) {
+		t.Errorf("without a rename: %v, want an error and no signature", result.Err)
 	}
 }
 
@@ -482,6 +529,7 @@ func TestImportRefuses(t *testing.T) {
 	}
 	for name, text := range map[string]string{
 		"empty":              "",
+		"deep":               strings.Repeat("[", 1<<20),
 		"leaves twice":       strings.Replace(good, `"signed_blocks"`, `"used_leaf_ranges":[],"signed_blocks"`, 1),
 		"in another case":    strings.Replace(good, `"signed_blocks"`, `"Used_Leaf_Ranges":[],"signed_blocks"`, 1),
 		"last twice":         strings.Replace(good, `"last":"12"`, `"last":"12","last":"9"`, 1),
