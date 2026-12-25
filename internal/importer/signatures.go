@@ -18,6 +18,15 @@ type signature struct {
 // signatures collects those of a block, which may be over a thousand, to verify them side by side.
 type signatures []signature
 
+// SideBySide calls f with a verifier that takes every signature, and then verifies them all at once.
+func SideBySide(verify transition.SignatureVerifier, f func(transition.SignatureVerifier) error) error {
+	var s signatures
+	if err := f(s.add); err != nil {
+		return err
+	}
+	return s.verify(verify)
+}
+
 // add is a verifier that puts the answer off.
 func (s *signatures) add(key xmss.PublicKey, message xmss.Message, sig xmss.Signature) error {
 	*s = append(*s, signature{key, message, sig})

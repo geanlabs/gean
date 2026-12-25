@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"math"
 
 	"github.com/geanlabs/gean/internal/state"
 	"github.com/geanlabs/gean/internal/types"
@@ -450,8 +449,6 @@ func processSlot(c *types.Config, h *state.Hasher, s *izar.BeaconState) error {
 const (
 	builderWithdrawalPrefix = 0xb0
 	payloadBuilderVersion   = 0
-	// builderIndexSelfBuild is BUILDER_INDEX_SELF_BUILD: the proposer builds its own payload.
-	builderIndexSelfBuild = types.BuilderIndex(math.MaxUint64)
 )
 
 var domainBeaconBuilder = [4]byte{0x0b, 0x00, 0x00, 0x00}

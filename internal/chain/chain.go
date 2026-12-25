@@ -33,6 +33,7 @@ type Engine interface {
 	NewPayload(context.Context, *izar.NewPayloadRequest) (execution.PayloadStatus, error)
 	ForkchoiceUpdated(context.Context, execution.ForkchoiceState, *execution.PayloadAttributes, *[16]byte) (
 		execution.PayloadStatus, *execution.PayloadID, error)
+	GetPayload(context.Context, execution.PayloadID) (*execution.BuiltPayload, error)
 }
 
 // Options is what a chain is made of.
@@ -83,6 +84,7 @@ type Chain struct {
 	// engineAway is set while the execution client does not answer.
 	engineAway atomic.Bool
 	states     states
+	proposals  proposals
 }
 
 // New returns a chain that Run starts. It stops when ctx is done.
@@ -100,6 +102,7 @@ func New(ctx context.Context, o Options) (*Chain, error) {
 	}
 	c.transitions.chain, c.engine.chain = c, c
 	c.states.hasher = state.NewHasher(o.Config)
+	c.proposals.preferences = map[types.ValidatorIndex]PayloadPreference{}
 	return c, c.updateView()
 }
 
@@ -219,6 +222,8 @@ func (c *Chain) onSlot() {
 	// It may also have restarted.
 	c.sent = execution.ForkchoiceState{}
 	c.updateHead()
+	ahead := time.Duration(c.Config.SlotDurationMs*2/3) * time.Millisecond //nolint:gosec // A slot is short.
+	c.after(ahead, func() { c.buildAhead(slot + 1) })
 }
 
 func (c *Chain) untilNextSlot() time.Duration {
@@ -257,26 +262,37 @@ func (c *Chain) tellEngine() {
 	if !ok {
 		return
 	}
-	// The safe and finalized blocks are only known to be on the payloads that they build on.
-	safe, _ := store.ExecutionHash(forkchoice.Node{Root: store.Justified().Root, Status: forkchoice.Empty})
-	finalized, _ := store.ExecutionHash(forkchoice.Node{Root: store.Finalized().Root, Status: forkchoice.Empty})
-	state := execution.ForkchoiceState{Head: head, Safe: safe, Finalized: finalized}
+	state := c.forkchoiceState(head)
 	if state == c.sent {
 		return
 	}
 	c.sent = state
-	var custody [16]byte
-	for _, column := range c.Sampled {
-		custody[column/8] |= 1 << (column % 8)
-	}
 	c.engine.add(func() func() {
-		status, _, err := c.Engine.ForkchoiceUpdated(c.ctx, state, nil, &custody)
+		status, _, err := c.Engine.ForkchoiceUpdated(c.ctx, state, nil, c.custody())
 		return func() {
 			c.onHeadStatus(head, status, err)
 			// The head may have changed in the meantime.
 			c.tellEngine()
 		}
 	})
+}
+
+// forkchoiceState returns what to tell the execution client if head is the last payload.
+func (c *Chain) forkchoiceState(head types.Hash32) execution.ForkchoiceState {
+	store := c.Importer.ForkChoice()
+	// The safe and finalized blocks are only known to be on the payloads that they build on.
+	safe, _ := store.ExecutionHash(forkchoice.Node{Root: store.Justified().Root, Status: forkchoice.Empty})
+	finalized, _ := store.ExecutionHash(forkchoice.Node{Root: store.Finalized().Root, Status: forkchoice.Empty})
+	return execution.ForkchoiceState{Head: head, Safe: safe, Finalized: finalized}
+}
+
+// custody returns the sampled columns as a bitmap.
+func (c *Chain) custody() *[16]byte {
+	var custody [16]byte
+	for _, column := range c.Sampled {
+		custody[column/8] |= 1 << (column % 8)
+	}
+	return &custody
 }
 
 func (c *Chain) onHeadStatus(head types.Hash32, status execution.PayloadStatus, err error) {

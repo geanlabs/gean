@@ -976,7 +976,7 @@ func ProcessExecutionPayloadBid(c *types.Config, s *izar.BeaconState, signed *iz
 	if bid.ParentBlockRoot != parentRoot {
 		return fmt.Errorf("bid's parent block root %x, want %x", bid.ParentBlockRoot, parentRoot)
 	}
-	if bid.BuilderIndex != builderIndexSelfBuild {
+	if bid.BuilderIndex != BuilderIndexSelfBuild {
 		if err := checkBuilderBid(c, s, signed, verify); err != nil {
 			return err
 		}
@@ -1528,7 +1528,7 @@ func VerifyBackfilledEnvelopeSignature(c *types.Config, s *izar.BeaconState, blo
 	epoch := ComputeEpochAtSlot(c, block.Slot)
 	var pubkey izar.XMSSPubkey
 	switch index := signed.Message.BuilderIndex; {
-	case index == builderIndexSelfBuild:
+	case index == BuilderIndexSelfBuild:
 		if uint64(block.ProposerIndex) >= uint64(len(s.Validators)) {
 			return fmt.Errorf("unknown proposer %d", block.ProposerIndex)
 		}
@@ -1551,7 +1551,7 @@ func VerifyExecutionPayloadEnvelopeSignature(c *types.Config, s *izar.BeaconStat
 	signed *izar.SignedExecutionPayloadEnvelope, verify SignatureVerifier) error {
 	var pubkey izar.XMSSPubkey
 	switch index := signed.Message.BuilderIndex; {
-	case index == builderIndexSelfBuild:
+	case index == BuilderIndexSelfBuild:
 		pubkey = s.Validators[s.LatestBlockHeader.ProposerIndex].Pubkey
 	case uint64(index) < uint64(len(s.Builders)):
 		pubkey = s.Builders[index].Pubkey

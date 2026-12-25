@@ -23,12 +23,13 @@ func TestGeth(t *testing.T) {
 	client := NewClient(testConfig(t), os.Getenv("GETH_URL"), secret, clock.Real{})
 	ctx := context.Background()
 
-	var genesis struct {
+	var latest struct {
 		Hash      hash     `json:"hash"`
+		Number    quantity `json:"number"`
 		Timestamp quantity `json:"timestamp"`
 	}
 	for deadline := time.Now().Add(time.Minute); ; time.Sleep(500 * time.Millisecond) {
-		err := client.call(ctx, time.Second, "eth_getBlockByNumber", &genesis, "0x0", false)
+		err := client.call(ctx, time.Second, "eth_getBlockByNumber", &latest, "latest", false)
 		if err == nil {
 			break
 		}
@@ -37,10 +38,11 @@ func TestGeth(t *testing.T) {
 		}
 	}
 
-	head := types.Hash32(genesis.Hash)
-	for slot := types.Slot(1); slot <= 3; slot++ {
+	head := types.Hash32(latest.Hash)
+	for i := range uint64(3) {
+		slot := types.Slot(uint64(latest.Number) + i + 1)
 		attributes := &PayloadAttributes{
-			Timestamp: uint64(genesis.Timestamp) + 12*uint64(slot), PrevRandao: [32]byte{byte(slot)},
+			Timestamp: uint64(latest.Timestamp) + 12*(i+1), PrevRandao: [32]byte{byte(slot)},
 			SuggestedFeeRecipient: types.ExecutionAddress{0xfe}, ParentBeaconBlockRoot: types.Root{byte(slot)},
 			Withdrawals: []izar.Withdrawal{{Index: types.WithdrawalIndex(slot), Address: types.ExecutionAddress{0xaa}, Amount: 5}},
 			SlotNumber:  slot, TargetGasLimit: 60_000_000,

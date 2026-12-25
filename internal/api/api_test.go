@@ -18,25 +18,12 @@ import (
 	"github.com/geanlabs/gean/internal/core/p2p/host"
 	"github.com/geanlabs/gean/internal/core/p2p/memnet"
 	"github.com/geanlabs/gean/internal/core/storage"
-	"github.com/geanlabs/gean/internal/execution"
 	"github.com/geanlabs/gean/internal/importer"
 	"github.com/geanlabs/gean/internal/p2p"
 	"github.com/geanlabs/gean/internal/store"
 	"github.com/geanlabs/gean/internal/types"
-	"github.com/geanlabs/gean/internal/types/izar"
 	"github.com/geanlabs/gean/testing/testchain"
 )
-
-type validEngine struct{}
-
-func (validEngine) NewPayload(context.Context, *izar.NewPayloadRequest) (execution.PayloadStatus, error) {
-	return execution.PayloadStatus{Validity: execution.Valid}, nil
-}
-
-func (validEngine) ForkchoiceUpdated(context.Context, execution.ForkchoiceState, *execution.PayloadAttributes, *[16]byte) (
-	execution.PayloadStatus, *execution.PayloadID, error) {
-	return execution.PayloadStatus{Validity: execution.Valid}, nil, nil
-}
 
 // fixture is the API of a node whose head is the last of blocks.
 type fixture struct {
@@ -66,7 +53,7 @@ func newFixture(t *testing.T) *fixture {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	n, err := chain.New(ctx, chain.Options{
-		Config: c, Importer: i, Store: st, Engine: validEngine{}, Clock: now, Verify: testchain.AnySignature,
+		Config: c, Importer: i, Store: st, Engine: testchain.NewEngine(c), Clock: now, Verify: testchain.AnySignature,
 		GenesisRoot: genesis.State.GenesisValidatorsRoot, GenesisTimeMs: genesisMs, MetaData: p2p.MetaData{SeqNumber: 7},
 	})
 	if err != nil {

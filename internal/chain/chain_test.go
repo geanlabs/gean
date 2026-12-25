@@ -25,6 +25,7 @@ import (
 
 // testEngine judges every payload valid, unless told otherwise.
 type testEngine struct {
+	*testchain.Engine
 	mu      sync.Mutex
 	down    bool
 	invalid map[types.Hash32]bool
@@ -53,7 +54,7 @@ func (e *testEngine) NewPayload(_ context.Context, request *izar.NewPayloadReque
 	return e.status(request.ExecutionPayload.BlockHash)
 }
 
-func (e *testEngine) ForkchoiceUpdated(_ context.Context, state execution.ForkchoiceState, _ *execution.PayloadAttributes, _ *[16]byte) (
+func (e *testEngine) ForkchoiceUpdated(ctx context.Context, state execution.ForkchoiceState, attributes *execution.PayloadAttributes, custody *[16]byte) (
 	execution.PayloadStatus, *execution.PayloadID, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -61,7 +62,11 @@ func (e *testEngine) ForkchoiceUpdated(_ context.Context, state execution.Forkch
 		e.head = state
 	}
 	status, err := e.status(state.Head)
-	return status, nil, err
+	if err != nil {
+		return status, nil, err
+	}
+	_, id, err := e.Engine.ForkchoiceUpdated(ctx, state, attributes, custody)
+	return status, id, err
 }
 
 type testNode struct {
@@ -76,10 +81,18 @@ type testNode struct {
 // newNode runs a chain that starts from a genesis block, at a slot. It samples columns 0 to 3.
 func newNode(t *testing.T, blocks *testchain.Chain, slot types.Slot) *testNode {
 	t.Helper()
+	engine := &testEngine{Engine: testchain.NewEngine(blocks.Config), invalid: map[types.Hash32]bool{}}
+	n := newNodeWith(t, blocks, slot, engine)
+	n.engine = engine
+	return n
+}
+
+func newNodeWith(t *testing.T, blocks *testchain.Chain, slot types.Slot, engine Engine) *testNode {
+	t.Helper()
 	config, genesis := blocks.Config, blocks.Genesis
 	genesisMs := genesis.State.GenesisTime * 1000
 	n := &testNode{
-		t: t, blocks: blocks, engine: &testEngine{invalid: map[types.Hash32]bool{}},
+		t: t, blocks: blocks,
 		clock:  clock.NewFake(clock.FromUnixMilli(genesisMs + uint64(slot)*config.SlotDurationMs)),
 		wanted: make(chan validate.Missing, 100),
 	}
@@ -90,7 +103,7 @@ func newNode(t *testing.T, blocks *testchain.Chain, slot types.Slot) *testNode {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	n.Chain, err = New(ctx, Options{
-		Config: config, Importer: i, Store: st, Engine: n.engine, Clock: n.clock, Verify: testchain.AnySignature,
+		Config: config, Importer: i, Store: st, Engine: engine, Clock: n.clock, Verify: testchain.AnySignature,
 		GenesisRoot: genesis.State.GenesisValidatorsRoot, GenesisTimeMs: genesisMs, Sampled: []types.ColumnIndex{0, 1, 2, 3},
 		Wanted: func(_ peer.ID, missing validate.Missing) { n.wanted <- missing },
 	})
