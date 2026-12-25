@@ -46,7 +46,6 @@ type Options struct {
 	Store    *store.Store
 	Engine   Engine
 	Clock    clock.Clock
-	Verify   transition.SignatureVerifier
 	// GenesisRoot is the genesis validators root.
 	GenesisRoot   types.Root
 	GenesisTimeMs uint64
@@ -98,7 +97,7 @@ type Chain struct {
 func New(ctx context.Context, o Options) (*Chain, error) {
 	c := &Chain{
 		Options: o, ctx: ctx, calls: make(chan func()),
-		checker:   validate.New(o.Config, o.Importer, o.Verify),
+		checker:   validate.New(o.Config, o.Importer, o.Importer.Verify),
 		columns:   da.NewTracker(o.Sampled),
 		parked:    parking{},
 		votes:     map[izar.AttestationData][]types.ValidatorIndex{},
