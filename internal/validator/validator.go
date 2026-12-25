@@ -314,6 +314,9 @@ func (c *client) publishBlock(ctx context.Context, slot types.Slot, proposer typ
 		return nil, none, telemetry.Signing, err
 	}
 	err = c.node.publish(ctx, "/eth/v2/beacon/blocks", map[string]string{}, &izar.SignedBeaconBlock{Message: *block, Signature: signature})
+	if err != nil && !refused(err) {
+		return contents, root, telemetry.Unconfirmed, err
+	}
 	return contents, root, telemetry.Publishing, err
 }
 
@@ -514,7 +517,7 @@ func (c *client) until(ctx context.Context, t time.Time) (context.Context, conte
 	ctx, cancel := context.WithCancelCause(ctx)
 	go func() {
 		if c.sleepUntil(ctx, t) {
-			cancel(errors.New("the slot is over"))
+			cancel(fmt.Errorf("the slot is over: %w", context.DeadlineExceeded))
 		}
 	}()
 	return ctx, func() { cancel(context.Canceled) }

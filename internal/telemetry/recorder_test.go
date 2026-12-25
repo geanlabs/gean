@@ -153,7 +153,7 @@ func TestFullQueue(t *testing.T) {
 	if got := testutil.ToFloat64(r.health.dropped.WithLabelValues(eventStage, "queue_full")); got != 5 {
 		t.Errorf("%v records dropped, want 5", got)
 	}
-	if last := queued; int(r.seq) != last {
+	if last := queued + 5; int(r.seq) != last {
 		t.Errorf("next number %d, want %d", r.seq, last)
 	}
 	r.hangUp()

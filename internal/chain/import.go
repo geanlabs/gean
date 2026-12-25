@@ -204,6 +204,9 @@ func (c *Chain) importPayload(signed *izar.SignedExecutionPayloadEnvelope, done 
 		return
 	}
 	request, err := c.Importer.CheckExecutionPayloadEnvelope(signed)
+	if err != nil {
+		c.Telemetry.Failed(signed, root, telemetry.Import, false)
+	}
 	if err != nil || request == nil {
 		done(err)
 		return

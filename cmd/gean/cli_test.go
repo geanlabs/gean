@@ -39,6 +39,8 @@ func TestRunCommand(t *testing.T) {
 		{"unknown telemetry", append(required[:len(required):len(required)], "--telemetry-events", "cl,all"), 2, "", `"all" is not a kind of event`},
 		{"telemetry twice", append(required[:len(required):len(required)], "--telemetry-events", "cl", "--telemetry-events", "cl-ptc"), 2, "", "given twice"},
 		{"bad telemetry slots", append(required[:len(required):len(required)], "--telemetry-ptc-slots", "1,"), 2, "", `"" is not a slot`},
+		{"telemetry without metrics", append(required[:len(required):len(required)], "--telemetry-events", "cl", "--metrics-port", "0"), 2, "", "needs a --metrics-port"},
+		{"validator telemetry without metrics", append(requiredValidator[:len(requiredValidator):len(requiredValidator)], "--telemetry-events", "orbit", "--metrics-port", "0"), 2, "", "needs a --metrics-port"},
 		{"validator help", []string{"validator", "--help"}, 0, "", "-new-keys"},
 		{"validator without an address", requiredValidator[:9], 2, "", "--fee-recipient is required"},
 		{"bad address", append(requiredValidator[:10:10], "0x05"), 2, "", "is not an address"},

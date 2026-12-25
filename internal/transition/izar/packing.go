@@ -20,6 +20,8 @@ type Operations struct {
 type Packed struct {
 	// Eligible are of the votes that the block could have and that pay, and Selected of those in it.
 	Eligible, Selected SignatureCounts
+	// Cut is whether the block was full before all votes were looked at, so that there may be more eligible ones.
+	Cut bool
 	// Slashings are of the attester slashings in it, which leave room for Limit votes.
 	Slashings, Limit uint64
 }
@@ -178,7 +180,9 @@ func packAttestations(c *types.Config, s *izar.BeaconState, all map[izar.Attesta
 		default:
 			g.tier = 3
 		}
-		groups = append(groups, g)
+		if len(g.votes) > 0 {
+			groups = append(groups, g)
+		}
 	}
 	slices.SortFunc(groups, func(a, b *voteGroup) int {
 		return cmp.Or(cmp.Compare(a.tier, b.tier), cmp.Compare(b.data.Slot, a.data.Slot), cmp.Compare(len(b.votes), len(a.votes)),
@@ -188,13 +192,23 @@ func packAttestations(c *types.Config, s *izar.BeaconState, all map[izar.Attesta
 	var packed []izar.Attestation
 	budget, orbitBudget := counts.Limit, c.MaxOrbitAttestationSignaturesPerBlock
 	for _, g := range groups {
-		full := uint64(len(packed)) == c.MaxAttestationsIzar
+		if uint64(len(packed)) == c.MaxAttestationsIzar || budget == 0 {
+			counts.Cut = true
+			break
+		}
 		var chosen []*izar.SingleAttestation
 		for _, vote := range g.votes {
+			if budget == 0 {
+				counts.Cut = true
+				break
+			}
+			// An earlier group may have a vote of the same attester.
+			if !earns(g, vote) {
+				continue
+			}
 			_, inOrbit := slices.BinarySearch(g.orbit, vote.AttesterIndex)
 			counts.Eligible.add(inOrbit)
-			// An earlier group may have a vote of the same attester.
-			if full || budget == 0 || inOrbit && orbitBudget == 0 || !earns(g, vote) {
+			if inOrbit && orbitBudget == 0 {
 				continue
 			}
 			counts.Selected.add(inOrbit)

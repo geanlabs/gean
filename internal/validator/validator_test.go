@@ -293,3 +293,40 @@ func TestChecksTheNode(t *testing.T) {
 		t.Errorf("proposed with a VRF key that is not registered: %v", err)
 	}
 }
+
+// A block that the node refuses is not published. One that it does not answer for in time may be.
+func TestRefused(t *testing.T) {
+	c := testchain.Config(t)
+	status := http.StatusBadRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if status == 0 {
+			// The server sees that the client is gone only once it has read the body.
+			_, _ = io.Copy(io.Discard, r.Body)
+			<-r.Context().Done()
+			return
+		}
+		w.WriteHeader(status)
+	}))
+	defer server.Close()
+	node, err := newBeaconNode(c, server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cl := &client{Config: Config{Clock: clock.Real{}}}
+	for _, tt := range []struct {
+		status         int
+		refused, ended bool
+	}{{http.StatusBadRequest, true, false}, {http.StatusServiceUnavailable, true, false}, {http.StatusBadGateway, false, false}, {0, false, true}} {
+		status = tt.status
+		ends := time.Now().Add(time.Minute)
+		if tt.ended {
+			ends = time.Now().Add(20 * time.Millisecond)
+		}
+		ctx, cancel := cl.until(t.Context(), ends)
+		err := node.publish(ctx, "/blocks", map[string]string{}, &izar.SignedBeaconBlock{})
+		cancel()
+		if err == nil || refused(err) != tt.refused || errors.Is(err, context.DeadlineExceeded) != tt.ended {
+			t.Errorf("status %d: %v, want refused %t, over %t", tt.status, err, tt.refused, tt.ended)
+		}
+	}
+}

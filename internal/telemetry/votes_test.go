@@ -69,10 +69,12 @@ func TestSubscriptions(t *testing.T) {
 	topic := func(digest, name string) string { return "/eth2/" + digest + "/" + name + "/ssz_snappy" }
 	r.EpochStarted()
 	r.Joined(topic("0a", "beacon_attestation_3"))
+	r.Joined(topic("0a", "beacon_attestation_4"))
 	r.Joined(topic("0a", "beacon_block"))
 	r.Joined(topic("0b", "beacon_attestation_1"))
 	r.EpochStarted()
 	r.Left(topic("0a", "beacon_attestation_3"))
+	r.Left(topic("0a", "beacon_attestation_4"))
 	r.EpochStarted()
 	r.EpochStarted()
 	r.Close()
@@ -92,12 +94,12 @@ func TestSubscriptions(t *testing.T) {
 	}
 	want := map[string][]change{
 		"0x0a": {
-			{0, "snapshot", []any{}}, {1, "subscribe", []any{int64(3)}}, {2, "snapshot", []any{int64(3)}},
-			{3, "unsubscribe", []any{int64(3)}}, {4, "snapshot", []any{}},
+			{0, "snapshot", []any{int64(3)}}, {1, "subscribe", []any{int64(4)}}, {2, "snapshot", []any{int64(3), int64(4)}},
+			{3, "unsubscribe", []any{int64(3)}}, {4, "unsubscribe", []any{int64(4)}}, {5, "snapshot", []any{}},
 		},
 		"0x0b": {
-			{0, "snapshot", []any{}}, {1, "subscribe", []any{int64(1)}}, {2, "snapshot", []any{int64(1)}},
-			{3, "snapshot", []any{int64(1)}}, {4, "snapshot", []any{int64(1)}},
+			{0, "snapshot", []any{int64(1)}}, {1, "snapshot", []any{int64(1)}}, {2, "snapshot", []any{int64(1)}},
+			{3, "snapshot", []any{int64(1)}},
 		},
 	}
 	if !reflect.DeepEqual(got, want) {

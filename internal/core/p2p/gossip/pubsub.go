@@ -40,8 +40,9 @@ type Scoring struct {
 
 // NewPubSub starts gossipsub on h with the mesh parameters above. seenTTL is
 // how long a message id is remembered: a copy arriving within it is dropped as
-// a duplicate. Peers are not scored when scoring is nil.
-func NewPubSub(ctx context.Context, h libp2phost.Host, seenTTL time.Duration, scoring *Scoring) (*pubsub.PubSub, error) {
+// a duplicate. Peers are not scored when scoring is nil. mesh is told of the
+// peers in each topic's mesh.
+func NewPubSub(ctx context.Context, h libp2phost.Host, seenTTL time.Duration, scoring *Scoring, mesh *Mesh) (*pubsub.PubSub, error) {
 	options := []pubsub.Option{
 		pubsub.WithMessageSignaturePolicy(pubsub.StrictNoSign),
 		pubsub.WithNoAuthor(),
@@ -56,6 +57,7 @@ func NewPubSub(ctx context.Context, h libp2phost.Host, seenTTL time.Duration, sc
 		pubsub.WithSeenMessagesTTL(seenTTL),
 		pubsub.WithMaxMessageSize(MaxTransmitSize),
 		pubsub.WithValidateQueueSize(ValidateQueueSize),
+		pubsub.WithRawTracer(mesh),
 	}
 	if scoring != nil {
 		options = append(options, pubsub.WithPeerScore(scoring.Params, scoring.Thresholds))
