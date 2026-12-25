@@ -50,6 +50,20 @@ type header struct {
 	} `json:"header"`
 }
 
+type block struct {
+	Message struct {
+		Proposer int `json:"proposer_index,string"`
+		Body     struct {
+			Bid struct {
+				Message struct {
+					ParentHash string `json:"parent_block_hash"`
+					Hash       string `json:"block_hash"`
+				} `json:"message"`
+			} `json:"signed_execution_payload_bid"`
+		} `json:"body"`
+	} `json:"message"`
+}
+
 // The nodes finalize one chain, with blocks of the validators of each that has any.
 func TestNetworkFinalizes(t *testing.T) {
 	var names, urls []string
@@ -76,7 +90,8 @@ func TestNetworkFinalizes(t *testing.T) {
 		time.Sleep(15 * time.Second)
 	}
 
-	proposed, empty := make([]int, validators/validatorsEach), 0
+	proposed, withheld, empty := make([]int, validators/validatorsEach), make([]int, validators/validatorsEach), 0
+	var parent block
 	for slot := 1; slot <= wantFinalized*slotsPerEpoch; slot++ {
 		var first header
 		for i, url := range urls {
@@ -95,6 +110,17 @@ func TestNetworkFinalizes(t *testing.T) {
 			empty++
 			continue
 		}
+		var b block
+		if _, err := get(fmt.Sprintf("%s/eth/v2/beacon/blocks/%s", urls[0], first.Root), &b); err != nil {
+			t.Fatal(err)
+		}
+		// A block builds on the payload of its parent, if that was revealed in time.
+		bid, parentBid := b.Message.Body.Bid.Message, parent.Message.Body.Bid.Message
+		if parentBid.Hash != "" && bid.ParentHash != parentBid.Hash {
+			t.Logf("slot %d: the payload of the block before it is missing", slot)
+			withheld[parent.Message.Proposer/validatorsEach]++
+		}
+		parent = b
 		proposed[first.Header.Message.Proposer/validatorsEach]++
 	}
 	if empty > wantFinalized*slotsPerEpoch/8 {
@@ -104,6 +130,9 @@ func TestNetworkFinalizes(t *testing.T) {
 		t.Logf("%s proposed %d of %d blocks", names[i], n, wantFinalized*slotsPerEpoch)
 		if n == 0 {
 			t.Errorf("no block of %s", names[i])
+		}
+		if withheld[i] > n/4 {
+			t.Errorf("%d of the %d blocks of %s have no payload", withheld[i], n, names[i])
 		}
 	}
 }
