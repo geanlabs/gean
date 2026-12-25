@@ -96,7 +96,7 @@ func (s *simulation) newNode(o options) *node {
 	n := &node{simulation: s, host: h}
 	genesis := s.blocks.Genesis.State
 	if n.chain, err = chain.New(ctx, chain.Options{
-		Config: config, Importer: i, Store: st, Engine: testchain.NewEngine(config), Clock: s.clock, Verify: testchain.AnySignature,
+		Config: config, Importer: i, Store: st, Engine: testchain.NewEngine(config), Clock: s.clock,
 		GenesisRoot: genesis.GenesisValidatorsRoot, GenesisTimeMs: genesis.GenesisTime * 1000,
 		Sampled: []types.ColumnIndex{0, 1, 2, 3}, MetaData: p2p.MetaData{CustodyGroupCount: config.NumberOfCustodyGroups},
 		Wanted: func(from peer.ID, missing validate.Missing) { n.syncer.Want(from, missing) },

@@ -122,5 +122,5 @@ func (s *Syncer) verifyAncientPayload(state *izar.BeaconState, block *izar.Beaco
 	if hash != signed.Message.Payload.BlockHash {
 		return fmt.Errorf("its hash is %x", hash)
 	}
-	return transition.VerifyBackfilledEnvelopeSignature(s.config, state, block, signed, s.chain.Verify)
+	return transition.VerifyBackfilledEnvelopeSignature(s.config, state, block, signed, s.chain.Importer.Verify)
 }

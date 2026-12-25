@@ -57,7 +57,7 @@ func (r *Recorder) emitOrbit(event string, slot types.Slot, at time.Time, data f
 			Duty: hook{"not_applicable", "The validator client has the duties."},
 			Packing: available("transition.Pack, called by chain.Produce for each block that the API is asked for, once its parent and proposer are known. Votes that are valid on the parent and earn a reward count as eligible, all of the snapshot. " +
 				"The snapshot is copied before the parent's state is prepared and the payload is waited for. The space for attester slashings is what those chosen take. If the block with its operations turns out invalid, one without is built, which the counts do not show."),
-			Verification: available("importer.PendingBlock.Transition, for each block that is imported from any source and has passed the checks before it. The attestations' signatures are verified after all else but the import, in parallel on threads of their own. There is no cache. A failure stops the rest."),
+			Verification: available("importer.PendingBlock.Transition, for each block that is imported from any source and has passed the checks before it. The attestations' signatures are verified after all else but the import, in parallel on threads of their own. The cache has the good signatures of gossip, of the blocks that this node made and of those that it imported, by the hash of key, message and signature. Its lookups are part of the interval. A failure stops the rest."),
 		}
 		if r.options.Validator {
 			elsewhere := hook{"not_applicable", "The beacon node does this."}
@@ -207,7 +207,7 @@ func (r *Recorder) Verified(signed *izar.SignedBeaconBlock, root types.Root, v i
 	record := verificationRecord{
 		Attempt: r.newRef(), Slot: signed.Message.Slot, Root: hexString(root[:]), Closed: closing{r.point(now), "resolved"},
 		Outcome: "valid", Reason: "none", Started: r.point(v.Started), Finished: r.point(v.Finished),
-		Coverage: "complete", Fresh: v.Begun, Cached: 0,
+		Coverage: "complete", Fresh: v.Fresh, Cached: v.Known,
 	}
 	_, _, key := object(signed, notExposed)
 	record.Processing = r.owner(key, now).attempt

@@ -57,8 +57,8 @@ func TestVerifications(t *testing.T) {
 	at := time.Now()
 	empty, full := &izar.SignedBeaconBlock{}, &izar.SignedBeaconBlock{}
 	full.Message.Body.Attestations = []izar.Attestation{{Signature: make([]izar.XMSSSignature, 3)}, {Signature: make([]izar.XMSSSignature, 2)}}
-	r.Verified(full, types.Root{1}, importer.Verification{Started: at, Finished: at, Begun: 5})
-	r.Verified(full, types.Root{1}, importer.Verification{Started: at, Finished: at, Begun: 2, Err: errTest})
+	r.Verified(full, types.Root{1}, importer.Verification{Started: at, Finished: at, Fresh: 3, Known: 2})
+	r.Verified(full, types.Root{1}, importer.Verification{Started: at, Finished: at, Fresh: 2, Err: errTest})
 	r.Verified(full, types.Root{}, importer.Verification{})
 	r.Verified(empty, types.Root{2}, importer.Verification{Started: at, Finished: at})
 	r.Close()

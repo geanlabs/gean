@@ -11,7 +11,6 @@ import (
 
 	"github.com/geanlabs/gean/internal/core/logger"
 	"github.com/geanlabs/gean/internal/execution"
-	"github.com/geanlabs/gean/internal/importer"
 	"github.com/geanlabs/gean/internal/p2p/validate"
 	"github.com/geanlabs/gean/internal/state"
 	"github.com/geanlabs/gean/internal/telemetry"
@@ -295,7 +294,7 @@ func (c *Chain) assemble(p *proposal, body izar.BeaconBlockBody, built *executio
 	}
 	block := &izar.BeaconBlock{Slot: p.slot, ProposerIndex: p.proposer, ParentRoot: p.parentRoot, Body: body}
 	post := state.Copy(p.before)
-	if err := importer.SideBySide(c.Verify, func(verify transition.SignatureVerifier) error {
+	if err := c.Importer.SideBySide(func(verify transition.SignatureVerifier) error {
 		return transition.ProcessBlock(c.Config, post, block, verify)
 	}); err != nil {
 		return nil, err
