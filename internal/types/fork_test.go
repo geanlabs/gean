@@ -126,6 +126,16 @@ func TestForkSchedule(t *testing.T) {
 	}
 }
 
+// A network may leave this out, which means never.
+func TestAttesterSlashingsDisabledEpoch(t *testing.T) {
+	if got := testConfig(t, map[string]string{"BLOB_SCHEDULE": "[]"}).AttesterSlashingsDisabledEpoch; got != FarFutureEpoch {
+		t.Errorf("not set: epoch %d, want never", got)
+	}
+	if got := testConfig(t, map[string]string{"BLOB_SCHEDULE": "[]", "ATTESTER_SLASHINGS_DISABLED_EPOCH": "7"}).AttesterSlashingsDisabledEpoch; got != 7 {
+		t.Errorf("epoch %d, want 7", got)
+	}
+}
+
 func TestParseConfigRefuses(t *testing.T) {
 	data, err := os.ReadFile("../../testing/spectest/configs/minimal.yaml")
 	if err != nil {

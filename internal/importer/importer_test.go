@@ -46,15 +46,14 @@ func newImporter(t *testing.T) (i *Importer, first, tip types.Root) {
 		store:            store.New(c, storage.NewInMemoryBackend()),
 		finalized:        first,
 	}
-	if i.forkChoice, err = forkchoice.New(c, first, &izar.BeaconBlock{}, at(0), i.checkpointState); err != nil {
+	if i.forkChoice, err = forkchoice.New(c, 0, 0, first, forkchoice.Block{}, forkchoice.PostState{}, i.votersAt); err != nil {
 		t.Fatal(err)
 	}
 	if err := i.OnTick(9 * c.SlotsPerEpoch * c.SlotDurationMs); err != nil {
 		t.Fatal(err)
 	}
-	block := &izar.BeaconBlock{Slot: 1, ParentRoot: first}
-	block.Body.SignedExecutionPayloadBid.Message.ParentBlockHash = types.Hash32{1}
-	if err := i.forkChoice.AddBlock(tip, block, at(1)); err != nil {
+	block := &forkchoice.Block{Slot: 1, ParentRoot: first, ParentHash: types.Hash32{1}}
+	if err := i.forkChoice.AddBlock(tip, block, &forkchoice.PostState{}); err != nil {
 		t.Fatal(err)
 	}
 	return i, first, tip
@@ -71,6 +70,7 @@ func TestUnsignedAttestationAdvancesNoState(t *testing.T) {
 			AggregationBits: []byte{0b111}, CommitteeBits: []byte{1}, Signature: make([]izar.XMSSSignature, signatures),
 		}
 	}
+	before := len(i.checkpointStates)
 	for name, attestation := range map[string]*izar.Attestation{
 		"no signature":                        vote(tip, 0),
 		"block its chain has long moved past": vote(first, 2),
@@ -78,7 +78,7 @@ func TestUnsignedAttestationAdvancesNoState(t *testing.T) {
 		if err := i.OnAttestation(attestation); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
-		if n := len(i.checkpointStates); n != 0 {
+		if n := len(i.checkpointStates) - before; n != 0 {
 			t.Errorf("%s: advanced %d states", name, n)
 		}
 	}

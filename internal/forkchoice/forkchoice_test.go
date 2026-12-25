@@ -1,7 +1,9 @@
 package forkchoice
 
 import (
+	"bytes"
 	"errors"
+	"os"
 	"slices"
 	"testing"
 
@@ -31,13 +33,12 @@ func newStore(slot types.Slot) *Store {
 			ReorgHeadWeightThreshold: 20, ReorgParentWeightThreshold: 160, ReorgMaxEpochsSinceFinalization: 2,
 			ProposerReorgCutoffBPS: 1667, MinSeedLookahead: 1,
 		},
-		justified:    izar.Checkpoint{Root: genesis},
-		finalized:    izar.Checkpoint{Root: genesis},
-		timeMs:       uint64(slot) * slotMs,
-		votersTotal:  8 * unit,
-		messages:     make([]message, 8),
-		equivocating: map[types.ValidatorIndex]bool{},
-		payloads:     map[types.Hash32]payloadState{},
+		justified:   izar.Checkpoint{Root: genesis},
+		finalized:   izar.Checkpoint{Root: genesis},
+		timeMs:      uint64(slot) * slotMs,
+		votersTotal: 8 * unit,
+		messages:    make([]message, 8),
+		payloads:    map[types.Hash32]payloadState{},
 		blocks: []block{
 			{root: genesis, parent: -1},
 			{root: parent, slot: 1, proposer: 1},
@@ -47,7 +48,7 @@ func newStore(slot types.Slot) *Store {
 		indices: map[types.Root]int{genesis: 0, parent: 1, other: 2, child: 3},
 	}
 	for i := range types.ValidatorIndex(8) {
-		s.voters = append(s.voters, voter{index: i, balance: unit})
+		s.voters = append(s.voters, Voter{Index: i, Balance: unit, Counts: true})
 	}
 	return s
 }
@@ -80,7 +81,7 @@ func TestHeadCountsEachVoterOnce(t *testing.T) {
 		{"a slashed voter does not count", func(t *testing.T, s *Store) {
 			s.vote(t, 2, child, 0)
 			s.vote(t, 1, other, 1, 2)
-			s.voters[1].slashed, s.voters[2].slashed = true, true
+			s.voters[1].Counts, s.voters[2].Counts = false, false
 		}, child},
 		{"an equivocating voter does not count", func(t *testing.T, s *Store) {
 			s.vote(t, 2, child, 0)
@@ -124,6 +125,12 @@ func TestShouldApplyProposerBoost(t *testing.T) {
 		{"parent made strong by equivocating voters", func(t *testing.T, s *Store) {
 			s.blocks[2].proposer, s.blocks[2].ptcTimely = 1, true
 			s.blocks[1].committee = []types.ValidatorIndex{0}
+			s.OnEquivocation([]types.ValidatorIndex{0})
+		}, true},
+		{"parent made strong by an equivocating validator that is not active", func(t *testing.T, s *Store) {
+			s.blocks[2].proposer, s.blocks[2].ptcTimely = 1, true
+			s.blocks[1].committee = []types.ValidatorIndex{0}
+			s.voters[0].Counts = false
 			s.OnEquivocation([]types.ValidatorIndex{0})
 		}, true},
 		{"parent of an earlier slot, early equivocation", func(_ *testing.T, s *Store) {
@@ -293,13 +300,80 @@ func TestCheckAttestationTargetAfterItsEpoch(t *testing.T) {
 	}
 }
 
+// forkedConfig is newStore's config on a network that starts Izar at epoch.
+func forkedConfig(t *testing.T, epoch string) *types.Config {
+	t.Helper()
+	data, err := os.ReadFile("../../testing/spectest/configs/minimal.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := types.ParseConfig(bytes.Replace(data, []byte("IZAR_FORK_EPOCH: 18446744073709551615"), []byte("IZAR_FORK_EPOCH: "+epoch), 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SlotDurationMs = slotMs
+	return c
+}
+
+// Izar counts other voters than the forks before it, also if nothing new is justified. A checkpoint from before Izar has
+// its voters from the state that Izar starts from.
+func TestIzarChangesTheVoters(t *testing.T) {
+	s := newStore(14)
+	s.config = forkedConfig(t, "2")
+	var asked []izar.Checkpoint
+	fail := errors.New("no state")
+	s.votersAt = func(at izar.Checkpoint) ([]Voter, error) {
+		asked = append(asked, at)
+		return []Voter{{Index: 1, Balance: unit, Counts: true}}, fail
+	}
+	if err := s.OnTick(16 * slotMs); !errors.Is(err, fail) || s.CurrentSlot() != 15 || len(s.voters) != 8 {
+		t.Fatalf("at slot %d with %d voters: %v, want %v", s.CurrentSlot(), len(s.voters), err, fail)
+	}
+	fail = nil
+	if err := s.OnTick(24 * slotMs); err != nil {
+		t.Fatal(err)
+	}
+	want := izar.Checkpoint{Epoch: 2, Root: genesis}
+	if !slices.Equal(asked, []izar.Checkpoint{want, want}) || len(s.voters) != 1 || s.votersTotal != s.config.EffectiveBalanceIncrement {
+		t.Errorf("asked for %v, and has %d voters of %d", asked, len(s.voters), s.votersTotal)
+	}
+}
+
+func TestAttestationTargetFromBeforeIzar(t *testing.T) {
+	data := &izar.AttestationData{Slot: 9, BeaconBlockRoot: child, Target: izar.Checkpoint{Epoch: 1, Root: child}}
+	for slot, want := range map[types.Slot]bool{15: true, 16: false} {
+		s := newStore(slot)
+		s.config = forkedConfig(t, "2")
+		if err := s.CheckAttestation(data, false); (err == nil) != want {
+			t.Errorf("at slot %d: %v, want it taken: %t", slot, err, want)
+		}
+	}
+}
+
+// A narrow majority of the payload committee extends a payload that the next proposer left out only before Izar.
+func TestPayloadVoteMargin(t *testing.T) {
+	for epoch, want := range map[string]bool{"0": false, "1": true} {
+		s := newStore(3)
+		s.config = forkedConfig(t, epoch)
+		b := &s.blocks[3]
+		b.imported = true
+		b.timeliness = slices.Concat(slices.Repeat([]PayloadVote{VotedYes}, 9), slices.Repeat([]PayloadVote{VotedNo}, 7))
+		b.dataAvailable = b.timeliness
+		next := types.Root{5}
+		s.indices[next] = len(s.blocks)
+		s.blocks = append(s.blocks, block{root: next, slot: 3, parent: 3})
+		s.proposerBoost = next
+		if got := s.shouldExtendPayload(3); got != want {
+			t.Errorf("Izar at epoch %s: extends the payload: %t, want %t", epoch, got, want)
+		}
+	}
+}
+
 func TestTickThatFailsIsRetried(t *testing.T) {
 	s := newStore(7)
 	s.unrealizedJustified = izar.Checkpoint{Epoch: 1, Root: child}
 	fail := errors.New("no state")
-	s.checkpointState = func(izar.Checkpoint) (*izar.BeaconState, error) {
-		return &izar.BeaconState{Slot: 8, AttestingSets: []izar.AttestingSet{{Epoch: 1}}}, fail
-	}
+	s.votersAt = func(izar.Checkpoint) ([]Voter, error) { return nil, fail }
 	if err := s.OnTick(8 * slotMs); !errors.Is(err, fail) {
 		t.Fatalf("err = %v, want %v", err, fail)
 	}
@@ -382,12 +456,11 @@ func TestInvalidatePayload(t *testing.T) {
 			t.Errorf("%s: importing the payload again: %v", tt.name, err)
 		}
 		// A block may not build on the payload, nor on a block that does.
-		b := &izar.BeaconBlock{Slot: 5, ParentRoot: tip}
-		b.Body.SignedExecutionPayloadBid.Message.ParentBlockHash = types.Hash32(tip)
+		b := &Block{Slot: 5, ParentRoot: tip, ParentHash: types.Hash32(tip)}
 		if err := s.CheckBlock(types.Root{6}, b); !errors.Is(err, ErrInvalidPayload) {
 			t.Errorf("%s: block on the payload: %v", tt.name, err)
 		}
-		b.Body.SignedExecutionPayloadBid.Message.ParentBlockHash = types.Hash32(child)
+		b.ParentHash = types.Hash32(child)
 		if err := s.CheckBlock(types.Root{6}, b); errors.Is(err, ErrInvalidPayload) != (tt.want != nil) {
 			t.Errorf("%s: block beside the payload: %v", tt.name, err)
 		}
@@ -530,5 +603,179 @@ func TestOptimisticWithNoViableBranch(t *testing.T) {
 	}
 	if _, ok := s.ExecutionHash(s.Head()); ok {
 		t.Error("the head's last payload is an invalid one")
+	}
+}
+
+// Every change that the head depends on makes it computed again.
+func TestHeadFollowsEveryChange(t *testing.T) {
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tt := range []struct {
+		name   string
+		setup  func(*Store)
+		change func(*Store)
+	}{
+		{"votes", nil, func(s *Store) { s.vote(t, 1, other, 0, 1) }},
+		{"equivocation", func(s *Store) { s.vote(t, 1, other, 0, 1); s.vote(t, 2, child, 2) },
+			func(s *Store) { s.OnEquivocation([]types.ValidatorIndex{0, 1}) }},
+		{"payload", nil, func(s *Store) { check(s.OnPayload(child, true)) }},
+		{"payload that is yet to be judged", nil, func(s *Store) { check(s.OnPayload(child, false)) }},
+		{"invalid payload", func(s *Store) { check(s.OnPayload(child, false)) },
+			func(s *Store) { check(s.InvalidatePayload(s.blocks[3].blockHash, nil)) }},
+		{"block", nil, func(s *Store) {
+			check(s.AddBlock(types.Root{5}, &Block{Slot: 4, ParentRoot: child, ParentHash: types.Hash32{0xff}}, &PostState{}))
+		}},
+		{"tick", func(s *Store) { s.vote(t, 1, other, 0); s.proposerBoost = child; s.config.ProposerScoreBoost = 200 },
+			func(s *Store) { check(s.OnTick(6 * slotMs)) }},
+		{"new voters", func(s *Store) { s.vote(t, 1, other, 0); s.vote(t, 2, child, 1, 2) }, func(s *Store) {
+			s.votersAt = func(izar.Checkpoint) ([]Voter, error) { return []Voter{{Index: 0, Balance: unit, Counts: true}}, nil }
+			check(s.loadVoters(s.justified, 0))
+		}},
+		{"payload votes", func(s *Store) {
+			s.config = forkedConfig(t, "9")
+			check(s.OnPayload(child, true))
+			s.blocks[3].slot = 4
+			s.blocks[3].timeliness, s.blocks[3].dataAvailable = make([]PayloadVote, 1), make([]PayloadVote, 1)
+			s.indices[types.Root{5}] = len(s.blocks)
+			s.blocks = append(s.blocks, block{root: types.Root{5}, slot: 5, parent: 3, parentHash: types.Hash32{0xff}})
+			s.proposerBoost = types.Root{5}
+		}, func(s *Store) {
+			check(s.OnPayloadVote(&izar.PayloadAttestationData{BeaconBlockRoot: child, Slot: 4, PayloadPresent: true, BlobDataAvailable: true}, []int{0}))
+		}},
+	} {
+		s := newStore(5)
+		for i := range s.blocks {
+			s.blocks[i].blockHash = types.Hash32(s.blocks[i].root)
+		}
+		s.vote(t, 2, child, 7)
+		if tt.setup != nil {
+			tt.setup(s)
+		}
+		before := s.Head()
+		tt.change(s)
+		if got, want := s.Head(), s.computeHead(); got != want || got == before {
+			t.Errorf("%s: head %x/%d, want %x/%d; it was %x/%d", tt.name, got.Root[:1], got.Status, want.Root[:1], want.Status, before.Root[:1], before.Status)
+		}
+	}
+}
+
+func TestPayloadVotesOfTheCommittee(t *testing.T) {
+	s := newStore(5)
+	s.blocks[3].timeliness, s.blocks[3].dataAvailable = make([]PayloadVote, 2), make([]PayloadVote, 2)
+	data := &izar.PayloadAttestationData{BeaconBlockRoot: child, Slot: 3, PayloadPresent: true}
+	if err := s.OnPayloadVote(data, []int{1}); err != nil || s.blocks[3].timeliness[1] != NotVoted {
+		t.Errorf("a vote of another slot counts, or is an error: %v", err)
+	}
+	data.Slot = 2
+	if err := s.OnPayloadVote(data, []int{2}); err == nil {
+		t.Error("took a vote of seat 2 of 2")
+	}
+	if err := s.OnPayloadVote(data, []int{1}); err != nil || s.blocks[3].timeliness[1] != VotedYes {
+		t.Errorf("a good vote does not count: %v", err)
+	}
+}
+
+func TestAttesterSlashingsDisabled(t *testing.T) {
+	for _, tt := range []struct {
+		slot      types.Slot
+		slashings bool
+		want      bool
+	}{{7, true, true}, {8, true, false}, {8, false, true}, {15, true, false}, {16, true, true}} {
+		s := newStore(20)
+		s.config = forkedConfig(t, "2")
+		s.config.AttesterSlashingsDisabledEpoch = 1
+		err := s.CheckBlock(types.Root{5}, &Block{Slot: tt.slot, ParentRoot: child, ParentHash: types.Hash32{1}, HasAttesterSlashings: tt.slashings})
+		if (err == nil) != tt.want {
+			t.Errorf("block of slot %d, slashings %t: %v, want it taken: %t", tt.slot, tt.slashings, err, tt.want)
+		}
+	}
+}
+
+// The state that stands for a justified checkpoint depends on when it is asked for.
+func TestVotersOverTheFork(t *testing.T) {
+	c := forkedConfig(t, "3")
+	at := func(epoch types.Epoch, root types.Root) izar.Checkpoint {
+		return izar.Checkpoint{Epoch: epoch, Root: root}
+	}
+	var asked []izar.Checkpoint
+	expect := func(when string, want ...izar.Checkpoint) {
+		t.Helper()
+		if !slices.Equal(asked, want) {
+			t.Errorf("%s: asked for %v, want %v", when, asked, want)
+		}
+		asked = nil
+	}
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	votersAt := func(checkpoint izar.Checkpoint) ([]Voter, error) { asked = append(asked, checkpoint); return nil, nil }
+	s, err := New(c, 0, 0, genesis, Block{}, PostState{PTCSize: 2}, votersAt)
+	check(err)
+	expect("an anchor before the fork", at(0, genesis))
+
+	// Blocks that build on no payload.
+	add := func(root, on types.Root, slot types.Slot, post PostState) {
+		t.Helper()
+		check(s.AddBlock(root, &Block{Slot: slot, ParentRoot: on, ParentHash: types.Hash32{1}}, &post))
+	}
+	check(s.OnTick(16 * slotMs))
+	add(parent, genesis, 8, PostState{PTCSize: 2, UnrealizedJustified: at(1, genesis)})
+	expect("a block of an earlier epoch, before the fork", at(1, genesis))
+	add(child, parent, 16, PostState{PTCSize: 2, UnrealizedJustified: at(2, parent)})
+	expect("a block of this epoch")
+	check(s.OnTick(24 * slotMs))
+	expect("the tick into Izar, which also justifies", at(3, parent), at(3, parent))
+	if got := s.JustifiedState(); s.Justified() != at(2, parent) || got != at(3, parent) {
+		t.Errorf("justified %v with the state of %v", s.Justified(), got)
+	}
+
+	add(other, child, 24, PostState{PTCSize: 4, Justified: at(2, parent)})
+	expect("a block that justifies nothing new")
+	for root, want := range map[types.Root]int{child: 2, other: 4} {
+		if votes, _ := s.PayloadVotes(root); len(votes) != want {
+			t.Errorf("block %x has %d seats, want %d", root[:1], len(votes), want)
+		}
+	}
+
+	// A node that imports old blocks after the fork.
+	s, err = New(c, 0, 0, genesis, Block{}, PostState{}, votersAt)
+	check(err)
+	check(s.OnTick(25 * slotMs))
+	asked = nil
+	add(parent, genesis, 16, PostState{Justified: at(1, genesis), UnrealizedJustified: at(2, genesis)})
+	expect("an old block after the fork", at(3, genesis), at(3, genesis))
+
+	_, err = New(c, 0, 32, genesis, Block{Slot: 32}, PostState{}, votersAt)
+	check(err)
+	expect("an anchor after the fork", at(4, genesis))
+}
+
+func TestVotersThatDoNotCount(t *testing.T) {
+	s := newStore(5)
+	s.votersAt = func(izar.Checkpoint) ([]Voter, error) {
+		return []Voter{{Index: 0, Balance: 3 * unit, Counts: true}, {Index: 1, Balance: 5 * unit}}, nil
+	}
+	if err := s.loadVoters(s.justified, 0); err != nil || s.votersTotal != 3*unit {
+		t.Errorf("total %d, %v, want %d", s.votersTotal, err, 3*unit)
+	}
+}
+
+func BenchmarkHead(b *testing.B) {
+	s := newStore(5)
+	s.voters, s.messages = nil, make([]message, 1_000_000)
+	for i := range s.messages {
+		s.voters = append(s.voters, Voter{Index: types.ValidatorIndex(i), Balance: unit, Counts: true})
+		s.messages[i] = message{voted: true, slot: 2, block: i % 4, equivocating: i%1000 == 0}
+	}
+	for b.Loop() {
+		s.head = nil
+		s.Head()
 	}
 }
