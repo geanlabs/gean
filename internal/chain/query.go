@@ -32,6 +32,22 @@ func (c *Chain) Summary() Summary {
 	return Summary{v.head.Root, v.headSlot, v.justified, v.finalized, v.finalizedSlot, v.optimistic}
 }
 
+// ErrNoLiveness is of an epoch other than the current and the previous one.
+var ErrNoLiveness = errors.New("liveness is kept for the current and the previous epoch")
+
+// Live reports which of the validators sent a message of an epoch that this node saw.
+func (c *Chain) Live(ctx context.Context, epoch types.Epoch, validators []types.ValidatorIndex) (live []bool, err error) {
+	if current := transition.ComputeEpochAtSlot(c.Config, c.CurrentSlot()); epoch+1 < current || epoch > current {
+		return nil, ErrNoLiveness
+	}
+	err = c.Do(ctx, func(*validate.Checker) {
+		for _, validator := range validators {
+			live = append(live, c.live[epoch][validator])
+		}
+	})
+	return live, err
+}
+
 // EngineAway reports whether the execution client failed to answer when it was last told of the head.
 func (c *Chain) EngineAway() bool { return c.engineAway.Load() }
 
