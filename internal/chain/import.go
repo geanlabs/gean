@@ -250,7 +250,7 @@ func (c *Chain) importPayload(signed *izar.SignedExecutionPayloadEnvelope, done 
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/p2p-interface.md#distributed-blob-publishing-using-blobs-retrieved-from-local-execution-layer-client
 func (c *Chain) takeColumns(slot types.Slot, root types.Root, blobs []types.VersionedHash) {
-	missing := c.columns.Missing(root)
+	missing := c.lacks(slot, root)
 	// The client drops the blobs of old blocks, and what this node made is published with its payload.
 	if len(blobs) == 0 || len(missing) == 0 || slot+1 < c.CurrentSlot() || c.Made(root) != nil {
 		return
@@ -336,7 +336,7 @@ func (c *Chain) missingColumns(root types.Root, p *payloadImport) []types.Column
 	if len(p.request.VersionedHashes) == 0 || c.ColumnsExpired(types.Slot(p.signed.Message.Payload.SlotNumber)) {
 		return nil
 	}
-	return c.columns.Missing(root)
+	return c.lacks(types.Slot(p.signed.Message.Payload.SlotNumber), root)
 }
 
 // noteData records when the blob data of a payload is found to be here.

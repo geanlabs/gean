@@ -7,11 +7,10 @@ import (
 	"github.com/geanlabs/gean/internal/types/izar"
 )
 
-// Tracker holds the verified columns of recent blocks, and tells when a block has those the node
-// samples. It is not safe for concurrent use.
+// Tracker holds the verified columns of recent blocks, and tells which ones a block lacks. It is not safe for
+// concurrent use.
 type Tracker struct {
-	sampled []types.ColumnIndex
-	blocks  map[types.Root]*blockColumns
+	blocks map[types.Root]*blockColumns
 }
 
 type blockColumns struct {
@@ -20,9 +19,9 @@ type blockColumns struct {
 	held    int
 }
 
-// NewTracker returns a tracker for a node that samples these columns.
-func NewTracker(sampled []types.ColumnIndex) *Tracker {
-	return &Tracker{sampled: sampled, blocks: map[types.Root]*blockColumns{}}
+// NewTracker returns a tracker that has no columns.
+func NewTracker() *Tracker {
+	return &Tracker{blocks: map[types.Root]*blockColumns{}}
 }
 
 // Add takes a verified column, and reports whether it is new.
@@ -40,17 +39,17 @@ func (t *Tracker) Add(sidecar *izar.DataColumnSidecar) bool {
 	return true
 }
 
-// Missing returns the sampled columns that a block with blobs still lacks. Its data is available
+// Missing returns which of the sampled columns a block with blobs still lacks. Its data is available
 // once there are none.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-is_data_available
-func (t *Tracker) Missing(block types.Root) []types.ColumnIndex {
+func (t *Tracker) Missing(block types.Root, sampled []types.ColumnIndex) []types.ColumnIndex {
 	b := t.blocks[block]
 	if b == nil {
-		return slices.Clone(t.sampled)
+		return slices.Clone(sampled)
 	}
 	var missing []types.ColumnIndex
-	for _, column := range t.sampled {
+	for _, column := range sampled {
 		if b.columns[column] == nil {
 			missing = append(missing, column)
 		}

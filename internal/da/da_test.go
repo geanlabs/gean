@@ -119,8 +119,8 @@ func TestCheckSidecar(t *testing.T) {
 
 func TestTracker(t *testing.T) {
 	block := types.Root{1}
-	tracker := NewTracker([]types.ColumnIndex{3, 9})
-	if got := tracker.Missing(block); !slices.Equal(got, []types.ColumnIndex{3, 9}) {
+	tracker := NewTracker()
+	if got := tracker.Missing(block, []types.ColumnIndex{3, 9}); !slices.Equal(got, []types.ColumnIndex{3, 9}) {
 		t.Fatalf("missing %v of an unknown block", got)
 	}
 	add := func(column types.ColumnIndex) bool {
@@ -129,11 +129,11 @@ func TestTracker(t *testing.T) {
 	if !add(9) || add(9) {
 		t.Error("a column is new once")
 	}
-	if got := tracker.Missing(block); !slices.Equal(got, []types.ColumnIndex{3}) {
+	if got := tracker.Missing(block, []types.ColumnIndex{3, 9}); !slices.Equal(got, []types.ColumnIndex{3}) {
 		t.Errorf("missing %v, want 3", got)
 	}
 	add(3)
-	if got := tracker.Missing(block); len(got) != 0 {
+	if got := tracker.Missing(block, []types.ColumnIndex{3, 9}); len(got) != 0 {
 		t.Errorf("missing %v, want none", got)
 	}
 	for column := range types.ColumnIndex(NumberOfColumns) {

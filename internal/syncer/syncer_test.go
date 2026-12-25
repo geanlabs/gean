@@ -33,7 +33,7 @@ type simulation struct {
 	t       *testing.T
 	blocks  *testchain.Chain
 	network *memnet.Network
-	clock   clock.Clock
+	clock   *clock.Fake
 	count   int
 }
 
@@ -57,6 +57,8 @@ type options struct {
 	backend storage.Backend
 	// anchor is the block to start from, unless the backend has a chain.
 	anchor *testchain.Block
+	// groups is how many custody groups it has, or 0 for all.
+	groups uint64
 	// serve, when set, answers peers in place of the chain.
 	serve func(*chain.Chain) p2p.Node
 }
@@ -67,6 +69,9 @@ func (s *simulation) newNode(o options) *node {
 	t.Helper()
 	if o.backend == nil {
 		o.backend = storage.NewInMemoryBackend()
+	}
+	if o.groups == 0 {
+		o.groups = config.NumberOfCustodyGroups
 	}
 	if o.anchor == nil {
 		o.anchor = s.blocks.Genesis
@@ -98,7 +103,7 @@ func (s *simulation) newNode(o options) *node {
 	if n.chain, err = chain.New(ctx, chain.Options{
 		Config: config, Importer: i, Store: st, Engine: testchain.NewEngine(config), Clock: s.clock,
 		GenesisRoot: genesis.GenesisValidatorsRoot, GenesisTimeMs: genesis.GenesisTime * 1000,
-		Sampled: []types.ColumnIndex{0, 1, 2, 3}, MetaData: p2p.MetaData{CustodyGroupCount: config.NumberOfCustodyGroups},
+		Sampled: []types.ColumnIndex{0, 1, 2, 3}, Custody: chain.Custody{MetaData: p2p.MetaData{CustodyGroupCount: o.groups}},
 		Wanted: func(from peer.ID, missing validate.Missing) { n.syncer.Want(from, missing) },
 	}); err != nil {
 		t.Fatal(err)
@@ -250,6 +255,36 @@ func TestSyncFromCheckpoint(t *testing.T) {
 	client.eventually("the first block", func() bool { return client.chain.Status().EarliestAvailableSlot == 0 })
 	client.eventually("the last payload", func() bool { return len(client.slots(client.chain.EnvelopesByRange(90, 1))) == 1 })
 	client.same(server, 0)
+}
+
+// A node that comes to keep more columns fetches those of the blocks that it has, and until then says which lack them.
+func TestKeepMoreColumns(t *testing.T) {
+	blocks := testchain.New(t)
+	chain := longChain(blocks)
+	s := newSimulation(t, blocks, 42)
+	server, client := s.newNode(options{}), s.newNode(options{groups: 4})
+	server.importAll(chain[:40]...)
+	client.connect(server)
+	client.sync()
+	client.waitForHead(chain[39])
+
+	more := []types.ColumnIndex{0, 1, 2, 3, 4, 5, 6, 7}
+	if ok, err := client.chain.KeepMore(t.Context(), 8, more); !ok || err != nil {
+		t.Fatalf("keeps more: %t, %v", ok, err)
+	}
+	if got := client.chain.Status().EarliestAvailableSlot; got != 40 {
+		t.Errorf("all is available from slot %d, want the head's, 40", got)
+	}
+	s.clock.Advance(time.Duration(49*blocks.Config.SlotDurationMs) * time.Millisecond)
+	server.importAll(chain[40:]...)
+	client.waitForHead(chain[len(chain)-1])
+	client.eventually("the lacking columns", func() bool { return client.chain.Status().EarliestAvailableSlot == 0 })
+	for _, column := range more {
+		of := []types.ColumnIndex{column}
+		if got, want := client.slots(client.chain.ColumnsByRange(0, 1000, of)), server.slots(server.chain.ColumnsByRange(0, 1000, of)); !slices.Equal(got, want) || len(want) < 2 {
+			t.Errorf("column %d of slots %v, want %v", column, got, want)
+		}
+	}
 }
 
 // A message near the head that builds on what is missing has that looked up.
