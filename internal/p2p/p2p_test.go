@@ -188,7 +188,7 @@ func (n *testNode) PeerSeqNumber(_ peer.ID, seqNumber uint64)   { n.heard <- seq
 func (n *testNode) PeerGoodbye(_ peer.ID, reason GoodbyeReason) { n.heard <- reason }
 
 // newHosts returns two hosts that are not connected yet.
-func newHosts(t testing.TB) (hosts [2]*host.Host) {
+func newHosts(t testing.TB, config *types.Config) (hosts [2]*host.Host) {
 	t.Helper()
 	net := memnet.New()
 	t.Cleanup(func() { _ = net.Close() })
@@ -197,7 +197,7 @@ func newHosts(t testing.TB) (hosts [2]*host.Host) {
 		if err := os.WriteFile(path, []byte(strings.Repeat(key, 32)), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		h, err := host.New(t.Context(), host.Config{NodeKeyPath: path, Network: net, SeenTTL: time.Minute})
+		h, err := host.New(t.Context(), host.Config{NodeKeyPath: path, Network: net, SeenTTL: time.Minute, Scoring: Scoring(config)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -210,7 +210,7 @@ func newHosts(t testing.TB) (hosts [2]*host.Host) {
 // connect returns a service that is connected to the peer it returns, which serves node.
 func connect(t testing.TB, node *testNode) (*Service, *host.Host) {
 	t.Helper()
-	hosts := newHosts(t)
+	hosts := newHosts(t, node.config)
 	client := New(t.Context(), node.config, hosts[0], genesisRoot, newTestNode(t, node.config))
 	New(t.Context(), node.config, hosts[1], genesisRoot, node)
 	if err := hosts[0].ConnectPeer(t.Context(), peer.AddrInfo{ID: hosts[1].PeerID(), Addrs: hosts[1].Addrs()}); err != nil {

@@ -132,7 +132,7 @@ func TestUpdateTopics(t *testing.T) {
 // Every message that a node publishes gets to its check on another node, and not to its own.
 func TestPublish(t *testing.T) {
 	config := testConfig(t)
-	hosts := newHosts(t)
+	hosts := newHosts(t, config)
 	ours, theirs := &testChain{asked: make(chan struct{}, 100)}, &testChain{asked: make(chan struct{}, 100)}
 	sender := NewGossip(config, hosts[0], genesisRoot, ours, clock.Real{})
 	receiver := NewGossip(config, hosts[1], genesisRoot, theirs, clock.Real{})

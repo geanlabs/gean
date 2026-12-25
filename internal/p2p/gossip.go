@@ -66,13 +66,17 @@ func NewGossip(c *types.Config, h *host.Host, genesisRoot types.Root, chain Chai
 func (g *Gossip) Update(epoch types.Epoch, columnSubnets []uint64) error {
 	g.epoch.Store(uint64(epoch))
 	topics := g.topics(columnSubnets)
-	wanted := map[string]pubsub.ValidatorEx{}
+	type topic struct {
+		validator pubsub.ValidatorEx
+		score     *pubsub.TopicScoreParams
+	}
+	wanted := map[string]*topic{}
 	for e := epoch - min(epoch, 2); e <= epoch+1; e++ {
 		if g.config.ForkAt(e) != types.Izar {
 			continue
 		}
 		for name, validator := range topics {
-			wanted[g.topicName(name, e)] = validator
+			wanted[g.topicName(name, e)] = &topic{validator, topicScore(g.config, name)}
 		}
 	}
 	var errs []error
@@ -80,7 +84,7 @@ func (g *Gossip) Update(epoch types.Epoch, columnSubnets []uint64) error {
 		if g.joined[name] {
 			continue
 		}
-		if err := g.host.JoinTopic(name, wanted[name]); err != nil {
+		if err := g.host.JoinTopic(name, wanted[name].validator, wanted[name].score); err != nil {
 			errs = append(errs, err)
 			continue
 		}

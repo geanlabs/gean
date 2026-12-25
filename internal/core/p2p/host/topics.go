@@ -17,8 +17,9 @@ type joinedTopic struct {
 
 // JoinTopic joins topic, with validate judging each message before pubsub
 // passes it on. Messages have no other receiver than validate. It runs as one
-// of the host's tasks, so Close waits for it.
-func (h *Host) JoinTopic(name string, validate pubsub.ValidatorEx) error {
+// of the host's tasks, so Close waits for it. score is how peers are scored by
+// what they do on the topic, on a host that scores them.
+func (h *Host) JoinTopic(name string, validate pubsub.ValidatorEx, score *pubsub.TopicScoreParams) error {
 	h.topicsMu.Lock()
 	defer h.topicsMu.Unlock()
 	t, err := h.topic(name)
@@ -27,6 +28,12 @@ func (h *Host) JoinTopic(name string, validate pubsub.ValidatorEx) error {
 	}
 	if t.leave != nil {
 		return fmt.Errorf("topic %s is joined already", name)
+	}
+	// gossipsub only scores a mesh that forms after this.
+	if h.scored {
+		if err := t.topic.SetScoreParams(score); err != nil {
+			return fmt.Errorf("score topic %s: %w", name, err)
+		}
 	}
 	if err := h.pubsub.RegisterTopicValidator(name, h.trackedValidator(validate)); err != nil {
 		return fmt.Errorf("register validator for %s: %w", name, err)

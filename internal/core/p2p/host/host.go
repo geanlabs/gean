@@ -37,6 +37,7 @@ type Host struct {
 	ctx       context.Context
 	cancel    context.CancelFunc
 	peerStore *peers.Store
+	scored    bool
 	topicsMu  sync.Mutex
 	topics    map[string]*joinedTopic
 	// discovery is discv5, when StartDiscovery has run. enrMu guards it and
@@ -76,6 +77,8 @@ type Config struct {
 	// SeenTTL is how long gossip remembers a message id, and must be positive.
 	// The chain derives it from its slot timing: two epochs on the beacon chain.
 	SeenTTL time.Duration
+	// Scoring, when set, has gossip score peers.
+	Scoring *gossip.Scoring
 	// DiscoveryAdmit, when set, decides which nodes discv5 finds are dialed:
 	// those on the chain's network.
 	DiscoveryAdmit func(*enode.Node) bool
@@ -110,7 +113,7 @@ func New(ctx context.Context, cfg Config) (*Host, error) {
 		return nil, err
 	}
 
-	ps, err := gossip.NewPubSub(ctx, libp2pHost, cfg.SeenTTL)
+	ps, err := gossip.NewPubSub(ctx, libp2pHost, cfg.SeenTTL, cfg.Scoring)
 	if err != nil {
 		libp2pHost.Close()
 		cancel()
@@ -124,6 +127,7 @@ func New(ctx context.Context, cfg Config) (*Host, error) {
 		ctx:       ctx,
 		cancel:    cancel,
 		peerStore: peers.NewStore(),
+		scored:    cfg.Scoring != nil,
 
 		discoveryAdmit: cfg.DiscoveryAdmit,
 		hooks:          cfg.Hooks,
