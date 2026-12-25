@@ -139,17 +139,8 @@ func (a *api) publishBlock(r *http.Request) (*answer, error) {
 	return imported(r, func(ctx context.Context) error { return a.Chain.ImportBlock(ctx, signed) })
 }
 
-// signedEnvelopeContents is a signed envelope with the blobs of its payload.
-//
-// https://github.com/ethereum/beacon-APIs
-type signedEnvelopeContents struct {
-	SignedExecutionPayloadEnvelope *izar.SignedExecutionPayloadEnvelope
-	KZGProofs                      []types.KZGProof `ssz-max:"524288"`
-	Blobs                          [][]byte         `ssz-size:"?,131072" ssz-max:"4096"`
-}
-
 func (a *api) publishEnvelope(r *http.Request) (*answer, error) {
-	contents := &signedEnvelopeContents{SignedExecutionPayloadEnvelope: new(izar.SignedExecutionPayloadEnvelope)}
+	contents := &izar.SignedExecutionPayloadEnvelopeContents{SignedExecutionPayloadEnvelope: new(izar.SignedExecutionPayloadEnvelope)}
 	signed := contents.SignedExecutionPayloadEnvelope
 	withBlobs, _ := strconv.ParseBool(r.Header.Get("Eth-Blob-Data-Included"))
 	if withBlobs {
@@ -157,17 +148,16 @@ func (a *api) publishEnvelope(r *http.Request) (*answer, error) {
 			return nil, err
 		}
 		signed = contents.SignedExecutionPayloadEnvelope
-	} else {
-		if err := a.readContainer(r, signed); err != nil {
-			return nil, err
-		}
-		made := a.Chain.Made(signed.Message.BeaconBlockRoot)
-		if made == nil {
-			return nil, badRequest("this node did not make the block, so its envelope has to come with the blobs")
-		}
-		contents.KZGProofs, contents.Blobs = made.Blobs.Proofs, made.Blobs.Blobs
+	} else if err := a.readContainer(r, signed); err != nil {
+		return nil, err
 	}
 	root := signed.Message.BeaconBlockRoot
+	made := a.Chain.Made(root)
+	if made != nil {
+		contents.KZGProofs, contents.Blobs = made.Blobs.Proofs, made.Blobs.Blobs
+	} else if !withBlobs {
+		return nil, badRequest("this node did not make the block, so its envelope has to come with the blobs")
+	}
 	columns, err := da.Sidecars(types.Slot(signed.Message.Payload.SlotNumber), root, contents.Blobs, contents.KZGProofs)
 	if err != nil {
 		return nil, badRequest("blobs: %v", err)
@@ -175,7 +165,7 @@ func (a *api) publishEnvelope(r *http.Request) (*answer, error) {
 	if err := a.submit(r.Context(), signed); err != nil {
 		return nil, badRequest("%v", err)
 	}
-	if withBlobs {
+	if made == nil {
 		for _, column := range columns {
 			if err := a.submit(r.Context(), column); err != nil {
 				return nil, badRequest("column %d: %v", column.Index, err)

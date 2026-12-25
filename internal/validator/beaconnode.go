@@ -39,7 +39,11 @@ func newBeaconNode(c *types.Config, address string) (*beaconNode, error) {
 	return &beaconNode{config: c, url: strings.TrimSuffix(address, "/")}, nil
 }
 
-const ssz = "application/octet-stream"
+const (
+	ssz = "application/octet-stream"
+	// containers is the Accept header of requests for containers.
+	containers = ssz + ", application/json;q=0.5"
+)
 
 // send makes a request with a body in JSON, or in SSZ if that is what headers say.
 func (b *beaconNode) send(ctx context.Context, method, path string, headers map[string]string, body []byte) (*http.Response, error) {
@@ -102,20 +106,24 @@ func (b *beaconNode) json(ctx context.Context, method, path string, body, answer
 
 // container reads a container in SSZ or JSON. It returns false if the answer is that there is none.
 func (b *beaconNode) container(ctx context.Context, method, path string, into any) (bool, error) {
-	response, data, err := b.call(ctx, method, path, map[string]string{"Accept": ssz + ", application/json;q=0.5"}, nil)
+	response, data, err := b.call(ctx, method, path, map[string]string{"Accept": containers}, nil)
 	if err != nil || response.StatusCode == http.StatusNoContent {
 		return false, err
 	}
+	return true, b.decode(response, data, into)
+}
+
+func (b *beaconNode) decode(response *http.Response, data []byte, into any) error {
 	if media, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type")); media == ssz {
-		return true, b.config.SSZ().UnmarshalSSZ(into, data)
+		return b.config.SSZ().UnmarshalSSZ(into, data)
 	}
 	var answer struct {
 		Data json.RawMessage `json:"data"`
 	}
 	if err := json.Unmarshal(data, &answer); err != nil {
-		return false, err
+		return err
 	}
-	return true, specjson.Unmarshal(answer.Data, into)
+	return specjson.Unmarshal(answer.Data, into)
 }
 
 // publish sends a signed container of a slot.
@@ -246,14 +254,22 @@ func (b *beaconNode) events(ctx context.Context, f func(event)) error {
 	return io.EOF
 }
 
-// produceBlock has the node make a block, whose payload it keeps.
-func (b *beaconNode) produceBlock(ctx context.Context, slot types.Slot, reveal *izar.VRFProof, graffiti [32]byte) (*izar.BeaconBlock, error) {
+// produceBlock has the node make a block. It comes with its payload, unless a builder reveals that. Not every node
+// hands out the payload on its own afterwards.
+func (b *beaconNode) produceBlock(ctx context.Context, slot types.Slot, reveal *izar.VRFProof, graffiti [32]byte) (*izar.BlockContents, error) {
 	var digits strings.Builder
 	for _, part := range reveal {
 		fmt.Fprintf(&digits, "%x", part)
 	}
-	block := new(izar.BeaconBlock)
-	path := fmt.Sprintf("/eth/v4/validator/blocks/%d?include_payload=false&graffiti=0x%x&randao_reveal=0x%s", slot, graffiti, digits.String())
-	_, err := b.container(ctx, "POST", path, block)
-	return block, err
+	path := fmt.Sprintf("/eth/v4/validator/blocks/%d?include_payload=true&graffiti=0x%x&randao_reveal=0x%s", slot, graffiti, digits.String())
+	response, data, err := b.call(ctx, "POST", path, map[string]string{"Accept": containers}, nil)
+	if err != nil {
+		return nil, err
+	}
+	contents := &izar.BlockContents{Block: new(izar.BeaconBlock)}
+	if response.Header.Get("Eth-Execution-Payload-Included") != "true" {
+		return contents, b.decode(response, data, contents.Block)
+	}
+	contents.ExecutionPayloadEnvelope = new(izar.ExecutionPayloadEnvelope)
+	return contents, b.decode(response, data, contents)
 }

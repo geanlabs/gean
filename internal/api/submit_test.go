@@ -110,7 +110,9 @@ func TestPublishForeignEnvelope(t *testing.T) {
 	for i := range proofs {
 		proofs[i][0] = 0xc0
 	}
-	contents, err := f.config.SSZ().MarshalSSZ(&signedEnvelopeContents{made.Envelope, proofs, [][]byte{make([]byte, 131072)}})
+	contents, err := f.config.SSZ().MarshalSSZ(&izar.SignedExecutionPayloadEnvelopeContents{
+		SignedExecutionPayloadEnvelope: made.Envelope, KZGProofs: proofs, Blobs: [][]byte{make([]byte, 131072)},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
