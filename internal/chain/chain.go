@@ -24,6 +24,7 @@ import (
 	"github.com/geanlabs/gean/internal/pool"
 	"github.com/geanlabs/gean/internal/state"
 	"github.com/geanlabs/gean/internal/store"
+	"github.com/geanlabs/gean/internal/telemetry"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
@@ -55,6 +56,8 @@ type Options struct {
 	// Wanted is called with each block and payload that something from a peer was found to need. It must
 	// not wait.
 	Wanted func(from peer.ID, missing validate.Missing)
+	// Telemetry may be nil.
+	Telemetry *telemetry.Recorder
 }
 
 // Chain is a running chain. Its exported methods may be called from any goroutine, except Receive and

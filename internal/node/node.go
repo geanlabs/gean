@@ -34,6 +34,7 @@ import (
 	"github.com/geanlabs/gean/internal/p2p/validate"
 	"github.com/geanlabs/gean/internal/store"
 	"github.com/geanlabs/gean/internal/syncer"
+	"github.com/geanlabs/gean/internal/telemetry"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
@@ -58,6 +59,8 @@ type Config struct {
 	CustodyGroups uint64
 	// APIAddress is where to serve the Beacon API, and MetricsAddress metrics. Either may be empty.
 	APIAddress, MetricsAddress string
+	// Telemetry is what to send to an OpenTelemetry collector, which the environment names.
+	Telemetry telemetry.Events
 
 	// Clock is the system's unless set.
 	Clock clock.Clock
@@ -148,18 +151,33 @@ func Run(ctx context.Context, cfg Config) (err error) {
 	if err := da.LoadSetup(); err != nil {
 		return fmt.Errorf("load the KZG trusted setup: %w", err)
 	}
+	registry := n.newRegistry()
+	var recorder *telemetry.Recorder
+	if cfg.Telemetry != (telemetry.Events{}) {
+		recorder, err = telemetry.New(telemetry.Options{
+			Events: cfg.Telemetry, Config: c, GenesisRoot: genesis.GenesisValidatorsRoot, GenesisTime: genesis.GenesisTime,
+			Version: version(), Registry: registry,
+		})
+		if err != nil {
+			return fmt.Errorf("telemetry: %w", err)
+		}
+		go recorder.Run()
+		// All that measures has stopped by then.
+		defer recorder.Close()
+	}
 	n.chain, err = chain.New(ctx, chain.Options{
 		Config: c, Importer: i, Store: st, Clock: cfg.Clock, Verify: cfg.Verify,
 		Engine:      execution.NewClient(c, cfg.ExecutionURL, secret, cfg.Clock),
 		GenesisRoot: genesis.GenesisValidatorsRoot, GenesisTimeMs: genesis.GenesisTime * 1000,
 		Sampled: sampled, MetaData: metaData,
-		Wanted: func(from peer.ID, missing validate.Missing) { n.syncer.Want(from, missing) },
+		Wanted:    func(from peer.ID, missing validate.Missing) { n.syncer.Want(from, missing) },
+		Telemetry: recorder,
 	})
 	if err != nil {
 		return err
 	}
 	n.peers = p2p.New(ctx, c, n.host, genesis.GenesisValidatorsRoot, n.chain)
-	n.gossip = p2p.NewGossip(c, n.host, genesis.GenesisValidatorsRoot, n.chain, cfg.Clock)
+	n.gossip = p2p.NewGossip(c, n.host, genesis.GenesisValidatorsRoot, n.chain, cfg.Clock, recorder)
 	n.syncer = syncer.New(ctx, n.chain, n.peers)
 
 	var servers []*httpapi.Server
@@ -168,7 +186,7 @@ func Run(ctx context.Context, cfg Config) (err error) {
 		servers = append(servers, httpapi.New("beacon API", cfg.APIAddress, handler, 0))
 	}
 	if cfg.MetricsAddress != "" {
-		servers = append(servers, httpapi.New("metrics", cfg.MetricsAddress, httpapi.MetricsHandler(n.newRegistry()), time.Second))
+		servers = append(servers, httpapi.New("metrics", cfg.MetricsAddress, httpapi.MetricsHandler(registry), time.Second))
 	}
 	if err := httpapi.Listen(servers); err != nil {
 		return err

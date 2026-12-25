@@ -89,7 +89,7 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(h.Close)
-	g := p2p.NewGossip(c, h, genesis.State.GenesisValidatorsRoot, n, now)
+	g := p2p.NewGossip(c, h, genesis.State.GenesisValidatorsRoot, n, now, nil)
 	handler := Handler(Options{Chain: n, Host: h, Gossip: g, Behind: func() bool { return false }, Version: "gean/test"})
 	return &fixture{t, c, blocks, list, n, engine, now, handler}
 }
