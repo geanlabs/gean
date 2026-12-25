@@ -35,7 +35,7 @@ func TestReadReqRespChunkArmsIdleDeadline(t *testing.T) {
 	s := &deadlineStream{readErr: os.ErrDeadlineExceeded}
 	before := time.Now()
 
-	if _, _, err := ReadChunk(s, s, "test", MaxPayloadSize); err == nil {
+	if _, _, err := ReadChunk(s, s, "test", nil, MaxPayloadSize); err == nil {
 		t.Fatal("expected an error from a stalled read")
 	}
 
@@ -49,7 +49,7 @@ func TestReadReqRespChunkArmsIdleDeadline(t *testing.T) {
 func TestReadReqRespChunkWrapsTimeout(t *testing.T) {
 	s := &deadlineStream{readErr: os.ErrDeadlineExceeded}
 
-	_, _, err := ReadChunk(s, s, "blocks_by_root", MaxPayloadSize)
+	_, _, err := ReadChunk(s, s, "blocks_by_root", nil, MaxPayloadSize)
 	if !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("timeout not preserved through wrapping: %v", err)
 	}
@@ -62,7 +62,7 @@ func TestReadReqRespChunkWrapsTimeout(t *testing.T) {
 func TestReadReqRespChunkPassesThroughNonTimeout(t *testing.T) {
 	s := &deadlineStream{readErr: io.ErrUnexpectedEOF}
 
-	_, _, err := ReadChunk(s, s, "test", MaxPayloadSize)
+	_, _, err := ReadChunk(s, s, "test", nil, MaxPayloadSize)
 	if err == nil {
 		t.Fatal("expected an error")
 	}

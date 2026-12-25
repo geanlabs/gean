@@ -43,9 +43,9 @@ func IsStreamTimeout(err error) bool {
 
 // ReadChunk arms the idle read deadline, decodes one response frame of at most
 // maxLen bytes, and on a deadline expiry records the stall and returns a clear error.
-func ReadChunk(s network.Stream, r io.Reader, protocol string, maxLen uint32) (byte, []byte, error) {
+func ReadChunk(s network.Stream, r io.Reader, protocol string, context []byte, maxLen uint32) (byte, []byte, error) {
 	ArmReadDeadline(s)
-	code, data, err := DecodeResponse(r, maxLen)
+	code, data, err := DecodeResponse(r, context, maxLen)
 	if err != nil && IsStreamTimeout(err) {
 		OnTimeout(protocol, "read")
 		return code, data, fmt.Errorf("%s: response read stalled beyond %s: %w", protocol, Timeout, err)

@@ -65,13 +65,13 @@ func TestReqRespPayloadRoundtrip(t *testing.T) {
 
 func TestResponseEncoding(t *testing.T) {
 	data := []byte("response payload")
-	encoded := EncodeResponse(RespSuccess, data)
+	encoded := EncodeResponse(RespSuccess, nil, data)
 	if encoded[0] != RespSuccess {
 		t.Fatalf("expected code 0x00, got 0x%02x", encoded[0])
 	}
 
 	reader := bytes.NewReader(encoded)
-	code, decoded, err := DecodeResponse(reader, MaxPayloadSize)
+	code, decoded, err := DecodeResponse(reader, nil, MaxPayloadSize)
 	if err != nil {
 		t.Fatalf("decode: %v", err)
 	}
@@ -83,18 +83,38 @@ func TestResponseEncoding(t *testing.T) {
 	}
 }
 
+// Only a success has a context: an error is read without knowing the protocol's.
+func TestResponseContext(t *testing.T) {
+	stream := bytes.NewReader(slices.Concat(
+		EncodeResponse(RespSuccess, []byte("fork"), []byte("a block")),
+		EncodeResponse(RespServerError, []byte("fork"), []byte("busy")),
+		[]byte{RespSuccess, 'f', 'o'},
+	))
+	context := make([]byte, 4)
+	if code, data, err := DecodeResponse(stream, context, MaxPayloadSize); err != nil || code != RespSuccess ||
+		string(context) != "fork" || string(data) != "a block" {
+		t.Fatalf("code %d, context %q, data %q, %v", code, context, data, err)
+	}
+	if code, data, err := DecodeResponse(stream, context, MaxPayloadSize); err != nil || code != RespServerError || string(data) != "busy" {
+		t.Fatalf("code %d, data %q, %v", code, data, err)
+	}
+	if _, _, err := DecodeResponse(stream, context, MaxPayloadSize); err == nil {
+		t.Fatal("a context cut short was accepted")
+	}
+}
+
 func TestWriteResponseReportsWriteFailure(t *testing.T) {
-	if WriteResponse(stubStream{writeErr: os.ErrClosed}, "test", RespSuccess, []byte("payload")) {
+	if WriteResponse(stubStream{writeErr: os.ErrClosed}, "test", RespSuccess, nil, []byte("payload")) {
 		t.Fatal("expected WriteResponse to report failure")
 	}
 }
 
 func TestWriteResponseWritesEncodedResponse(t *testing.T) {
 	var buf bytes.Buffer
-	if !WriteResponse(stubStream{w: &buf}, "test", RespSuccess, []byte("payload")) {
+	if !WriteResponse(stubStream{w: &buf}, "test", RespSuccess, nil, []byte("payload")) {
 		t.Fatal("expected WriteResponse success")
 	}
-	code, payload, err := DecodeResponse(&buf, MaxPayloadSize)
+	code, payload, err := DecodeResponse(&buf, nil, MaxPayloadSize)
 	if err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
@@ -105,8 +125,8 @@ func TestWriteResponseWritesEncodedResponse(t *testing.T) {
 
 func TestErrorMessageTruncatedOnEncode(t *testing.T) {
 	oversized := bytes.Repeat([]byte("A"), MaxErrorMessageSize+100)
-	encoded := EncodeResponse(RespInvalidRequest, oversized)
-	code, decoded, err := DecodeResponse(bytes.NewReader(encoded), MaxPayloadSize)
+	encoded := EncodeResponse(RespInvalidRequest, nil, oversized)
+	code, decoded, err := DecodeResponse(bytes.NewReader(encoded), nil, MaxPayloadSize)
 	if err != nil {
 		t.Fatalf("decode: %v", err)
 	}
@@ -120,8 +140,8 @@ func TestErrorMessageTruncatedOnEncode(t *testing.T) {
 
 func TestErrorMessageAtBoundaryRoundtrips(t *testing.T) {
 	data := bytes.Repeat([]byte("B"), MaxErrorMessageSize)
-	encoded := EncodeResponse(RespServerError, data)
-	code, decoded, err := DecodeResponse(bytes.NewReader(encoded), MaxPayloadSize)
+	encoded := EncodeResponse(RespServerError, nil, data)
+	code, decoded, err := DecodeResponse(bytes.NewReader(encoded), nil, MaxPayloadSize)
 	if err != nil {
 		t.Fatalf("decode: %v", err)
 	}
@@ -135,9 +155,9 @@ func TestErrorMessageAtBoundaryRoundtrips(t *testing.T) {
 
 func TestErrorMessageOversizedRejectedOnDecode(t *testing.T) {
 	oversized := bytes.Repeat([]byte("C"), MaxErrorMessageSize+1)
-	encoded := EncodeResponse(RespSuccess, oversized)
+	encoded := EncodeResponse(RespSuccess, nil, oversized)
 	encoded[0] = RespServerError
-	_, _, err := DecodeResponse(bytes.NewReader(encoded), MaxPayloadSize)
+	_, _, err := DecodeResponse(bytes.NewReader(encoded), nil, MaxPayloadSize)
 	if err == nil {
 		t.Fatal("expected error for oversize error-body decode, got nil")
 	}
@@ -184,8 +204,8 @@ func TestReqRespPayloadRejectsDecodedBodyPastDeclaredLength(t *testing.T) {
 
 func TestSuccessUntouchedByErrorMessageCap(t *testing.T) {
 	large := bytes.Repeat([]byte("D"), MaxErrorMessageSize+1024)
-	encoded := EncodeResponse(RespSuccess, large)
-	code, decoded, err := DecodeResponse(bytes.NewReader(encoded), MaxPayloadSize)
+	encoded := EncodeResponse(RespSuccess, nil, large)
+	code, decoded, err := DecodeResponse(bytes.NewReader(encoded), nil, MaxPayloadSize)
 	if err != nil {
 		t.Fatalf("decode: %v", err)
 	}
@@ -202,7 +222,7 @@ func TestDecodeResponseDoesNotAllocateDeclaredLength(t *testing.T) {
 
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	_, _, err := DecodeResponse(bytes.NewReader(header), MaxPayloadSize)
+	_, _, err := DecodeResponse(bytes.NewReader(header), nil, MaxPayloadSize)
 	runtime.ReadMemStats(&after)
 
 	if err == nil {
@@ -217,15 +237,15 @@ func TestDecodeResponseDoesNotAllocateDeclaredLength(t *testing.T) {
 // past it are refused rather than cut short, and an empty chunk, written with
 // or without a stream identifier, leaves the next chunk in the stream.
 func TestDecodeResponseChunkBoundaries(t *testing.T) {
-	next := EncodeResponse(RespSuccess, []byte("next"))
-	pastDeclared := EncodeResponse(RespSuccess, []byte("ab"))
+	next := EncodeResponse(RespSuccess, nil, []byte("next"))
+	pastDeclared := EncodeResponse(RespSuccess, nil, []byte("ab"))
 	pastDeclared[1] = 1
 	tests := []struct {
 		name   string
 		stream []byte
 		want   []string // nil when decoding must fail
 	}{
-		{"two chunks", append(EncodeResponse(RespSuccess, []byte("one")), next...), []string{"one", "next"}},
+		{"two chunks", append(EncodeResponse(RespSuccess, nil, []byte("one")), next...), []string{"one", "next"}},
 		{"frames past the declared length", append(pastDeclared, next...), nil},
 		{"empty chunk without a stream identifier", append([]byte{RespSuccess, 0}, next...), []string{"", "next"}},
 		{"empty chunk with a stream identifier", slices.Concat([]byte{RespSuccess, 0}, []byte(streamIdentifier), next), []string{"", "next"}},
@@ -236,7 +256,7 @@ func TestDecodeResponseChunkBoundaries(t *testing.T) {
 			r := bytes.NewReader(tc.stream)
 			var got []string
 			for r.Len() > 0 {
-				_, data, err := DecodeResponse(r, MaxPayloadSize)
+				_, data, err := DecodeResponse(r, nil, MaxPayloadSize)
 				if err != nil {
 					if tc.want != nil {
 						t.Fatalf("chunk %d: %v", len(got), err)
@@ -272,12 +292,12 @@ func FuzzDecodePayload(f *testing.F) {
 // FuzzDecodeResponse feeds an arbitrary stream of response chunks to the
 // response decoder, which must not panic.
 func FuzzDecodeResponse(f *testing.F) {
-	f.Add(append(EncodeResponse(RespSuccess, []byte("a block")), EncodeResponse(RespServerError, []byte("busy"))...))
+	f.Add(append(EncodeResponse(RespSuccess, nil, []byte("a block")), EncodeResponse(RespServerError, nil, []byte("busy"))...))
 	f.Add([]byte{RespSuccess, 0xff, 0xff, 0xff, 0xff, 0x0f})
 	f.Fuzz(func(t *testing.T, raw []byte) {
 		stream := bytes.NewReader(raw)
 		for stream.Len() > 0 {
-			if _, _, err := DecodeResponse(stream, 1<<16); err != nil {
+			if _, _, err := DecodeResponse(stream, nil, 1<<16); err != nil {
 				return
 			}
 		}
@@ -291,6 +311,6 @@ func BenchmarkEncodeResponse(b *testing.B) {
 	_, _ = rand.NewChaCha8([32]byte{}).Read(data)
 	b.ReportAllocs()
 	for b.Loop() {
-		EncodeResponse(RespSuccess, data)
+		EncodeResponse(RespSuccess, nil, data)
 	}
 }
