@@ -1,12 +1,12 @@
-// Package discovery finds peers to dial: it decodes ENRs and reads bootnode
-// lists.
+// Package discovery finds peers to dial: it runs discv5 and reads node records
+// and bootnode lists.
 package discovery
 
 import (
 	"crypto/ecdsa"
+	"errors"
 	"fmt"
 	"net"
-	"strings"
 
 	gethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/p2p/enode"
@@ -16,104 +16,56 @@ import (
 	"github.com/multiformats/go-multiaddr"
 )
 
-type ENRFields struct {
-	Seq       uint64
-	PeerID    peer.ID
-	Multiaddr string
-	// Record is the decoded record, from which a chain reads its own entries.
-	Record *enr.Record
-}
+var errNoAddress = errors.New("no ip with a quic or tcp entry")
 
-type enrRecord struct {
-	record    *enr.Record
-	seq       uint64
-	peerID    peer.ID
-	ip4       net.IP
-	ip6       net.IP
-	udpPort   uint16
-	quicPort  uint16
-	udp6Port  uint16
-	quic6Port uint16
-}
-
-// DecodeENR decodes a signed ENR text record; one whose signature does not
-// verify is refused.
-func DecodeENR(enrStr string) (*ENRFields, error) {
-	rec, err := parseENRRecord(enrStr)
+// AddrInfo returns the libp2p peer of a node's record, with every QUIC and TCP
+// address it advertises. The udp entry is not one: that is discv5's port.
+func AddrInfo(node *enode.Node) (peer.AddrInfo, error) {
+	pub := node.Pubkey()
+	if pub == nil {
+		return peer.AddrInfo{}, fmt.Errorf("record of %s has no secp256k1 key", node.ID())
+	}
+	id, err := peerIDFromPubkey(pub)
 	if err != nil {
-		return nil, err
-	}
-	return &ENRFields{
-		Seq:       rec.seq,
-		PeerID:    rec.peerID,
-		Multiaddr: rec.transportMultiaddr(),
-		Record:    rec.record,
-	}, nil
-}
-
-// ParseENR returns the QUIC multiaddr of a signed ENR text record; one whose
-// signature does not verify is refused.
-func ParseENR(enrStr string) (multiaddr.Multiaddr, error) {
-	rec, err := parseENRRecord(enrStr)
-	if err != nil {
-		return nil, err
-	}
-	if rec.ip4 == nil && rec.ip6 == nil {
-		return nil, fmt.Errorf("ENR missing ip/ip6 field")
+		return peer.AddrInfo{}, fmt.Errorf("peer id of %s: %w", node.ID(), err)
 	}
 
-	transport := rec.transportMultiaddr()
-	if transport == "" {
-		return nil, fmt.Errorf("ENR missing udp/quic port")
-	}
-
-	ma, err := multiaddr.NewMultiaddr(fmt.Sprintf("%s/p2p/%s", transport, rec.peerID))
-	if err != nil {
-		return nil, fmt.Errorf("build multiaddr: %w", err)
-	}
-	return ma, nil
-}
-
-func parseENRRecord(enrStr string) (*enrRecord, error) {
-	enrStr = strings.TrimSpace(enrStr)
-	if !strings.HasPrefix(enrStr, "enr:") {
-		return nil, fmt.Errorf("not an ENR: %q", enrStr)
-	}
-
-	// enode.Parse verifies the signature: a record that fails it could name
-	// any peer at any address.
-	node, err := enode.Parse(enode.ValidSchemes, enrStr)
-	if err != nil {
-		return nil, fmt.Errorf("decode ENR: %w", err)
-	}
-
-	r := node.Record()
-	rec := enrRecord{record: r, seq: r.Seq()}
+	has := func(e enr.Entry) bool { return node.Load(e) == nil }
+	var addrs []string
 	var ip4 enr.IPv4
-	if r.Load(&ip4) == nil {
-		rec.ip4 = net.IP(ip4)
+	if has(&ip4) {
+		var quic enr.QUIC
+		if has(&quic) {
+			addrs = append(addrs, fmt.Sprintf("/ip4/%s/udp/%d/quic-v1", net.IP(ip4), quic))
+		}
+		var tcp enr.TCP
+		if has(&tcp) {
+			addrs = append(addrs, fmt.Sprintf("/ip4/%s/tcp/%d", net.IP(ip4), tcp))
+		}
 	}
 	var ip6 enr.IPv6
-	if r.Load(&ip6) == nil {
-		rec.ip6 = net.IP(ip6)
+	if has(&ip6) {
+		var quic enr.QUIC6
+		if has(&quic) {
+			addrs = append(addrs, fmt.Sprintf("/ip6/%s/udp/%d/quic-v1", net.IP(ip6), quic))
+		}
+		var tcp enr.TCP6
+		if has(&tcp) {
+			addrs = append(addrs, fmt.Sprintf("/ip6/%s/tcp/%d", net.IP(ip6), tcp))
+		}
 	}
-	// A port entry that is missing or malformed stays zero, which
-	// transportMultiaddr reads as absent.
-	var udp enr.UDP
-	var udp6 enr.UDP6
-	var quic enr.QUIC
-	var quic6 enr.QUIC6
-	for _, e := range []enr.Entry{&udp, &udp6, &quic, &quic6} {
-		_ = r.Load(e)
+	if len(addrs) == 0 {
+		return peer.AddrInfo{}, fmt.Errorf("record of %s: %w", node.ID(), errNoAddress)
 	}
-	rec.udpPort, rec.udp6Port = uint16(udp), uint16(udp6)
-	rec.quicPort, rec.quic6Port = uint16(quic), uint16(quic6)
-
-	rec.peerID, err = peerIDFromPubkey(node.Pubkey())
-	if err != nil {
-		return nil, err
+	info := peer.AddrInfo{ID: id}
+	for _, addr := range addrs {
+		m, err := multiaddr.NewMultiaddr(addr)
+		if err != nil {
+			return peer.AddrInfo{}, fmt.Errorf("address of %s: %w", node.ID(), err)
+		}
+		info.Addrs = append(info.Addrs, m)
 	}
-	return &rec, nil
+	return info, nil
 }
 
 func peerIDFromPubkey(pub *ecdsa.PublicKey) (peer.ID, error) {
@@ -121,37 +73,5 @@ func peerIDFromPubkey(pub *ecdsa.PublicKey) (peer.ID, error) {
 	if err != nil {
 		return "", fmt.Errorf("convert to libp2p key: %w", err)
 	}
-	peerID, err := peer.IDFromPublicKey(key)
-	if err != nil {
-		return "", fmt.Errorf("derive peer ID: %w", err)
-	}
-	return peerID, nil
-}
-
-func (r *enrRecord) transportMultiaddr() string {
-	if r.ip4 != nil {
-		port := r.quicPort
-		if port == 0 {
-			port = r.udpPort
-		}
-		if port != 0 {
-			return fmt.Sprintf("/ip4/%s/udp/%d/quic-v1", r.ip4, port)
-		}
-	}
-	if r.ip6 != nil {
-		port := r.quic6Port
-		if port == 0 {
-			port = r.udp6Port
-		}
-		if port == 0 {
-			port = r.quicPort
-			if port == 0 {
-				port = r.udpPort
-			}
-		}
-		if port != 0 {
-			return fmt.Sprintf("/ip6/%s/udp/%d/quic-v1", r.ip6, port)
-		}
-	}
-	return ""
+	return peer.IDFromPublicKey(key)
 }

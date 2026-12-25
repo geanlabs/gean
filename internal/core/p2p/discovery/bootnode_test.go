@@ -4,6 +4,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/ethereum/go-ethereum/p2p/enr"
 )
 
 func TestLoadBootnodesEmpty(t *testing.T) {
@@ -36,6 +38,21 @@ func TestLoadBootnodesWithYAMLList(t *testing.T) {
 	}
 	if len(addrs) != 2 {
 		t.Fatalf("expected 2 addrs, got %d", len(addrs))
+	}
+}
+
+// A bootnode that only runs discv5 has nothing to dial, which is no reason to
+// refuse the others.
+func TestLoadBootnodesSkipsDiscoveryOnlyENR(t *testing.T) {
+	discoveryOnly, _ := testNode(t, enr.IPv4{10, 0, 0, 7}, enr.UDP(9001))
+	full, id := testNode(t, enr.IPv4{10, 0, 0, 8}, enr.UDP(9001), enr.TCP(9000))
+	path := t.TempDir() + "/nodes.yaml"
+	if err := os.WriteFile(path, []byte(discoveryOnly.String()+"\n"+full.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	peers, err := LoadBootnodes(path)
+	if err != nil || len(peers) != 1 || peers[0].ID != id {
+		t.Fatalf("%v, %v, want just %s", peers, err, id)
 	}
 }
 
