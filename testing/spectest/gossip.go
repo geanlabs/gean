@@ -12,9 +12,11 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/geanlabs/gean/internal/core/storage"
 	"github.com/geanlabs/gean/internal/execution"
 	"github.com/geanlabs/gean/internal/importer"
 	"github.com/geanlabs/gean/internal/p2p/validate"
+	"github.com/geanlabs/gean/internal/store"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
 )
@@ -131,7 +133,7 @@ func (g *gossipCase) chain(t *testing.T, config *types.Config, c Case) *importer
 		roots[b.Block] = root // the file has the signed block's root for a name
 		if n == 0 {
 			// The blocks are signed by nobody.
-			if i, err = importer.New(config, &block.Message, anchor, meta{BLSSetting: 2}.verifier()); err != nil {
+			if i, err = importer.New(config, store.New(config, storage.NewInMemoryBackend()), &block, anchor, meta{BLSSetting: 2}.verifier()); err != nil {
 				t.Fatal(err)
 			}
 		} else if b.Failed {
@@ -185,7 +187,7 @@ func (g *gossipCase) importPayload(t *testing.T, config *types.Config, c Case, i
 	default:
 		t.Fatalf("payload status %q", b.PayloadStatus)
 	}
-	err := i.OnPayloadStatus(root, status)
+	err := i.OnPayloadStatus(&envelope, status)
 	if status.Validity == execution.Invalid && err != nil {
 		err = nil
 	} else if status.Validity == execution.Invalid {

@@ -6,8 +6,10 @@ import (
 	"testing"
 
 	"github.com/geanlabs/gean/internal/core/crypto/xmss"
+	"github.com/geanlabs/gean/internal/core/storage"
 	"github.com/geanlabs/gean/internal/forkchoice"
 	"github.com/geanlabs/gean/internal/state"
+	"github.com/geanlabs/gean/internal/store"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
 )
@@ -41,6 +43,8 @@ func newImporter(t *testing.T) (i *Importer, first, tip types.Root) {
 		checkpointStates: map[izar.Checkpoint]*izar.BeaconState{},
 		invalid:          map[types.Root]types.Slot{},
 		hasher:           state.NewHasher(c),
+		store:            store.New(c, storage.NewInMemoryBackend()),
+		finalized:        first,
 	}
 	if i.forkChoice, err = forkchoice.New(c, first, &izar.BeaconBlock{}, at(0), i.checkpointState); err != nil {
 		t.Fatal(err)

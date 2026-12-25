@@ -123,7 +123,11 @@ func (c *Checker) ExecutionPayloadEnvelope(signed *izar.SignedExecutionPayloadEn
 	if err := transition.CheckExecutionPayloadEnvelope(c.config, s, envelope); err != nil {
 		return nil, rejection{err}
 	}
-	if limit := c.maxGasLimit(root) / c.config.MinTransactionGas; uint64(len(payload.Transactions)) > limit {
+	gasLimit, err := c.maxGasLimit(root)
+	if err != nil {
+		return nil, err
+	}
+	if limit := gasLimit / c.config.MinTransactionGas; uint64(len(payload.Transactions)) > limit {
 		return nil, reject("payload has %d transactions, over the %d its gas can hold", len(payload.Transactions), limit)
 	}
 	if slices.ContainsFunc(payload.Transactions, func(tx []byte) bool { return len(tx) == 0 }) {
@@ -154,14 +158,21 @@ func (c *Checker) ExecutionPayloadEnvelope(signed *izar.SignedExecutionPayloadEn
 // maxGasLimit returns the highest gas limit that the payload of a block may have.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#new-get_max_payload_gas_limit
-func (c *Checker) maxGasLimit(root types.Root) uint64 {
+func (c *Checker) maxGasLimit(root types.Root) (uint64, error) {
 	parent, ok := c.chain.ForkChoice().PayloadParent(root)
 	if !ok {
-		return c.chain.State(root).LatestExecutionPayloadBid.GasLimit
+		parent = root
+	}
+	s, err := c.chain.State(parent)
+	if err != nil {
+		return 0, err
 	}
 	// The payload is imported, so its gas limit is its bid's.
-	limit := c.chain.State(parent).LatestExecutionPayloadBid.GasLimit
-	return limit + maxGasLimitChange(limit)
+	limit := s.LatestExecutionPayloadBid.GasLimit
+	if !ok {
+		return limit, nil
+	}
+	return limit + maxGasLimitChange(limit), nil
 }
 
 func maxGasLimitChange(parent uint64) uint64 { return max(parent/1024, 1) - 1 }

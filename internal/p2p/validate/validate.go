@@ -198,15 +198,19 @@ func (c *Checker) block(root types.Root) (*izar.BeaconState, error) {
 	if c.chain.Invalid(root) {
 		return nil, reject("block %x is invalid", root)
 	}
-	s := c.chain.State(root)
-	if s == nil {
-		return nil, &Missing{Block: root}
+	s := c.chain.RecentState(root)
+	switch {
+	case s != nil:
+		return s, nil
+	case c.chain.ForkChoice().Contains(root):
+		// Anyone can name an old block, so its state is not rebuilt for that.
+		return nil, fmt.Errorf("block %x is too old", root)
 	}
-	return s, nil
+	return nil, &Missing{Block: root}
 }
 
 // head returns the post state of the head.
-func (c *Checker) head() *izar.BeaconState {
+func (c *Checker) head() (*izar.BeaconState, error) {
 	return c.chain.State(c.chain.ForkChoice().Head().Root)
 }
 

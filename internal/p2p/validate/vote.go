@@ -97,7 +97,10 @@ func (c *Checker) slotCommittees(s *izar.BeaconState, slot types.Slot) ([][]type
 // when the epoch before it starts, so the head's own state mostly does.
 func (c *Checker) committeeState(epoch types.Epoch) (*izar.BeaconState, error) {
 	head := c.chain.ForkChoice().Head().Root
-	s := c.chain.State(head)
+	s, err := c.chain.State(head)
+	if err != nil {
+		return nil, err
+	}
 	switch at := transition.ComputeEpochAtSlot(c.config, s.Slot); {
 	case epoch+1 < at:
 		return nil, fmt.Errorf("attestation of epoch %d is older than the head's previous epoch", epoch)
