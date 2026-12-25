@@ -31,8 +31,9 @@ const (
 	meta   storage.Table = "meta"
 )
 
-// finalizedKey is where meta has the slot and root of the finalized block.
-var finalizedKey = []byte("finalized")
+// finalizedKey is where meta has the slot and root of the finalized block, and metaDataKey what peers
+// were told of the node.
+var finalizedKey, metaDataKey = []byte("finalized"), []byte("metadata")
 
 // ErrEmpty is of a store that Init has not run on.
 var ErrEmpty = errors.New("the store has no chain")
@@ -268,6 +269,14 @@ func (s *Store) Finalized() (types.Slot, types.Root, error) {
 		return 0, types.Root{}, ErrEmpty
 	}
 	return decodeBlockKey(value)
+}
+
+// MetaData returns what PutMetaData was given last, or nil.
+func (s *Store) MetaData() ([]byte, error) { return s.get(meta, metaDataKey) }
+
+// PutMetaData stores what peers are told of the node, encoded.
+func (s *Store) PutMetaData(encoded []byte) error {
+	return s.write(func(b *batch) { b.put(meta, metaDataKey, encoded) })
 }
 
 // scan yields an iterator at each key that a table has from start on, in key order.

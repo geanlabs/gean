@@ -1,104 +1,51 @@
 package discovery
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	"github.com/ethereum/go-ethereum/p2p/enode"
 	"github.com/libp2p/go-libp2p/core/peer"
 )
 
-// LoadBootnodes reads a bootnode file: one ENR or multiaddr per line or YAML
-// list entry, with # comments. An ENR without a libp2p address is skipped: it
-// is of a node that only runs discv5.
-func LoadBootnodes(path string) ([]peer.AddrInfo, error) {
-	entries, err := readBootnodeEntries(path)
-	if err != nil {
-		return nil, err
-	}
-	var peers []peer.AddrInfo
-	for _, e := range entries {
-		if strings.HasPrefix(e.text, "enr:") {
-			node, err := enode.Parse(enode.ValidSchemes, e.text)
+// ParseBootnodes reads a list of bootnodes: one ENR or multiaddr per line or
+// YAML list entry, with # comments. It returns those that libp2p can dial, and
+// those that discv5 can start from: an ENR may lack a libp2p address, if its
+// node only runs discv5, and discv5 cannot use a multiaddr.
+func ParseBootnodes(list string) (peers []peer.AddrInfo, nodes []*enode.Node, err error) {
+	number := 0
+	for line := range strings.Lines(list) {
+		number++
+		line = strings.TrimSpace(line)
+		if entry, ok := strings.CutPrefix(line, "- "); ok {
+			line = strings.Trim(entry, "\"' ")
+		}
+		switch {
+		case line == "" || strings.HasPrefix(line, "#"):
+		case strings.HasPrefix(line, "enr:"):
+			node, err := enode.Parse(enode.ValidSchemes, line)
 			if err != nil {
-				return nil, fmt.Errorf("parse ENR bootnode on line %d: %w", e.line, err)
+				return nil, nil, fmt.Errorf("ENR of bootnode on line %d: %w", number, err)
 			}
+			nodes = append(nodes, node)
 			info, err := AddrInfo(node)
 			if errors.Is(err, errNoAddress) {
 				continue
 			}
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			peers = append(peers, info)
-			continue
-		}
-		if strings.HasPrefix(e.text, "/") {
-			info, err := peer.AddrInfoFromString(e.text)
+		case strings.HasPrefix(line, "/"):
+			info, err := peer.AddrInfoFromString(line)
 			if err != nil {
-				return nil, fmt.Errorf("parse bootnode multiaddr %q: %w", e.text, err)
+				return nil, nil, fmt.Errorf("multiaddr of bootnode on line %d: %w", number, err)
 			}
 			peers = append(peers, *info)
-			continue
+		default:
+			return nil, nil, fmt.Errorf("bootnode on line %d is no ENR or multiaddr: %q", number, line)
 		}
-		return nil, fmt.Errorf("invalid bootnode line %d: %q", e.line, e.text)
 	}
-	return peers, nil
-}
-
-// LoadENRs returns the ENR entries of a bootnode file, for discv5 to start
-// from. Multiaddr entries are skipped: discv5 cannot use them.
-func LoadENRs(path string) ([]*enode.Node, error) {
-	entries, err := readBootnodeEntries(path)
-	if err != nil {
-		return nil, err
-	}
-	var nodes []*enode.Node
-	for _, e := range entries {
-		if !strings.HasPrefix(e.text, "enr:") {
-			continue
-		}
-		n, err := enode.Parse(enode.ValidSchemes, e.text)
-		if err != nil {
-			return nil, fmt.Errorf("parse ENR bootnode on line %d: %w", e.line, err)
-		}
-		nodes = append(nodes, n)
-	}
-	return nodes, nil
-}
-
-type bootnodeEntry struct {
-	line int
-	text string
-}
-
-func readBootnodeEntries(path string) ([]bootnodeEntry, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, fmt.Errorf("open bootnodes file: %w", err)
-	}
-	defer f.Close()
-
-	var entries []bootnodeEntry
-	scanner := bufio.NewScanner(f)
-	lineNo := 0
-	for scanner.Scan() {
-		lineNo++
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		if strings.HasPrefix(line, "- ") {
-			line = strings.TrimPrefix(line, "- ")
-			line = strings.Trim(line, "\"' ")
-		}
-		if line == "" {
-			continue
-		}
-		entries = append(entries, bootnodeEntry{line: lineNo, text: line})
-	}
-	return entries, scanner.Err()
+	return peers, nodes, nil
 }

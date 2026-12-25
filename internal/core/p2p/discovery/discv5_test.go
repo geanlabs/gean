@@ -2,8 +2,6 @@ package discovery
 
 import (
 	"net"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -42,18 +40,14 @@ func testNode(t *testing.T, entries ...enr.Entry) (*enode.Node, peer.ID) {
 	return local.Node(), id
 }
 
-func TestLoadENRsSkipsMultiaddrs(t *testing.T) {
+func TestParseBootnodesHasNoMultiaddrsForDiscovery(t *testing.T) {
 	node, _ := testNode(t, enr.IPv4(net.IPv4(10, 0, 0, 7)), enr.QUIC(9000))
 	content := strings.Join([]string{
 		"# bootnodes",
 		"- " + node.String(),
 		"- /ip4/127.0.0.1/udp/9000/quic-v1/p2p/16Uiu2HAmPQhkD6Zg5Co2ee8ShshkiY4tDePKFARPpCS2oKSLj1E1",
 	}, "\n")
-	path := filepath.Join(t.TempDir(), "nodes.yaml")
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	nodes, err := LoadENRs(path)
+	_, nodes, err := ParseBootnodes(content)
 	if err != nil {
 		t.Fatal(err)
 	}
