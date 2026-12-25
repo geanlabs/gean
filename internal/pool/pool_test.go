@@ -118,6 +118,11 @@ func TestPackAttestations(t *testing.T) {
 	if body := pack(t, c.Config, at(t, c, parent, 5), p); signatures(body) != newest+1 {
 		t.Errorf("%d votes, want the limit of %d", signatures(body), newest+1)
 	}
+	// Votes past the limit are not looked at, not even to count them.
+	packed, err := transition.Pack(c.Config, at(t, c, parent, 5), &izar.BeaconBlockBody{}, p.Operations())
+	if eligible := packed.Eligible.Core + packed.Eligible.Orbit; err != nil || !packed.Cut || eligible != packed.Limit {
+		t.Errorf("%+v, %v, want as many eligible votes as fit and the rest cut", packed, err)
+	}
 	c.Config.MaxAttestationsIzar = 1
 	if body := pack(t, c.Config, at(t, c, parent, 5), p); len(body.Attestations) != 1 || signatures(body) != newest {
 		t.Errorf("%d attestations, want only that of slot 4", len(body.Attestations))

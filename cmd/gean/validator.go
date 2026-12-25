@@ -98,6 +98,10 @@ func parseValidator(name string, args []string, stderr io.Writer) (*validator.Co
 		return nil, errUsage
 	}
 	copy(cfg.FeeRecipient[:], address)
+	if *metricsPort == 0 && !cfg.Telemetry.None() {
+		fmt.Fprintln(stderr, "--telemetry-events needs a --metrics-port, where records that are lost are counted")
+		return nil, errUsage
+	}
 	if *metricsPort != 0 {
 		cfg.MetricsAddress = net.JoinHostPort(*metricsAddress, strconv.Itoa(*metricsPort))
 	}

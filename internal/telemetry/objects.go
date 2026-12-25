@@ -192,13 +192,13 @@ func (r *Recorder) Again(signed any) *Attempt {
 	now := time.Now()
 	d := r.owner(key, now)
 	d.attempt = r.newRef()
-	r.mu.Lock()
-	r.owners.put(key, d, now)
-	r.mu.Unlock()
 	a := &Attempt{recorder: r, kind: kind, delivery: d, start: now, checks: now, predecoded: true, object: described}
 	if !r.start(eventProcessed, a) {
 		return nil
 	}
+	r.mu.Lock()
+	r.owners.put(key, d, now)
+	r.mu.Unlock()
 	return a
 }
 
