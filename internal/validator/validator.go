@@ -21,6 +21,7 @@ import (
 	"github.com/geanlabs/gean/internal/core/logger"
 	"github.com/geanlabs/gean/internal/crypto/keys"
 	"github.com/geanlabs/gean/internal/signer"
+	"github.com/geanlabs/gean/internal/telemetry"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
@@ -43,6 +44,9 @@ type Config struct {
 	Graffiti     [32]byte
 	// MetricsAddress is where to serve metrics, or empty.
 	MetricsAddress string
+	// Telemetry is what to send to an OpenTelemetry collector, which the environment names, and Version names this program there.
+	Telemetry telemetry.Events
+	Version   string
 
 	// Clock is the system's unless set.
 	Clock clock.Clock
@@ -64,6 +68,7 @@ type client struct {
 	node      *beaconNode
 	signer    *signer.Signer
 	metrics   *metrics
+	telemetry *telemetry.Recorder
 	genesisMs uint64
 	// keys is by public key in hex.
 	keys map[string]*keys.Key
@@ -133,6 +138,18 @@ func Run(ctx context.Context, cfg Config) (err error) {
 	genesisRoot, err := c.waitForGenesis(ctx)
 	if err != nil {
 		return err
+	}
+	if !cfg.Telemetry.None() {
+		c.telemetry, err = telemetry.New(telemetry.Options{
+			Validator: true, Events: cfg.Telemetry, Config: c.config, GenesisRoot: genesisRoot, GenesisTime: c.genesisMs / 1000,
+			Version: cfg.Version, Registry: c.metrics.registry,
+		})
+		if err != nil {
+			return fmt.Errorf("telemetry: %w", err)
+		}
+		go c.telemetry.Run()
+		// The duties have ended by then.
+		defer c.telemetry.Close()
 	}
 	c.signer, err = signer.New(signer.Options{
 		Config: c.config, Dir: SigningDir(cfg.DataDir), GenesisValidatorsRoot: genesisRoot, Keys: loaded, NewKeys: cfg.NewKeys,
@@ -228,7 +245,7 @@ func (c *client) run(ctx context.Context) {
 	}
 }
 
-// propose makes and publishes the block of a slot, if it is the turn of one of the validators.
+// propose makes and publishes the block of a slot, if it is the turn of one of the validators, and then its payload.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/validator.md
 func (c *client) propose(ctx context.Context, slot types.Slot) error {
@@ -244,37 +261,51 @@ func (c *client) propose(ctx context.Context, slot types.Slot) error {
 	refused := c.cannotPropose[proposer]
 	c.mu.Unlock()
 	if refused {
-		return fmt.Errorf("the VRF key of validator %d is not the registered one", proposer)
-	}
-	reveal, err := c.key(proposer).VRF.Proof(uint32(slot)) //nolint:gosec // The deadline is centuries before the last slot.
-	if err != nil {
+		err := fmt.Errorf("the VRF key of validator %d is not the registered one", proposer)
+		c.telemetry.ProposalEnded(slot, types.Root{}, telemetry.Construction, err)
 		return err
 	}
-	contents, err := c.node.produceBlock(ctx, slot, (*izar.VRFProof)(&reveal), c.Graffiti)
-	if err != nil {
-		return err
-	}
-	block := contents.Block
-	if block.Slot != slot || block.ProposerIndex != proposer || block.Body.RandaoReveal != izar.VRFProof(reveal) {
-		return fmt.Errorf("the node made a block of slot %d for validator %d, or with another reveal", block.Slot, block.ProposerIndex)
-	}
-	signature, err := c.sign(proposer, block)
-	if err != nil {
-		return err
-	}
-	if err := c.node.publish(ctx, "/eth/v2/beacon/blocks", map[string]string{}, &izar.SignedBeaconBlock{Message: *block, Signature: signature}); err != nil {
-		return err
-	}
-	root, err := c.config.SSZ().HashTreeRoot(block)
+	contents, root, step, err := c.publishBlock(ctx, slot, proposer)
+	c.telemetry.ProposalEnded(slot, root, step, err)
 	if err != nil {
 		return err
 	}
 	c.metrics.signed.WithLabelValues("block").Inc()
 	logger.Info(logger.Validator, "validator %d proposed block %x of slot %d", proposer, root, slot)
-	if block.Body.SignedExecutionPayloadBid.Message.BuilderIndex != transition.BuilderIndexSelfBuild {
+	if contents.Block.Body.SignedExecutionPayloadBid.Message.BuilderIndex != transition.BuilderIndexSelfBuild {
 		return nil // The builder reveals the payload.
 	}
 	return c.revealPayload(ctx, contents, root)
+}
+
+// publishBlock has the node make a block, signs it and publishes it. It returns the root of the block if it is signed,
+// and the last step that it took.
+func (c *client) publishBlock(ctx context.Context, slot types.Slot, proposer types.ValidatorIndex) (
+	*izar.BlockContents, types.Root, telemetry.Step, error,
+) {
+	var none types.Root
+	reveal, err := c.key(proposer).VRF.Proof(uint32(slot)) //nolint:gosec // The deadline is centuries before the last slot.
+	if err != nil {
+		return nil, none, telemetry.Construction, err
+	}
+	contents, err := c.node.produceBlock(ctx, slot, (*izar.VRFProof)(&reveal), c.Graffiti)
+	if err != nil {
+		return nil, none, telemetry.Construction, err
+	}
+	block := contents.Block
+	if block.Slot != slot || block.ProposerIndex != proposer || block.Body.RandaoReveal != izar.VRFProof(reveal) {
+		return nil, none, telemetry.Construction, fmt.Errorf("the node made a block of slot %d for validator %d, or with another reveal", block.Slot, block.ProposerIndex)
+	}
+	root, err := c.config.SSZ().HashTreeRoot(block)
+	if err != nil {
+		return nil, none, telemetry.Construction, err
+	}
+	signature, err := c.sign(proposer, block)
+	if err != nil {
+		return nil, none, telemetry.Signing, err
+	}
+	err = c.node.publish(ctx, "/eth/v2/beacon/blocks", map[string]string{}, &izar.SignedBeaconBlock{Message: *block, Signature: signature})
+	return contents, root, telemetry.Publishing, err
 }
 
 // revealPayload publishes the payload that the node made for a block.

@@ -67,6 +67,7 @@ func (c *client) refresh(ctx context.Context, slot types.Slot) error {
 		}
 		if duties != nil {
 			known[e] = duties
+			c.telemetry.Scheduled(c.currentSlot(), e, duties.proposers)
 		}
 	}
 	c.mu.Lock()

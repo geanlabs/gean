@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/geanlabs/gean/internal/crypto/keys"
+	"github.com/geanlabs/gean/internal/node"
 	"github.com/geanlabs/gean/internal/signer"
 	"github.com/geanlabs/gean/internal/validator"
 )
@@ -33,6 +34,7 @@ func runValidator(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	} else {
 		var cfg *validator.Config
 		if cfg, err = parseValidator(name, args, stderr); err == nil {
+			cfg.Version = node.Version()
 			run = func() error { return validator.Run(ctx, *cfg) }
 		}
 	}
@@ -76,6 +78,8 @@ func parseValidator(name string, args []string, stderr io.Writer) (*validator.Co
 		copy(cfg.Graffiti[:], value)
 		return nil
 	})
+	flags.Func("telemetry-events", "`list` of the events to send to the OpenTelemetry collector that OTEL_EXPORTER_OTLP_LOGS_ENDPOINT names: "+
+		"only orbit, which is of the blocks to propose. OTEL_RESOURCE_ATTRIBUTES has to have eth.node.id=<name>", cfg.Telemetry.Select)
 	metricsAddress := flags.String("metrics-address", "127.0.0.1", "`IP` to serve metrics and profiles at")
 	metricsPort := flags.Int("metrics-port", 5064, "port to serve metrics and profiles at, or 0 for none")
 	var feeRecipient string

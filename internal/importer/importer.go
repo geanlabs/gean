@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/geanlabs/gean/internal/core/crypto/xmss"
 	"github.com/geanlabs/gean/internal/core/logger"
@@ -282,10 +283,21 @@ func (i *Importer) verifier() transition.SignatureVerifier {
 	return i.verify
 }
 
+// Verification is how checking the signatures of a block's attestations went.
+type Verification struct {
+	// Started and Finished are zero if it did not come to that.
+	Started, Finished time.Time
+	// Begun is how many signatures were looked at, which is not all if one is bad.
+	Begun int
+	Err   error
+}
+
 // PendingBlock is a block on its way into the chain.
 type PendingBlock struct {
 	Root   types.Root
 	Signed *izar.SignedBeaconBlock
+	// Verification is of its attestations, once Transition returned.
+	Verification Verification
 
 	config       *types.Config
 	hasher       *state.Hasher
@@ -342,17 +354,35 @@ func (p *PendingBlock) Transition() error {
 	if err := transition.VerifyProposer(p.config, p.parent, p.Signed, p.verify); err != nil {
 		return err
 	}
-	// Every signature has to be good, so they can wait for each other.
 	post := state.Copy(p.parent)
-	if err := SideBySide(p.verify, func(verify transition.SignatureVerifier) error {
-		return transition.StateTransition(p.config, p.hasher, post, p.Signed, verify)
-	}); err != nil {
+	if err := p.apply(post); err != nil {
 		// The root does not cover the block's own signature, but that is verified above.
 		p.invalid = true
 		return err
 	}
 	p.post = post
 	return nil
+}
+
+// apply applies the block to its parent's state, and then verifies the signatures, as all have to be good.
+func (p *PendingBlock) apply(post *izar.BeaconState) error {
+	var s signatures
+	if err := transition.StateTransition(p.config, p.hasher, post, p.Signed, s.add); err != nil {
+		return err
+	}
+	// Those of the attestations are the last.
+	first := len(s)
+	for i := range p.Signed.Message.Body.Attestations {
+		first -= len(p.Signed.Message.Body.Attestations[i].Signature)
+	}
+	if _, err := s[:first].verify(p.verify); err != nil {
+		return err
+	}
+	v := &p.Verification
+	v.Started = time.Now()
+	v.Begun, v.Err = s[first:].verify(p.verify)
+	v.Finished = time.Now()
+	return v.Err
 }
 
 // AddBlock imports a block whose Transition returned err, and returns err if there is one.
