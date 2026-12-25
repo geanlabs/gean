@@ -3,14 +3,10 @@ package izar
 import (
 	"math"
 
+	"github.com/geanlabs/gean/internal/transition"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
 )
-
-// safetyDecay is the percentage of the stake that finality may lose to churn within the period.
-//
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/weak-subjectivity.md#constants
-const safetyDecay = 10
 
 // WithinWeakSubjectivityPeriod reports whether a node may still trust a finalized state in epoch. After
 // that, validators that have left could have made another chain that looks as good.
@@ -52,5 +48,5 @@ func computeWeakSubjectivityPeriod(c *types.Config, s *izar.BeaconState) (types.
 	if delta == 0 {
 		return math.MaxUint64, nil
 	}
-	return types.Epoch(c.MinValidatorWithdrawabilityDelay) + types.Epoch(safetyDecay*total/(2*delta*100)), nil
+	return types.Epoch(c.MinValidatorWithdrawabilityDelay) + types.Epoch(transition.SafetyDecay*total/(2*delta*100)), nil
 }

@@ -217,6 +217,14 @@ func (r *Rules) PTC(s *versioned.State, slot types.Slot) ([]types.ValidatorIndex
 	return heze.PTC(r.config, s.AsHeze(), slot)
 }
 
+// WithinWeakSubjectivityPeriod reports whether a node may still trust a finalized state in epoch.
+func (r *Rules) WithinWeakSubjectivityPeriod(s *versioned.State, epoch types.Epoch) (bool, error) {
+	if s.Izar != nil {
+		return izar.WithinWeakSubjectivityPeriod(r.config, s.Izar, epoch)
+	}
+	return heze.WithinWeakSubjectivityPeriod(r.config, s.AsHeze(), epoch)
+}
+
 // Unrealized returns the checkpoints that the state would have if its epoch ended now.
 func (r *Rules) Unrealized(s *versioned.State) (justified, finalized izartypes.Checkpoint, err error) {
 	// The justification fields are all that this changes, and none is shared through a slice.
