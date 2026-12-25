@@ -63,7 +63,15 @@ func parseValidator(name string, args []string, stderr io.Writer) (*validator.Co
 	flags.StringVar(&cfg.SecretsDir, "secrets-dir", "", "`directory` with the keystores' passwords, in files named 0x<public key> (required)")
 	flags.StringVar(&cfg.XMSSCache, "xmss-cache-url", "", "`file or URL` of the network's XMSS tree caches, as eth2-val-tools pq-keys writes them: a record per account of the keystores' paths")
 	flags.StringVar(&cfg.VRFCache, "vrf-state-url", "", "`file or URL` of the network's VRF roots and caches, as eth2-val-tools pq-keys writes them: a record per account of the keystores' paths")
-	flags.BoolVar(&cfg.NewKeys, "new-keys", false, "start keys that have no signing history here. Only for keys that never signed anywhere: one that did may be slashed, and its signatures forged")
+	flags.BoolVar(&cfg.NewKeys, "new-keys", false, "start keys that have no signing history here. Only for keys that never signed anywhere, or with --first-unused-leaf: one that did may be slashed, and its signatures forged")
+	flags.Func("first-unused-leaf", "`leaf` before which no key signs, for keys that may have signed at leaves that their history here lacks. It counts from the network's first leaf, not from that of --xmss-leaves. "+
+		"It does not keep keys from being slashed for what they signed elsewhere", func(value string) (err error) {
+		cfg.FirstUnusedLeaf, err = strconv.ParseUint(value, 10, 32)
+		if err == nil && cfg.FirstUnusedLeaf == 0 {
+			err = errors.New("the first leaf signed the key's registration")
+		}
+		return err
+	})
 	flags.Uint64Var(&cfg.GasLimit, "gas-limit", 60_000_000, "gas limit to ask for in payloads")
 	flags.Uint64Var(&cfg.Bids.Boost, "builder-boost-factor", 100, "`percentage` of a builder's bid to compare with the value of the node's own payload. With 0, a builder's payload is taken only if the node has none")
 	flags.Uint64Var((*uint64)(&cfg.Bids.Min), "builder-min-bid", 0, "least `gwei` that a builder has to pay for its payload to be taken")
