@@ -130,9 +130,9 @@ func hashPair(a, b [32]byte) [32]byte {
 }
 
 // depthFor returns the depth of the smallest binary tree that holds chunks.
-func depthFor(chunks int) int {
+func depthFor(chunks uint64) int {
 	if chunks <= 1 {
 		return 0
 	}
-	return bits.Len(uint(chunks - 1))
+	return bits.Len64(chunks - 1)
 }
