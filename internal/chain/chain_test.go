@@ -445,6 +445,22 @@ func TestVotesMoveTheHead(t *testing.T) {
 	n.waitForHead(loser)
 }
 
+// A vote that the node only sees in a block shows that its validator is live, as does the block of its proposer.
+func TestLiveFromBlocks(t *testing.T) {
+	blocks := testchain.New(t)
+	n := newNode(t, blocks, 2)
+	first := blocks.Build(blocks.Genesis, 1, testchain.Options{})
+	second := blocks.Build(first, 2, testchain.Options{})
+	n.importAll(first, second)
+	want := []types.ValidatorIndex{first.Signed.Message.ProposerIndex, second.Signed.Message.ProposerIndex}
+	for _, vote := range blocks.SingleVotes(first, 1) {
+		want = append(want, vote.AttesterIndex)
+	}
+	if live, err := n.Live(t.Context(), 0, want); err != nil || slices.Contains(live, false) {
+		t.Errorf("validators %d live: %t, %v", want, live, err)
+	}
+}
+
 // Gossip lets a block in a little before its slot, for clocks that differ. Fork choice does not.
 func TestEarlyBlockWaitsForItsSlot(t *testing.T) {
 	blocks := testchain.New(t)

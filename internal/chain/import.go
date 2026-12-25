@@ -171,6 +171,7 @@ func (c *Chain) addBlock(pending *importer.PendingBlock, err error, done []func(
 	if err = c.Importer.AddBlock(pending, err); err == nil {
 		c.Telemetry.Reached(pending.Signed, pending.Root, telemetry.Import)
 		block := &pending.Signed.Message
+		c.seen(block.ProposerIndex, block.Slot)
 		c.events.send(BlockEvent{block.Slot, pending.Root, block.Body.SignedExecutionPayloadBid.Message, c.view.Load().optimistic})
 		c.updateHead()
 		var blobs []types.VersionedHash

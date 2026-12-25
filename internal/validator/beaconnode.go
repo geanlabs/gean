@@ -11,6 +11,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/geanlabs/gean/internal/types"
@@ -204,6 +205,64 @@ func (b *beaconNode) validators(ctx context.Context, publicKeys []string) ([]reg
 	}
 	err := b.json(ctx, "POST", "/eth/v1/beacon/states/head/validators", map[string]any{"ids": publicKeys}, &answer)
 	return answer.Data, err
+}
+
+// live returns which of the validators the node saw a message of in an epoch.
+func (b *beaconNode) live(ctx context.Context, epoch types.Epoch, validators []string) (seen []types.ValidatorIndex, err error) {
+	var answer struct {
+		Data []struct {
+			Index types.ValidatorIndex `json:"index,string"`
+			Live  *bool                `json:"is_live"`
+		} `json:"data"`
+	}
+	if err := b.json(ctx, "POST", fmt.Sprintf("/eth/v1/validator/liveness/%d", epoch), validators, &answer); err != nil {
+		return nil, err
+	}
+	answered := map[string]bool{}
+	for _, v := range answer.Data {
+		if v.Live == nil {
+			continue
+		}
+		answered[strconv.FormatUint(uint64(v.Index), 10)] = true
+		if *v.Live {
+			seen = append(seen, v.Index)
+		}
+	}
+	for _, validator := range validators {
+		if !answered[validator] {
+			return seen, fmt.Errorf("the node did not say whether validator %s is live in epoch %d", validator, epoch)
+		}
+	}
+	return seen, nil
+}
+
+// connected returns an error if the node may not see what the network sends: if it has no peers, or if its head is
+// more than some slots old.
+func (b *beaconNode) connected(ctx context.Context, slots types.Slot) error {
+	var sync struct {
+		Data struct {
+			Distance *types.Slot `json:"sync_distance,string"`
+			Syncing  bool        `json:"is_syncing"`
+		} `json:"data"`
+	}
+	if err := b.json(ctx, "GET", "/eth/v1/node/syncing", nil, &sync); err != nil {
+		return err
+	}
+	if sync.Data.Distance == nil || sync.Data.Syncing || *sync.Data.Distance > slots {
+		return errors.New("the node is not synced")
+	}
+	var peers struct {
+		Data struct {
+			Connected uint64 `json:"connected,string"`
+		} `json:"data"`
+	}
+	if err := b.json(ctx, "GET", "/eth/v1/node/peer_count", nil, &peers); err != nil {
+		return err
+	}
+	if peers.Data.Connected == 0 {
+		return errors.New("the node has no peers")
+	}
+	return nil
 }
 
 type duty struct {

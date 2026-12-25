@@ -74,6 +74,11 @@ as the number given. It does not know their votes and blocks either. To not be s
 else, wait for the end of the epoch after the last one they signed in, and start them only on a beacon node that
 is synced to the chain they voted for.
 
+With `--enable-doppelganger-protection`, a validator signs nothing until the beacon node has seen no other client
+run it for an epoch in which it had to vote, and `gean validator` stops if it sees one. It costs the duties of two
+epochs or more at each start, and the node needs peers. It does not notice a client that is down at the time, or
+that starts at the same time, and it does nothing in the first epoch of a chain.
+
 ## Contact
 
 For questions about gean, email <longs@geanlabs.com>.

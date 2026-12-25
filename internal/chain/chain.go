@@ -77,7 +77,9 @@ type Chain struct {
 	votes   map[izar.AttestationData][]types.ValidatorIndex
 	// live has the validators that sent a message of the current or the previous epoch.
 	live map[types.Epoch]map[types.ValidatorIndex]bool
-	pool *pool.Pool
+	// watching is the first epoch all of which this node was up for.
+	watching types.Epoch
+	pool     *pool.Pool
 	// blocks and payloads are being imported.
 	blocks   map[types.Root]*blockImport
 	payloads map[types.Root]*payloadImport
@@ -114,6 +116,14 @@ func New(ctx context.Context, o Options) (*Chain, error) {
 		verifying: make(chan struct{}, runtime.GOMAXPROCS(0)),
 	}
 	c.transitions.chain, c.engine.chain = c, c
+	if slot := c.CurrentSlot(); slot > 0 {
+		c.watching = transition.ComputeEpochAtSlot(o.Config, slot) + 1
+	}
+	o.Importer.Voted = func(voters []types.ValidatorIndex, slot types.Slot) {
+		for _, voter := range voters {
+			c.seen(voter, slot)
+		}
+	}
 	c.states.hasher = state.NewHasher(o.Config)
 	c.proposals.preferences = map[types.ValidatorIndex]PayloadPreference{}
 	c.proposals.made = map[types.Root]*Produced{}

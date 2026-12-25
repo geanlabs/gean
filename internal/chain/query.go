@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/geanlabs/gean/internal/forkchoice"
@@ -36,6 +37,9 @@ func (c *Chain) Summary() Summary {
 // ErrNoLiveness is of an epoch other than the current and the previous one.
 var ErrNoLiveness = errors.New("liveness is kept for the current and the previous epoch")
 
+// ErrUnwatched is of an epoch in which this node was not up from the start.
+var ErrUnwatched = errors.New("this node was not up for all of the epoch, so it cannot say that a validator is not live")
+
 // Live reports which of the validators sent a message of an epoch that this node saw.
 func (c *Chain) Live(ctx context.Context, epoch types.Epoch, validators []types.ValidatorIndex) (live []bool, err error) {
 	if current := transition.ComputeEpochAtSlot(c.Config, c.CurrentSlot()); epoch+1 < current || epoch > current {
@@ -46,6 +50,10 @@ func (c *Chain) Live(ctx context.Context, epoch types.Epoch, validators []types.
 			live = append(live, c.live[epoch][validator])
 		}
 	})
+	// A validator client may start a validator that is not live.
+	if err == nil && epoch < c.watching && slices.Contains(live, false) {
+		return nil, ErrUnwatched
+	}
 	return live, err
 }
 

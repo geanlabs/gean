@@ -208,7 +208,7 @@ func fail(w http.ResponseWriter, err error) {
 		known = httpError{http.StatusNotFound, err.Error()}
 	case errors.Is(err, chain.ErrCannotPropose), errors.Is(err, chain.ErrNoDuty), errors.Is(err, chain.ErrNoLiveness):
 		known = httpError{http.StatusBadRequest, err.Error()}
-	case errors.Is(err, chain.ErrOptimistic):
+	case errors.Is(err, chain.ErrOptimistic), errors.Is(err, chain.ErrUnwatched):
 		known = httpError{http.StatusServiceUnavailable, err.Error()}
 	default:
 		logger.Warn(logger.API, "%v", err)
