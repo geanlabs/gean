@@ -20,6 +20,7 @@ import (
 	"github.com/geanlabs/gean/internal/importer"
 	"github.com/geanlabs/gean/internal/p2p"
 	"github.com/geanlabs/gean/internal/p2p/validate"
+	"github.com/geanlabs/gean/internal/state"
 	"github.com/geanlabs/gean/internal/store"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
@@ -77,6 +78,9 @@ type Chain struct {
 	// sent is what the execution client was last told, or zero if that has to be repeated.
 	sent execution.ForkchoiceState
 	view atomic.Pointer[view]
+	// engineAway is set while the execution client does not answer.
+	engineAway atomic.Bool
+	states     states
 }
 
 // New returns a chain that Run starts. It stops when ctx is done.
@@ -92,6 +96,7 @@ func New(ctx context.Context, o Options) (*Chain, error) {
 		verifying: make(chan struct{}, runtime.GOMAXPROCS(0)),
 	}
 	c.transitions.chain, c.engine.chain = c, c
+	c.states.hasher = state.NewHasher(o.Config)
 	return c, c.updateView()
 }
 
@@ -266,6 +271,7 @@ func (c *Chain) tellEngine() {
 
 func (c *Chain) onHeadStatus(head types.Hash32, status execution.PayloadStatus, err error) {
 	store := c.Importer.ForkChoice()
+	c.engineAway.Store(err != nil)
 	switch {
 	case err != nil:
 		logger.Warn(logger.Chain, "tell the execution client the head: %v", err)

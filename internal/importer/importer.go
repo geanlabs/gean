@@ -125,38 +125,55 @@ func (i *Importer) RecentState(block types.Root) *izar.BeaconState { return i.st
 // State returns the post state of any block that fork choice holds. The caller makes sure that few
 // blocks are asked for, as rebuilding a state is slow.
 func (i *Importer) State(block types.Root) (*izar.BeaconState, error) {
+	if s := i.states[block]; s != nil {
+		return s, nil
+	}
+	if !i.forkChoice.Contains(block) {
+		return nil, fmt.Errorf("state: %w %x", forkchoice.ErrUnknownBlock, block)
+	}
+	s, err := Rebuild(i.config, i.store, i.hasher, block, i.RecentState)
+	if err != nil {
+		return nil, err
+	}
+	i.states[block] = s
+	return s, nil
+}
+
+// Rebuild returns the post state of a stored block that is the finalized one or comes after it. It
+// starts from the nearest state that is stored or that held returns. Any goroutine may call it.
+func Rebuild(c *types.Config, st *store.Store, h *state.Hasher, block types.Root,
+	held func(types.Root) *izar.BeaconState) (*izar.BeaconState, error) {
+	finalized, _, err := st.Finalized()
+	if err != nil {
+		return nil, err
+	}
 	var after []*izar.SignedBeaconBlock
 	root := block
-	s := i.states[root]
+	s := held(root)
 	for s == nil {
-		slot, ok := i.forkChoice.Slot(root)
-		if !ok {
-			return nil, fmt.Errorf("state: %w %x", forkchoice.ErrUnknownBlock, root)
+		signed, err := st.Block(root)
+		if err != nil {
+			return nil, err
 		}
-		var err error
-		if s, err = i.store.State(slot, root); err != nil {
+		if signed == nil || signed.Message.Slot < finalized {
+			return nil, fmt.Errorf("the store has no state for block %x", block)
+		}
+		if s, err = st.State(signed.Message.Slot, root); err != nil {
 			return nil, err
 		}
 		if s != nil {
 			break
 		}
-		signed, err := i.store.Block(root)
-		if err != nil {
-			return nil, err
-		}
-		if signed == nil {
-			return nil, fmt.Errorf("the store lacks block %x", root)
-		}
 		after = append(after, signed)
 		root = signed.Message.ParentRoot
+		s = held(root)
 	}
 	for _, signed := range slices.Backward(after) {
 		s = state.Copy(s)
-		if err := transition.StateTransition(i.config, i.hasher, s, signed, verified); err != nil {
+		if err := transition.StateTransition(c, h, s, signed, verified); err != nil {
 			return nil, fmt.Errorf("rebuild the state of %x: %w", block, err)
 		}
 	}
-	i.states[block] = s
 	return s, nil
 }
 

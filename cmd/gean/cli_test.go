@@ -52,7 +52,7 @@ func TestParseBeacon(t *testing.T) {
 	got, err := parseBeacon(args, t.Output())
 	want := &node.Config{
 		NetworkDir: "net", DataDir: "data", ExecutionURL: "http://el:8551", JWTSecretFile: "jwt",
-		Port: 9000, DiscoveryPort: 9001, Bootnodes: []string{"a", "b", "c"},
+		Port: 9000, DiscoveryPort: 9001, Bootnodes: []string{"a", "b", "c"}, APIAddress: "127.0.0.1:5052",
 	}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("%+v, %v, want %+v", got, err, want)

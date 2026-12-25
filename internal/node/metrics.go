@@ -18,7 +18,7 @@ func (n *node) newRegistry() *prometheus.Registry {
 		{"beacon_slot", "The slot it is.", func() float64 { return float64(n.chain.CurrentSlot()) }},
 		{"beacon_head_slot", "The slot of the head block.", func() float64 { return float64(n.chain.Status().HeadSlot) }},
 		{"beacon_finalized_epoch", "The epoch of the finalized checkpoint.", func() float64 { return float64(n.chain.Status().FinalizedEpoch) }},
-		{"beacon_current_justified_epoch", "The epoch of the justified checkpoint.", func() float64 { return float64(n.chain.Justified().Epoch) }},
+		{"beacon_current_justified_epoch", "The epoch of the justified checkpoint.", func() float64 { return float64(n.chain.Summary().Justified.Epoch) }},
 		{"libp2p_peers", "How many peers are connected.", func() float64 { return float64(n.host.ConnectedPeers()) }},
 		{"gean_syncing", "Whether the node is catching up with its peers.", func() float64 {
 			if n.syncer.Behind() {

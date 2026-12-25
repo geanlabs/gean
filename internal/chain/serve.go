@@ -64,9 +64,6 @@ func (c *Chain) Status() p2p.Status {
 	return status
 }
 
-// Justified returns the justified checkpoint.
-func (c *Chain) Justified() izar.Checkpoint { return c.view.Load().justified }
-
 // MetaData is what the node tells peers of what it keeps.
 func (c *Chain) MetaData() p2p.MetaData { return c.Options.MetaData }
 

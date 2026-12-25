@@ -104,6 +104,24 @@ func waitForMetric(t *testing.T, address, line string) {
 	t.Fatalf("waited in vain for %q in:\n%s", line, body)
 }
 
+// waitForBlock waits until a node's API has a block at a slot.
+func waitForBlock(t *testing.T, address, slot, root string) {
+	t.Helper()
+	var body []byte
+	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		response, err := http.Get("http://" + address + "/eth/v1/beacon/blocks/" + slot + "/root") //nolint:gosec,noctx // It is this test's node.
+		if err != nil {
+			continue
+		}
+		body, _ = io.ReadAll(response.Body)
+		response.Body.Close()
+		if strings.Contains(string(body), root) {
+			return
+		}
+	}
+	t.Fatalf("waited in vain for block %s of slot %s, last %s", root, slot, body)
+}
+
 // A node with nothing but the network's files gets the chain from another over real sockets, and has it
 // after a restart.
 func TestNodesSync(t *testing.T) {
@@ -150,7 +168,7 @@ func TestNodesSync(t *testing.T) {
 		return node.Config{
 			NetworkDir: filepath.Join(dir, "network"), DataDir: filepath.Join(dir, name),
 			ExecutionURL: executionClient.URL, JWTSecretFile: secret, Port: freePort(t), AdvertiseIP: net.IPv4(127, 0, 0, 1),
-			MetricsAddress: fmt.Sprintf("127.0.0.1:%d", freePort(t)), Clock: now, Verify: testchain.AnySignature,
+			APIAddress: fmt.Sprintf("127.0.0.1:%d", freePort(t)), MetricsAddress: fmt.Sprintf("127.0.0.1:%d", freePort(t)), Clock: now, Verify: testchain.AnySignature,
 		}
 	}
 	a, b := config("a"), config("b")
@@ -160,6 +178,12 @@ func TestNodesSync(t *testing.T) {
 	stopB := start(t, b)
 	waitForMetric(t, b.MetricsAddress, "beacon_head_slot 60")
 	waitForMetric(t, b.MetricsAddress, "libp2p_peers 1")
+	// A third starts from the finalized block of the first, and gets those before it too.
+	d := config("d")
+	d.CheckpointURL, d.Bootnodes = "http://"+a.APIAddress, b.Bootnodes
+	start(t, d)
+	waitForMetric(t, d.MetricsAddress, "beacon_head_slot 60")
+	waitForBlock(t, d.APIAddress, "1", fmt.Sprintf("0x%x", blocks[0].Root))
 	stopA()
 	stopB()
 	start(t, b)

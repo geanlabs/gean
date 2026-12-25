@@ -17,6 +17,7 @@ const (
 	Node    = "node"
 	Chain   = "chain"
 	Sync    = "sync"
+	API     = "api"
 	Gossip  = "gossip"
 	Network = "network"
 )

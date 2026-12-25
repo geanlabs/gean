@@ -17,6 +17,27 @@ func (h *Host) ConnectedPeers() int {
 	return h.peerStore.Count()
 }
 
+// Connection is how a peer is connected.
+type Connection struct {
+	ID       peer.ID
+	Address  multiaddr.Multiaddr
+	Outbound bool
+}
+
+// Connections returns one connection of each peer.
+func (h *Host) Connections() []Connection {
+	h.connectedMu.Lock()
+	defer h.connectedMu.Unlock()
+	var list []Connection
+	for id, p := range h.connected {
+		// The notice that the last one closed may be under way.
+		if conns := h.host.Network().ConnsToPeer(id); len(conns) > 0 {
+			list = append(list, Connection{id, conns[0].RemoteMultiaddr(), p.outbound})
+		}
+	}
+	return list
+}
+
 func (h *Host) Peers() []peer.ID {
 	return h.peerStore.AllPeers()
 }

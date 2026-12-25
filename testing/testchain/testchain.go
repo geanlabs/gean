@@ -201,7 +201,7 @@ func (c *Chain) Build(parent *Block, slot types.Slot, o Options) *Block {
 		copy(reveal[i][:], proof[i*40:])
 	}
 	if !o.NoVotes && (parent.Signed.Message.Slot > 0 || slot > 1) {
-		block.Body.Attestations = c.votes(s, parent, slot-1)
+		block.Body.Attestations = c.votes(s, parent, slot-1, !o.Empty)
 	}
 
 	// The withdrawals and the block that the payload builds on depend on whether the parent's is in.
@@ -297,10 +297,14 @@ func (c *Chain) vote(s *izar.BeaconState, head *Block, slot types.Slot) (izar.At
 	}, committees
 }
 
-// votes returns the attestations that all attesters of a slot make on a chain that ends in head.
-func (c *Chain) votes(s *izar.BeaconState, head *Block, slot types.Slot) []izar.Attestation {
+// votes returns the attestations that all attesters of a slot make on a chain that ends in head. If they
+// attest after its slot, they say whether its payload is in the chain.
+func (c *Chain) votes(s *izar.BeaconState, head *Block, slot types.Slot, full bool) []izar.Attestation {
 	c.t.Helper()
 	data, committees := c.vote(s, head, slot)
+	if full && head.Envelope != nil && slot > head.Signed.Message.Slot {
+		data.Index = 1
+	}
 	bits := 0
 	committeeBits := make([]byte, (c.Config.MaxCommitteesPerSlot+7)/8)
 	for i, committee := range committees {
