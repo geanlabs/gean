@@ -18,6 +18,7 @@ import (
 	"github.com/geanlabs/gean/internal/p2p"
 	"github.com/geanlabs/gean/internal/p2p/validate"
 	"github.com/geanlabs/gean/internal/store"
+	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
 	"github.com/geanlabs/gean/testing/testchain"
@@ -82,12 +83,12 @@ type testNode struct {
 func newNode(t *testing.T, blocks *testchain.Chain, slot types.Slot) *testNode {
 	t.Helper()
 	engine := &testEngine{Engine: testchain.NewEngine(blocks.Config), invalid: map[types.Hash32]bool{}}
-	n := newNodeWith(t, blocks, slot, engine)
+	n := newNodeWith(t, blocks, slot, engine, testchain.AnySignature)
 	n.engine = engine
 	return n
 }
 
-func newNodeWith(t *testing.T, blocks *testchain.Chain, slot types.Slot, engine Engine) *testNode {
+func newNodeWith(t *testing.T, blocks *testchain.Chain, slot types.Slot, engine Engine, verify transition.SignatureVerifier) *testNode {
 	t.Helper()
 	config, genesis := blocks.Config, blocks.Genesis
 	genesisMs := genesis.State.GenesisTime * 1000
@@ -97,13 +98,13 @@ func newNodeWith(t *testing.T, blocks *testchain.Chain, slot types.Slot, engine 
 		wanted: make(chan validate.Missing, 100),
 	}
 	st := store.New(config, storage.NewInMemoryBackend())
-	i, err := importer.New(config, st, genesis.Signed, genesis.State, testchain.AnySignature)
+	i, err := importer.New(config, st, genesis.Signed, genesis.State, verify)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	n.Chain, err = New(ctx, Options{
-		Config: config, Importer: i, Store: st, Engine: engine, Clock: n.clock, Verify: testchain.AnySignature,
+		Config: config, Importer: i, Store: st, Engine: engine, Clock: n.clock,
 		GenesisRoot: genesis.State.GenesisValidatorsRoot, GenesisTimeMs: genesisMs, Sampled: []types.ColumnIndex{0, 1, 2, 3},
 		Wanted: func(_ peer.ID, missing validate.Missing) { n.wanted <- missing },
 	})

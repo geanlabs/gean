@@ -38,7 +38,7 @@ func newImporter(t *testing.T) (i *Importer, first, tip types.Root) {
 	first, tip = types.Root{1}, types.Root{2}
 	i = &Importer{
 		config:           c,
-		verify:           func(xmss.PublicKey, xmss.Message, xmss.Signature) error { return errSignature },
+		verify:           newVerifier(func(xmss.PublicKey, xmss.Message, xmss.Signature) error { return errSignature }),
 		states:           map[types.Root]*izar.BeaconState{first: at(0), tip: at(1)},
 		checkpointStates: map[izar.Checkpoint]*izar.BeaconState{},
 		invalid:          map[types.Root]types.Slot{},
@@ -113,7 +113,7 @@ func TestInvalidBlockIsRemembered(t *testing.T) {
 	if err := i.OnBlock(signed); !errors.Is(err, errSignature) || i.Invalid(root) {
 		t.Fatalf("err = %v, invalid %t, want only its signature refused", err, i.Invalid(root))
 	}
-	i.verify = func(xmss.PublicKey, xmss.Message, xmss.Signature) error { return nil }
+	i.verify = nil
 	// The state here lacks what the transition needs, so it fails.
 	if err := i.OnBlock(signed); err == nil || !i.Invalid(root) {
 		t.Fatalf("err = %v, invalid %t, want an invalid block", err, i.Invalid(root))

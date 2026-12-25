@@ -96,7 +96,7 @@ func TestValidatorsFinalize(t *testing.T) {
 	go recorder.Run()
 	n, err := chain.New(ctx, chain.Options{
 		Telemetry: recorder,
-		Config:    c, Importer: i, Store: st, Engine: engine, Clock: cfg.Clock, Verify: xmss.Verify,
+		Config:    c, Importer: i, Store: st, Engine: engine, Clock: cfg.Clock,
 		GenesisRoot: genesis.State.GenesisValidatorsRoot, GenesisTimeMs: genesisMs,
 	})
 	if err != nil {
@@ -233,7 +233,8 @@ func checkOrbit(t *testing.T, collected *testcollector.Collector, imported int) 
 		block := made[id(record, "data.block_root")]
 		core, _ := block.At("data.packing.selected.core").(int64)
 		orbit, _ := block.At("data.packing.selected.orbit").(int64)
-		if record.At("data.outcome") != "valid" || record.At("data.input_signatures") != core+orbit || record.At("data.fresh_verifications") != core+orbit {
+		// The node has all votes from before.
+		if record.At("data.outcome") != "valid" || record.At("data.input_signatures") != core+orbit || record.At("data.cache_hits") != core+orbit {
 			t.Errorf("verification %v of block %v", record, block)
 		}
 		votes += core + orbit

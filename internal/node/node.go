@@ -166,7 +166,7 @@ func Run(ctx context.Context, cfg Config) (err error) {
 		defer recorder.Close()
 	}
 	n.chain, err = chain.New(ctx, chain.Options{
-		Config: c, Importer: i, Store: st, Clock: cfg.Clock, Verify: cfg.Verify,
+		Config: c, Importer: i, Store: st, Clock: cfg.Clock,
 		Engine:      execution.NewClient(c, cfg.ExecutionURL, secret, cfg.Clock),
 		GenesisRoot: genesis.GenesisValidatorsRoot, GenesisTimeMs: genesis.GenesisTime * 1000,
 		Sampled: sampled, MetaData: metaData,

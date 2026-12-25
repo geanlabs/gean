@@ -7,6 +7,7 @@ import (
 
 	"github.com/geanlabs/gean/internal/core/crypto/xmss"
 	"github.com/geanlabs/gean/internal/da"
+	"github.com/geanlabs/gean/internal/p2p/validate"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
 	"github.com/geanlabs/gean/testing/testchain"
@@ -107,21 +108,20 @@ func TestProduceTakesVotes(t *testing.T) {
 	}
 }
 
-// A vote may not count in the block's state though it did when it came.
+// A vote may not count in the block's state though it did when it came, as its attester may have another key there.
 func TestProduceWithoutBadVotes(t *testing.T) {
 	blocks := testchain.New(t)
-	n := newNode(t, blocks, 1)
-	first := blocks.Build(blocks.Genesis, 1, testchain.Options{})
-	n.importAll(first)
-	n.Verify = func(_ xmss.PublicKey, _ xmss.Message, signature xmss.Signature) error {
+	n := newNodeWith(t, blocks, 1, testchain.NewEngine(blocks.Config), func(_ xmss.PublicKey, _ xmss.Message, signature xmss.Signature) error {
 		if signature[0] == 1 {
 			return errors.New("bad signature")
 		}
 		return nil
-	}
+	})
+	first := blocks.Build(blocks.Genesis, 1, testchain.Options{})
+	n.importAll(first)
 	vote := blocks.SingleVotes(first, 1)[0]
 	vote.Signature[0] = 1
-	if err := n.gossip(vote); err != nil {
+	if err := n.Do(t.Context(), func(*validate.Checker) { n.pool.AddAttestation(vote) }); err != nil {
 		t.Fatal(err)
 	}
 	n.nextSlot()
