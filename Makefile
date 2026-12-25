@@ -57,11 +57,15 @@ $(SPEC_TESTS_STAMP):
 
 SPECS_DIR := specs/consensus-specs-$(CONSENSUS_SPECS_COMMIT)
 
-spec-links: ## Check that links into the consensus specs lead somewhere
+$(SPECS_DIR)/.done:
 	@mkdir -p specs
-	curl --fail --silent --show-error --location --retry 3 --output specs/$(CONSENSUS_SPECS_COMMIT).tar.gz \
+	curl --fail --silent --show-error --location --retry 3 --retry-max-time 120 --max-time 120 \
+		--output specs/$(CONSENSUS_SPECS_COMMIT).tar.gz \
 		https://github.com/ethereum/consensus-specs/archive/$(CONSENSUS_SPECS_COMMIT).tar.gz
 	tar -xzf specs/$(CONSENSUS_SPECS_COMMIT).tar.gz -C specs
+	@touch $@
+
+spec-links: $(SPECS_DIR)/.done ## Check that links into the consensus specs lead somewhere
 	GEAN_SPECS_DIR=$(CURDIR)/$(SPECS_DIR) CONSENSUS_SPECS_COMMIT=$(CONSENSUS_SPECS_COMMIT) \
 		go test ./testing/speclinks -count=1 -v
 
@@ -70,15 +74,14 @@ spec-links: ## Check that links into the consensus specs lead somewhere
 # The presets of the forks Izar builds on, copied from the pinned commit so the types' sizes follow
 # the pin.
 PRESET_FORKS := phase0 altair bellatrix capella deneb electra fulu gloas heze izar
-SPECS_URL := https://raw.githubusercontent.com/ethereum/consensus-specs/$(CONSENSUS_SPECS_COMMIT)
 
 # A reference test without its own config.yaml runs with its preset's default config.
-presets: ## Copy the pinned consensus-specs presets and default configs into the repo
+presets: $(SPECS_DIR)/.done ## Copy the pinned consensus-specs presets and default configs into the repo
 	@rm -rf internal/types/presets testing/spectest/configs
-	@curl --parallel --fail --silent --show-error --location --retry 3 --create-dirs \
-		$(foreach preset,minimal mainnet,$(foreach fork,$(PRESET_FORKS), \
-			--output internal/types/presets/$(preset)/$(fork).yaml $(SPECS_URL)/presets/$(preset)/$(fork).yaml) \
-			--output testing/spectest/configs/$(preset).yaml $(SPECS_URL)/configs/$(preset).yaml)
+	@mkdir -p internal/types/presets/minimal internal/types/presets/mainnet testing/spectest/configs
+	@cp $(PRESET_FORKS:%=$(SPECS_DIR)/presets/minimal/%.yaml) internal/types/presets/minimal
+	@cp $(PRESET_FORKS:%=$(SPECS_DIR)/presets/mainnet/%.yaml) internal/types/presets/mainnet
+	@cp $(SPECS_DIR)/configs/minimal.yaml $(SPECS_DIR)/configs/mainnet.yaml testing/spectest/configs
 
 generate: ## Regenerate the SSZ code from the containers
 	go generate ./internal/types/...
