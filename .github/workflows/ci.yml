@@ -78,7 +78,7 @@ jobs:
           docker run --detach --name geth --publish 127.0.0.1:8551:8551 --volume "$GETH_JWT:/jwt.hex:ro" \
             --entrypoint sh "$GETH_IMAGE" -c 'geth --dev dumpgenesis > /genesis.json &&
               geth init /genesis.json &&
-              exec geth --networkid 1337 --nodiscover --authrpc.addr 0.0.0.0 --authrpc.vhosts "*" --authrpc.jwtsecret /jwt.hex'
+              exec geth --networkid 1337 --nodiscover --syncmode full --authrpc.addr 0.0.0.0 --authrpc.vhosts "*" --authrpc.jwtsecret /jwt.hex'
       - run: go test -tags geth ./internal/execution -run TestGeth -count=1 -v
       - if: failure()
         run: docker logs geth
