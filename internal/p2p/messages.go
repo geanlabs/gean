@@ -1,5 +1,5 @@
-// Package p2p speaks the beacon chain's request protocols: it answers what peers ask, and asks them
-// for blocks, payload envelopes and data columns.
+// Package p2p is the beacon chain's network: the gossip topics, and the protocols by which nodes ask
+// each other for blocks, payload envelopes and data columns.
 package p2p
 
 import (

@@ -120,7 +120,7 @@ func (c *Checker) checkAttestedPayload(data *izar.AttestationData) error {
 	case store.PayloadInvalid(root):
 		return reject("attested payload is invalid")
 	case !store.PayloadVerified(root):
-		return errors.New("attested payload is not verified")
+		return &Missing{Block: root, Payload: true}
 	case store.Optimistic(forkchoice.Node{Root: root, Status: forkchoice.Full}):
 		return errors.New("attested payload is optimistic")
 	}
