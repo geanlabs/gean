@@ -81,8 +81,9 @@ type node struct {
 	gossip *p2p.Gossip
 	peers  *p2p.Service
 	syncer *syncer.Syncer
-	// subnets are of the sampled columns.
-	subnets []uint64
+	id     [32]byte
+	// custodyGroups is how many groups of columns to keep without validators.
+	custodyGroups uint64
 }
 
 // Run runs a node until ctx is done, or until it cannot go on.
@@ -135,15 +136,12 @@ func Run(ctx context.Context, cfg Config) (err error) {
 	if err != nil {
 		return err
 	}
-	custody := max(cfg.CustodyGroups, c.CustodyRequirement)
-	sampled, err := da.SampledColumns(c, id, custody)
+	n.id, n.custodyGroups = id, max(cfg.CustodyGroups, c.CustodyRequirement)
+	custody, err := chain.LoadCustody(c, st, n.custodyGroups)
 	if err != nil {
 		return err
 	}
-	for _, column := range sampled {
-		n.subnets = append(n.subnets, da.SubnetForColumn(c, column))
-	}
-	metaData, err := loadMetaData(c, st, custody)
+	sampled, err := da.SampledColumns(c, id, custody.MetaData.CustodyGroupCount)
 	if err != nil {
 		return err
 	}
@@ -169,7 +167,7 @@ func Run(ctx context.Context, cfg Config) (err error) {
 		Config: c, Importer: i, Store: st, Clock: cfg.Clock,
 		Engine:      execution.NewClient(c, cfg.ExecutionURL, secret, cfg.Clock),
 		GenesisRoot: genesis.GenesisValidatorsRoot, GenesisTimeMs: genesis.GenesisTime * 1000,
-		Sampled: sampled, MetaData: metaData,
+		Sampled: sampled, Custody: custody,
 		Wanted:    func(from peer.ID, missing validate.Missing) { n.syncer.Want(from, missing) },
 		Submit:    func(ctx context.Context, column any) error { return n.gossip.Submit(ctx, column) },
 		Telemetry: recorder,
@@ -207,7 +205,7 @@ func Run(ctx context.Context, cfg Config) (err error) {
 	}()
 	group.Go(n.chain.Run)
 	epoch := transition.ComputeEpochAtSlot(c, n.chain.CurrentSlot())
-	if err := errors.Join(n.peers.UpdateRecord(epoch), n.gossip.Update(epoch, n.subnets)); err != nil {
+	if err := errors.Join(n.peers.UpdateRecord(epoch), n.gossip.Update(epoch, n.subnets())); err != nil {
 		return err
 	}
 	if err := n.host.StartDiscovery(cfg.DiscoveryPort, cfg.AdvertiseIP, network.nodes, n.peers.Admits); err != nil {
@@ -297,37 +295,6 @@ func fetchCheckpoint(ctx context.Context, c *types.Config, url string, genesis *
 	}
 }
 
-// loadMetaData returns what to tell peers of the node. The number goes up when the rest changes.
-//
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/p2p-interface.md#metadata
-func loadMetaData(c *types.Config, st *store.Store, custody uint64) (p2p.MetaData, error) {
-	now := p2p.MetaData{Attnets: [8]byte{1}, CustodyGroupCount: custody}
-	encoded, err := st.MetaData()
-	if err != nil {
-		return now, err
-	}
-	if encoded != nil {
-		var last p2p.MetaData
-		if err := c.SSZ().UnmarshalSSZ(&last, encoded); err != nil {
-			return now, fmt.Errorf("stored metadata: %w", err)
-		}
-		if custody > last.CustodyGroupCount {
-			// Peers would ask for columns of the blocks that are here already.
-			return now, fmt.Errorf("the store has %d custody groups: keeping %d takes an empty data directory",
-				last.CustodyGroupCount, custody)
-		}
-		now.SeqNumber = last.SeqNumber
-		if now == last {
-			return now, nil
-		}
-		now.SeqNumber++
-	}
-	if encoded, err = c.SSZ().MarshalSSZ(&now); err != nil {
-		return now, err
-	}
-	return now, st.PutMetaData(encoded)
-}
-
 // ensureKey makes the node's key if there is none.
 func ensureKey(path string) error {
 	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
@@ -341,10 +308,47 @@ func ensureKey(path string) error {
 	return os.WriteFile(path, []byte(hex.EncodeToString(key[:])), 0o600)
 }
 
+// subnets returns those of the sampled columns.
+func (n *node) subnets() []uint64 {
+	var subnets []uint64
+	for _, column := range n.chain.Sampled(^types.Slot(0)) {
+		subnets = append(subnets, da.SubnetForColumn(n.config, column))
+	}
+	return subnets
+}
+
+// keepMore has the node keep as many columns as it was told to, or as its validators call for if that is more. It
+// reports whether these are more than before. Those of blocks that are still to be synced are not changed.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/validator.md#validator-custody
+func (n *node) keepMore(ctx context.Context) (bool, error) {
+	if n.syncer.Behind() {
+		return false, nil
+	}
+	groups := n.custodyGroups
+	if attached := n.chain.Attached(); len(attached) > 0 {
+		finalized, err := n.chain.FinalizedState(ctx)
+		if err != nil {
+			return false, err
+		}
+		groups = max(groups, da.ValidatorsCustodyRequirement(n.config, finalized, attached))
+	}
+	if groups <= n.chain.MetaData().CustodyGroupCount {
+		return false, nil
+	}
+	sampled, err := da.SampledColumns(n.config, n.id, groups)
+	if err != nil {
+		return false, err
+	}
+	return n.chain.KeepMore(ctx, groups, sampled)
+}
+
 // everySlot logs how the chain stands, and keeps topics and the discovery record up to date.
 func (n *node) everySlot(ctx context.Context, updated types.Epoch, genesisMs uint64) {
 	timer := n.clock.NewTimer(0)
 	defer timer.Stop()
+	// stale is set until the topics and the record are up to date.
+	stale := false
 	for {
 		select {
 		case <-ctx.Done():
@@ -354,12 +358,16 @@ func (n *node) everySlot(ctx context.Context, updated types.Epoch, genesisMs uin
 		slot, status := n.chain.CurrentSlot(), n.chain.Status()
 		logger.Info(logger.Node, "slot %d: head %x of slot %d, finalized epoch %d, %d peers, syncing %t",
 			slot, status.HeadRoot[:4], status.HeadSlot, status.FinalizedEpoch, n.host.ConnectedPeers(), n.syncer.Behind())
-		if epoch := transition.ComputeEpochAtSlot(n.config, slot); epoch != updated {
-			if err := errors.Join(n.peers.UpdateRecord(epoch), n.gossip.Update(epoch, n.subnets)); err != nil {
+		more, err := n.keepMore(ctx)
+		if err != nil && ctx.Err() == nil {
+			logger.Error(logger.Node, "find out how many columns to keep: %v", err)
+		}
+		if epoch := transition.ComputeEpochAtSlot(n.config, slot); epoch != updated || more || stale {
+			err := errors.Join(n.peers.UpdateRecord(epoch), n.gossip.Update(epoch, n.subnets()))
+			if stale = err != nil; stale {
 				logger.Error(logger.Node, "update topics and record: %v", err)
-			} else {
-				updated = epoch
 			}
+			updated = epoch
 		}
 		// Halfway into the next slot, when its block has had time to come.
 		next := genesisMs + uint64(slot+1)*n.config.SlotDurationMs + n.config.SlotDurationMs/2

@@ -58,16 +58,15 @@ func (c *Chain) Status() p2p.Status {
 	status := p2p.Status{
 		ForkDigest:     c.Config.ComputeForkDigest(c.GenesisRoot, epoch),
 		FinalizedEpoch: v.finalized.Epoch, FinalizedRoot: v.finalized.Root,
-		HeadRoot: v.head.Root, HeadSlot: v.headSlot, EarliestAvailableSlot: v.oldest,
+		HeadRoot: v.head.Root, HeadSlot: v.headSlot,
+		// Not all columns are here from before the node came to keep more.
+		EarliestAvailableSlot: min(max(v.oldest, c.custody.Load().Since), v.headSlot),
 	}
 	if v.finalized.Epoch == 0 {
 		status.FinalizedRoot = types.Root{}
 	}
 	return status
 }
-
-// MetaData is what the node tells peers of what it keeps.
-func (c *Chain) MetaData() p2p.MetaData { return c.Options.MetaData }
 
 // Conflicts reports whether the chain has finalized another block than root at epoch.
 func (c *Chain) Conflicts(epoch types.Epoch, root types.Root) bool {

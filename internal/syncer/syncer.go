@@ -74,6 +74,7 @@ func New(ctx context.Context, c *chain.Chain, network *p2p.Service) *Syncer {
 func (s *Syncer) Run() {
 	s.group.Go(func() { s.every(s.fetchWaitedFor) })
 	s.group.Go(func() { s.every(s.backfill) })
+	s.group.Go(func() { s.every(s.fillGap) })
 	s.every(s.catchUp)
 	s.group.Close()
 }

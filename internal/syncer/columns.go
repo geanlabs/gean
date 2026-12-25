@@ -33,6 +33,31 @@ func (s *Syncer) fetchWaitedFor() {
 	}
 }
 
+// fillGap fetches the columns that the node came to keep after it had their blocks. It waits while the node is
+// catching up.
+func (s *Syncer) fillGap() {
+	for s.ctx.Err() == nil && !s.behind.Load() {
+		gap, err := s.chain.Gap(window)
+		if err != nil {
+			logger.Error(logger.Sync, "look for lacking columns: %v", err)
+		}
+		if gap == nil {
+			return
+		}
+		columns, missing := s.fetchColumns(gap.Blocks)
+		if err := s.chain.Fill(s.ctx, gap, columns, missing == nil); err != nil && s.ctx.Err() == nil {
+			logger.Error(logger.Sync, "store columns of slots %d to %d: %v", gap.Start, gap.End-1, err)
+			return
+		}
+		if missing != nil {
+			if s.ctx.Err() == nil && !errors.Is(missing, errNoPeer) {
+				logger.Warn(logger.Sync, "fetch columns of slots %d to %d: %v", gap.Start, gap.End-1, missing)
+			}
+			return
+		}
+	}
+}
+
 // fetchColumns asks the peers that keep them for columns of blocks, and verifies them. It returns what
 // it got by block, along with an error if that is not all.
 func (s *Syncer) fetchColumns(wanted map[types.Root]chain.Lacking) (map[types.Root][]*izar.DataColumnSidecar, error) {

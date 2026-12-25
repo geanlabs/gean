@@ -96,7 +96,7 @@ func (c *Chain) PayloadAttestationData(ctx context.Context, slot types.Slot) (*i
 		}
 		data = &izar.PayloadAttestationData{
 			BeaconBlockRoot: root, Slot: slot, PayloadPresent: c.timely[root],
-			BlobDataAvailable: len(s.LatestExecutionPayloadBid.BlobKZGCommitments) == 0 || len(c.columns.Missing(root)) == 0,
+			BlobDataAvailable: len(s.LatestExecutionPayloadBid.BlobKZGCommitments) == 0 || len(c.lacks(slot, root)) == 0,
 		}
 	}); err != nil || refusal != nil {
 		return nil, errors.Join(err, refusal)
