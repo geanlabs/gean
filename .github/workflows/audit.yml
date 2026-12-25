@@ -46,6 +46,6 @@ jobs:
       - run: command -v cargo-audit || cargo install cargo-audit --locked --version 0.23.0
       - run: |
           version=$(awk '$1 == "leanvm.org/go" {print $2}' go.mod)
-          curl --fail --silent --show-error --location --output Cargo.lock \
+          curl --fail --silent --show-error --location --retry 3 --output Cargo.lock \
             "https://raw.githubusercontent.com/leanEthereum/leanVM/bindings-$version/Cargo.lock"
           cargo audit --file Cargo.lock
