@@ -4,17 +4,20 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"syscall"
 
 	"github.com/geanlabs/gean/internal/core/crypto/xmss"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/gloas"
+	"github.com/geanlabs/gean/internal/types/heze"
+	"github.com/geanlabs/gean/internal/types/izar"
 )
 
 var (
@@ -26,10 +29,20 @@ var (
 	ErrSpent = errors.New("the key has no leaf left")
 )
 
+// keyID is a public key: the 40 bytes of an XMSS key, or the 48 of a BLS key.
+type keyID string
+
+func (id keyID) String() string { return hex.EncodeToString([]byte(id)) }
+
+const (
+	xmssSize = len(xmss.PublicKey{})
+	blsSize  = len(types.BLSPubkey{})
+)
+
 // record is what a key has signed. Besides the leaves, it holds only the highest of each kind, so
 // signing goes only forward, which is stricter than the slashing rules.
 type record struct {
-	// nextLeaf and all after it have not signed.
+	// nextLeaf and all after it have not signed. It stays 0 for a BLS key.
 	nextLeaf uint64
 	// blockSlot is the highest slot of a block, if there is one.
 	hasBlock  bool
@@ -58,6 +71,22 @@ func (r record) attestation(source, target types.Epoch) (record, error) {
 		return r, fmt.Errorf("%w: attestation from epoch %d to %d after epochs %d and %d", ErrSlashable, source, target, r.source, r.target)
 	}
 	r.hasAttestation, r.source, r.target = true, source, target
+	return r, nil
+}
+
+// with returns the record with an object, given as a pointer to its container. It stays the same with one that cannot
+// get a validator slashed.
+func (r record) with(object any) (record, error) {
+	switch o := object.(type) {
+	case *gloas.BeaconBlock:
+		return r.block(o.Slot)
+	case *heze.BeaconBlock:
+		return r.block(o.Slot)
+	case *izar.BeaconBlock:
+		return r.block(o.Slot)
+	case *izar.AttestationData:
+		return r.attestation(o.Source.Epoch, o.Target.Epoch)
+	}
 	return r, nil
 }
 
@@ -106,7 +135,7 @@ type history struct {
 	// held is the directory, locked. A lock on a file in it would be gone with the file.
 	held    *os.File
 	root    types.Root
-	records map[xmss.PublicKey]record
+	records map[keyID]record
 	// failed is the error of a write, after which it is not known what is on disk.
 	failed error
 }
@@ -116,8 +145,7 @@ const (
 	// markFile is there once there was a history.
 	markFile = "initialized"
 	// historyStart begins the file.
-	historyStart = "gean signing history 1\n"
-	entrySize    = len(xmss.PublicKey{}) + recordSize
+	historyStart = "gean signing history 2\n"
 )
 
 // openHistory opens the history in a directory, making an empty one for the chain with a genesis validators root
@@ -131,7 +159,7 @@ func openHistory(dir string, root *types.Root) (_ *history, err error) {
 	} else if _, err := os.Stat(filepath.Join(dir, historyFile)); err != nil {
 		return nil, err
 	}
-	h := &history{dir: dir, records: map[xmss.PublicKey]record{}}
+	h := &history{dir: dir, records: map[keyID]record{}}
 	if h.held, err = os.Open(dir); err != nil {
 		return nil, err
 	}
@@ -203,16 +231,16 @@ func syncDir(dir string) error {
 func (h *history) close() error { return h.held.Close() }
 
 // get returns the record of a key, or ErrNoHistory.
-func (h *history) get(key xmss.PublicKey) (record, error) {
+func (h *history) get(key keyID) (record, error) {
 	r, ok := h.records[key]
 	if !ok {
-		return r, fmt.Errorf("%w of key %x", ErrNoHistory, key)
+		return r, fmt.Errorf("%w of key %s", ErrNoHistory, key)
 	}
 	return r, nil
 }
 
 // put replaces records, and returns once they are on disk. After an error the history takes no more.
-func (h *history) put(records map[xmss.PublicKey]record) error {
+func (h *history) put(records map[keyID]record) error {
 	if h.failed != nil {
 		return h.failed
 	}
@@ -253,34 +281,43 @@ func (h *history) replace(name string, content []byte) error {
 func (h *history) encode() []byte {
 	b := append([]byte(historyStart), h.root[:]...)
 	for _, key := range h.keys() {
-		b = append(append(b, key[:]...), h.records[key].encode()...)
+		b = append(append(append(b, byte(len(key))), key...), h.records[key].encode()...) //nolint:gosec // A key has 48 bytes at most.
 	}
 	sum := sha256.Sum256(b)
 	return append(b, sum[:]...)
 }
 
 func (h *history) decode(b []byte) error {
-	size := len(b) - len(historyStart) - len(h.root) - sha256.Size
-	if size < 0 || size%entrySize != 0 {
-		return errors.New("damaged signing history")
+	damaged := errors.New("damaged signing history")
+	if len(b) < sha256.Size {
+		return damaged
 	}
 	content := b[:len(b)-sha256.Size]
-	if sha256.Sum256(content) != [sha256.Size]byte(b[len(content):]) || !strings.HasPrefix(string(content), historyStart) {
-		return errors.New("damaged signing history")
+	if sha256.Sum256(content) != [sha256.Size]byte(b[len(content):]) {
+		return damaged
 	}
-	content = content[len(historyStart):]
-	h.root = types.Root(content[:len(h.root)])
-	for entry := range slices.Chunk(content[len(h.root):], entrySize) {
-		r, err := decodeRecord(entry[len(xmss.PublicKey{}):])
+	content, ok := bytes.CutPrefix(content, []byte(historyStart))
+	if !ok {
+		return errors.New("the signing history has the format of another version of gean: export it with that one, both kinds of keys if it has them, and import it with this one into a new data directory")
+	}
+	if len(content) < len(h.root) {
+		return damaged
+	}
+	h.root, content = types.Root(content), content[len(h.root):]
+	for len(content) > 0 {
+		size := int(content[0])
+		if size != xmssSize && size != blsSize || len(content) < 1+size+recordSize {
+			return damaged
+		}
+		key := keyID(content[1 : 1+size])
+		r, err := decodeRecord(content[1+size : 1+size+recordSize])
 		if err != nil {
 			return err
 		}
-		h.records[xmss.PublicKey(entry[:len(xmss.PublicKey{})])] = r
+		h.records[key], content = r, content[1+size+recordSize:]
 	}
 	return nil
 }
 
 // keys returns the keys with a record, in order.
-func (h *history) keys() []xmss.PublicKey {
-	return slices.SortedFunc(maps.Keys(h.records), func(a, b xmss.PublicKey) int { return bytes.Compare(a[:], b[:]) })
-}
+func (h *history) keys() []keyID { return slices.Sorted(maps.Keys(h.records)) }

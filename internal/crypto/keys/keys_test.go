@@ -14,8 +14,10 @@ import (
 
 	leanpq "leanvm.org/go"
 
+	"github.com/geanlabs/gean/internal/core/crypto/bls"
 	"github.com/geanlabs/gean/internal/core/crypto/xmss"
 	"github.com/geanlabs/gean/internal/crypto/vrf"
+	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/testing/testkeys"
 )
 
@@ -72,6 +74,87 @@ func TestOpenKeystore(t *testing.T) {
 		if _, _, err := openKeystore([]byte(strings.Replace(vectorScrypt, `"n":262144`, params, 1)), password); err == nil {
 			t.Errorf("scrypt with %s: opened", params)
 		}
+	}
+}
+
+// These are the vectors of EIP-2335.
+const (
+	blsSecret = "000000000019d6689c085ae165831e934ff763ae46a2a6c172b3f1b60a8ce26f"
+	blsPubkey = "9612d7a727c9d0a22e185a1c768478dfe919cada9266988cb32359c11f2b7b27f4ae4040902382ae2910c15e2b420d07"
+	blsScrypt = `{"crypto":{"kdf":{"function":"scrypt","params":{"dklen":32,"n":262144,"p":1,"r":8,"salt":"` + vectorSalt + `"},"message":""},
+		"checksum":{"function":"sha256","params":{},"message":"d2217fe5f3e9a1e34581ef8a78f7c9928e436d36dacc5e846690a5581e8ea484"},
+		"cipher":{"function":"aes-128-ctr","params":{"iv":"264daa3f303d7259501c93d997d84fe6"},"message":"06ae90d55fe0a6e9c5c3bc5b170827b2e5cce3929ed3f116c2811e6366dfe20f"}},
+		"pubkey":"` + blsPubkey + `","path":"m/12381/60/3141592653/589793238","uuid":"1d85ae20-35c5-4611-98e8-aa14a633906f","version":4}`
+	blsPBKDF2 = `{"crypto":{"kdf":{"function":"pbkdf2","params":{"dklen":32,"c":262144,"prf":"hmac-sha256","salt":"` + vectorSalt + `"},"message":""},
+		"checksum":{"function":"sha256","params":{},"message":"8a9f5d9912ed7e75ea794bc5a89bca5f193721d30868ade6f73043c6ea6febf1"},
+		"cipher":{"function":"aes-128-ctr","params":{"iv":"264daa3f303d7259501c93d997d84fe6"},"message":"cee03fde2af33149775b7223e7845e4fb2c8ae1792e5f99fe9ecf474cc8c16ad"}},
+		"pubkey":"` + blsPubkey + `","path":"m/12381/60/0/0","uuid":"64625def-3331-4eea-ab6f-782f3ed16a83","version":4}`
+)
+
+func TestOpenBLSKeystore(t *testing.T) {
+	const password = "𝔱𝔢𝔰𝔱𝔭𝔞𝔰𝔰𝔴𝔬𝔯𝔡🔑"
+	want, err := bls.ParseSecretKey(bytes32(t, blsSecret))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, vector := range map[string]string{"scrypt": blsScrypt, "pbkdf2": blsPBKDF2} {
+		publicKey, secret, err := openBLSKeystore([]byte(vector), []byte(password))
+		if err != nil || hex.EncodeToString(publicKey[:]) != blsPubkey || secret.Sign([32]byte{1}) != want.Sign([32]byte{1}) {
+			t.Errorf("%s: key %x, %v", name, publicKey, err)
+		}
+	}
+	if _, _, err := openBLSKeystore([]byte(blsPBKDF2), []byte("\x00testpass\x1f\u0085word🔑\x7f")); err != nil {
+		t.Errorf("with control codes: %v", err)
+	}
+	if _, _, err := openBLSKeystore([]byte(blsPBKDF2), []byte("other")); !errors.Is(err, ErrPassword) {
+		t.Errorf("another password: %v, want %v", err, ErrPassword)
+	}
+	for _, change := range [][2]string{
+		{`"version":4`, `"version":5`}, {`"version":4`, `"version":4,"scheme":"leanxmss"`}, {`"pubkey":"96`, `"pubkey":"`},
+		{`"pubkey":"96`, `"pubkey":"97`}, {"aes-128-ctr", "aes-256-ctr"}, {`"dklen":32`, `"dklen":64`},
+	} {
+		changed := strings.Replace(blsPBKDF2, change[0], change[1], 1)
+		if changed == blsPBKDF2 {
+			t.Fatalf("nothing to change for %q", change[0])
+		}
+		if _, _, err := openBLSKeystore([]byte(changed), []byte(password)); err == nil {
+			t.Errorf("%s instead of %s: opened", change[1], change[0])
+		}
+	}
+}
+
+func TestLoadBLS(t *testing.T) {
+	dir := t.TempDir()
+	keysDir, secretsDir := filepath.Join(dir, "keys"), filepath.Join(dir, "secrets")
+	if _, err := LoadBLS(t.Context(), keysDir, secretsDir); err == nil {
+		t.Error("loaded keys from an empty directory")
+	}
+	want := map[types.BLSPubkey]bool{}
+	for i := range 3 {
+		want[testkeys.WriteBLS(t, keysDir, secretsDir, [32]byte{31: byte(i + 1)})] = true
+	}
+	loaded, err := LoadBLS(t.Context(), keysDir, secretsDir)
+	if err != nil || len(loaded) != 3 {
+		t.Fatalf("%d keys, %v", len(loaded), err)
+	}
+	for _, key := range loaded {
+		if !want[key.PublicKey] || key.Secret.PublicKey() != key.PublicKey {
+			t.Errorf("key %x", key.PublicKey)
+		}
+	}
+	first := filepath.Join(keysDir, fmt.Sprintf("0x%x", loaded[0].PublicKey))
+	secret := filepath.Join(secretsDir, filepath.Base(first))
+	if err := errors.Join(os.CopyFS(first+"00", os.DirFS(first)), os.Link(secret, secret+"00")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadBLS(t.Context(), keysDir, secretsDir); err == nil || !strings.Contains(err.Error(), "another keystore") {
+		t.Errorf("one key twice: %v", err)
+	}
+	if err := os.Remove(secret); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadBLS(t.Context(), keysDir, secretsDir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("without a password: %v", err)
 	}
 }
 

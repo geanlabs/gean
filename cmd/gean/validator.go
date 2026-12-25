@@ -25,8 +25,9 @@ func runValidator(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	if len(args) > 0 && (args[0] == "export-history" || args[0] == "import-history") {
 		name += " " + args[0]
 		var dataDir, file string
-		if dataDir, file, err = parseHistory(name, args[1:], stderr); err == nil {
-			run = func() error { return exportHistory(dataDir, file) }
+		var ofBLS bool
+		if dataDir, file, ofBLS, err = parseHistory(name, args[1:], stderr); err == nil {
+			run = func() error { return exportHistory(dataDir, file, ofBLS, stdout) }
 			if args[0] == "import-history" {
 				run = func() error { return importHistory(dataDir, file, stdout) }
 			}
@@ -134,25 +135,37 @@ func checkFlags(flags *flag.FlagSet, stderr io.Writer, required ...string) error
 	return nil
 }
 
-func parseHistory(name string, args []string, stderr io.Writer) (dataDir, file string, err error) {
+func parseHistory(name string, args []string, stderr io.Writer) (dataDir, file string, ofBLS bool, err error) {
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.StringVar(&dataDir, "data-dir", "", "`directory` of the validator client, which must not be running (required)")
-	flags.StringVar(&file, "file", "", "`file` in the EIP-8559 interchange format (required)")
-	if err := flags.Parse(args); err != nil {
-		return "", "", err
+	flags.StringVar(&file, "file", "", "`file` in the interchange format of EIP-8559, or of EIP-3076 for BLS keys (required)")
+	if strings.HasSuffix(name, "export-history") {
+		flags.BoolVar(&ofBLS, "bls", false, "export the history of the BLS keys, which sign before Izar, and not that of the XMSS keys")
 	}
-	return dataDir, file, checkFlags(flags, stderr, "data-dir", "file")
+	if err := flags.Parse(args); err != nil {
+		return "", "", false, err
+	}
+	return dataDir, file, ofBLS, checkFlags(flags, stderr, "data-dir", "file")
 }
 
 // exportHistory writes a new file. The keys must not sign here after it, unless they come back with a history.
-func exportHistory(dataDir, file string) error {
+func exportHistory(dataDir, file string, ofBLS bool, stdout io.Writer) error {
 	f, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
-	if err := errors.Join(signer.Export(validator.SigningDir(dataDir), f), f.Sync(), f.Close()); err != nil {
+	written, left, err := signer.Export(validator.SigningDir(dataDir), f, ofBLS)
+	if err := errors.Join(err, f.Sync(), f.Close()); err != nil {
 		return errors.Join(err, os.Remove(file))
+	}
+	kind, other, how := "XMSS", "BLS", "with --bls"
+	if ofBLS {
+		kind, other, how = other, kind, "without --bls"
+	}
+	fmt.Fprintf(stdout, "exported the signing history of %d %s keys\n", written, kind)
+	if left > 0 {
+		fmt.Fprintf(stdout, "NOT exported: that of %d %s keys, which takes another export %s\n", left, other, how)
 	}
 	return nil
 }
