@@ -11,10 +11,12 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
 
+	"github.com/geanlabs/gean/internal/api"
 	"github.com/geanlabs/gean/internal/chain"
 	"github.com/geanlabs/gean/internal/checkpoint"
 	"github.com/geanlabs/gean/internal/core/clock"
@@ -54,8 +56,8 @@ type Config struct {
 	Bootnodes []string
 	// CustodyGroups is how many groups of data columns to keep, if that is more than nodes have to.
 	CustodyGroups uint64
-	// MetricsAddress is where to serve metrics, or empty.
-	MetricsAddress string
+	// APIAddress is where to serve the Beacon API, and MetricsAddress metrics. Either may be empty.
+	APIAddress, MetricsAddress string
 
 	// Clock is the system's unless set.
 	Clock clock.Clock
@@ -158,6 +160,10 @@ func Run(ctx context.Context, cfg Config) (err error) {
 	n.syncer = syncer.New(ctx, n.chain, n.peers)
 
 	var servers []*httpapi.Server
+	if cfg.APIAddress != "" {
+		handler := api.Handler(api.Options{Chain: n.chain, Host: n.host, Behind: n.syncer.Behind, Version: version()})
+		servers = append(servers, httpapi.New("beacon API", cfg.APIAddress, handler, 0))
+	}
 	if cfg.MetricsAddress != "" {
 		servers = append(servers, httpapi.New("metrics", cfg.MetricsAddress, httpapi.MetricsHandler(n.newRegistry()), time.Second))
 	}
@@ -195,6 +201,18 @@ func Run(ctx context.Context, cfg Config) (err error) {
 	case err := <-failed:
 		return err
 	}
+}
+
+// version names the client and the commit it was built from, if that is known.
+func version() string {
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, setting := range info.Settings {
+			if setting.Key == "vcs.revision" {
+				return "gean/" + setting.Value[:min(8, len(setting.Value))]
+			}
+		}
+	}
+	return "gean"
 }
 
 // openChain returns the importer of the chain in the store, after starting one if there is none.

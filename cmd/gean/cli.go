@@ -75,6 +75,8 @@ func parseBeacon(args []string, stderr io.Writer) (*node.Config, error) {
 		return nil
 	})
 	flags.Uint64Var(&cfg.CustodyGroups, "custody-group-count", 0, "how many groups of data columns to keep, if more than nodes have to")
+	apiAddress := flags.String("http-address", "127.0.0.1", "`IP` to serve the Beacon API at")
+	apiPort := flags.Int("http-port", 5052, "port to serve the Beacon API at, or 0 for none")
 	metricsAddress := flags.String("metrics-address", "127.0.0.1", "`IP` to serve metrics and profiles at")
 	metricsPort := flags.Int("metrics-port", 5054, "port to serve metrics and profiles at, or 0 for none")
 	if err := flags.Parse(args); err != nil {
@@ -95,6 +97,9 @@ func parseBeacon(args []string, stderr io.Writer) (*node.Config, error) {
 	}
 	if cfg.Port == cfg.DiscoveryPort && cfg.Port != 0 {
 		return fail("--port and --discovery-port are both %d", cfg.Port)
+	}
+	if *apiPort != 0 {
+		cfg.APIAddress = net.JoinHostPort(*apiAddress, strconv.Itoa(*apiPort))
 	}
 	if *metricsPort != 0 {
 		cfg.MetricsAddress = net.JoinHostPort(*metricsAddress, strconv.Itoa(*metricsPort))

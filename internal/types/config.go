@@ -18,6 +18,7 @@ type Config struct {
 	// blobSchedule is BLOB_SCHEDULE, oldest entry first.
 	blobSchedule            []BlobParameters
 	maxBlobsPerBlockElectra uint64
+	spec                    map[string]any
 	// ssz is PRESET_BASE's encoder.
 	ssz *dynssz.DynSsz
 
@@ -117,7 +118,13 @@ func ParseConfig(data []byte) (*Config, error) {
 	if err != nil {
 		return nil, fmt.Errorf("config: PRESET_BASE: %w", err)
 	}
-	c := &Config{ssz: p.encoder}
+	c := &Config{ssz: p.encoder, spec: map[string]any{}}
+	for name, value := range p.values {
+		c.spec[name] = fmt.Sprint(value)
+	}
+	for name, value := range raw {
+		c.spec[name] = specForm(&value)
+	}
 	for _, v := range []struct {
 		name string
 		out  *uint64
@@ -253,6 +260,47 @@ func ParseConfig(data []byte) (*Config, error) {
 		}
 	}
 	return c, nil
+}
+
+// Spec returns the values of the preset and of config.yaml by name, those that gean does not use
+// included. As in the Beacon API, each is a string or a list of objects.
+func (c *Config) Spec() map[string]any { return c.spec }
+
+func specForm(n *yaml.Node) any {
+	switch n.Kind {
+	case yaml.MappingNode:
+		object := map[string]any{}
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			object[n.Content[i].Value] = specForm(n.Content[i+1])
+		}
+		return object
+	case yaml.SequenceNode:
+		list := []any{}
+		for _, item := range n.Content {
+			list = append(list, specForm(item))
+		}
+		return list
+	}
+	return n.Value
+}
+
+// ScheduledFork is a fork that the network runs from an epoch on.
+type ScheduledFork struct {
+	Previous, Version Version
+	Epoch             Epoch
+}
+
+// ForkSchedule returns the forks that have an epoch, in order.
+func (c *Config) ForkSchedule() []ScheduledFork {
+	previous := c.forks[Phase0].version
+	schedule := []ScheduledFork{{previous, previous, 0}}
+	for _, fork := range c.forks[Altair:] {
+		if fork.epoch != FarFutureEpoch {
+			schedule = append(schedule, ScheduledFork{previous, fork.version, fork.epoch})
+			previous = fork.version
+		}
+	}
+	return schedule
 }
 
 // SSZ encodes and decodes containers with the sizes of the network's preset.
