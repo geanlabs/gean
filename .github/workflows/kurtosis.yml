@@ -57,7 +57,7 @@ jobs:
       - name: Wait for finality
         run: |
           url() { kurtosis port print gean "$1" http; }
-          BEACON_NODES="lighthouse=$(url cl-1-lighthouse-geth),gean=$(url cl-2-gean-geth),prysm=$(url cl-3-prysm-geth),gean-with-prysm=$(url cl-4-gean-geth)"
+          BEACON_NODES="prysm=$(url cl-1-prysm-geth),gean=$(url cl-2-gean-geth),gean-with-prysm=$(url cl-3-gean-geth),lighthouse=$(url cl-4-lighthouse-geth)"
           export BEACON_NODES
           go test -tags kurtosis ./testing/kurtosis -count=1 -v -timeout 30m
       - name: Save the logs
