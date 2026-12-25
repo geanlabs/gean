@@ -18,6 +18,7 @@ import (
 	"github.com/geanlabs/gean/internal/core/p2p/host"
 	"github.com/geanlabs/gean/internal/p2p"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
 )
 
@@ -62,12 +63,15 @@ func Handler(o Options) http.Handler {
 		"GET /eth/v2/beacon/blocks/{block_id}/attestations":         a.blockAttestations,
 		"GET /eth/v1/beacon/execution_payload_envelopes/{block_id}": a.envelope,
 
-		"POST /eth/v2/beacon/blocks":                      a.synced(a.publishBlock),
-		"POST /eth/v1/beacon/execution_payload_envelopes": a.synced(a.publishEnvelope),
-		"POST /eth/v2/beacon/pool/attestations":           a.synced(submitAll[izar.SingleAttestation](a)),
-		"POST /eth/v1/beacon/pool/payload_attestations":   a.synced(submitAll[izar.PayloadAttestationMessage](a)),
-		"POST /eth/v1/beacon/pool/proposer_slashings":     a.submitOne(new(izar.ProposerSlashing)),
-		"POST /eth/v2/beacon/pool/attester_slashings":     a.submitOne(new(izar.AttesterSlashing)),
+		"POST /eth/v2/beacon/blocks":                        a.synced(a.publishBlock),
+		"POST /eth/v1/beacon/execution_payload_envelopes":   a.synced(a.publishEnvelope),
+		"POST /eth/v2/beacon/pool/attestations":             a.synced(a.submitAll(kind{of[heze.SingleAttestation](), of[izar.SingleAttestation]()})),
+		"POST /eth/v1/beacon/pool/payload_attestations":     a.synced(a.submitAll(kind{of[heze.PayloadAttestationMessage](), of[izar.PayloadAttestationMessage]()})),
+		"POST /eth/v1/beacon/pool/proposer_slashings":       a.submitOne(kind{of[heze.ProposerSlashing](), of[izar.ProposerSlashing]()}),
+		"POST /eth/v2/beacon/pool/attester_slashings":       a.submitOne(kind{of[heze.AttesterSlashing](), of[izar.AttesterSlashing]()}),
+		"POST /eth/v1/beacon/pool/voluntary_exits":          a.submitOne(kind{bls: of[heze.SignedVoluntaryExit]()}),
+		"POST /eth/v1/beacon/pool/bls_to_execution_changes": a.submitAll(kind{bls: of[heze.SignedBLSToExecutionChange]()}),
+		"POST /eth/v1/beacon/pool/sync_committees":          a.synced(a.submitAll(kind{bls: of[heze.SyncCommitteeMessage]()})),
 
 		"GET /eth/v2/debug/beacon/states/{state_id}":                  a.state,
 		"GET /eth/v2/debug/beacon/heads":                              a.heads,
@@ -83,23 +87,30 @@ func Handler(o Options) http.Handler {
 		"POST /eth/v1/beacon/states/{state_id}/validator_balances":    a.validatorBalances,
 		"GET /eth/v1/beacon/states/{state_id}/committees":             a.committees,
 
-		"GET /eth/v1/beacon/states/{state_id}/pending_deposits":            a.stateList(func(s *izar.BeaconState) any { return s.PendingDeposits }),
-		"GET /eth/v1/beacon/states/{state_id}/pending_partial_withdrawals": a.stateList(func(s *izar.BeaconState) any { return s.PendingPartialWithdrawals }),
-		"GET /eth/v1/beacon/states/{state_id}/pending_consolidations":      a.stateList(func(s *izar.BeaconState) any { return s.PendingConsolidations }),
-		"GET /eth/v1/beacon/states/{state_id}/proposer_lookahead":          a.stateList(func(s *izar.BeaconState) any { return s.ProposerLookahead }),
-		"GET /eth/v1/beacon/states/{state_id}/builder_pending_withdrawals": a.stateList(func(s *izar.BeaconState) any { return s.BuilderPendingWithdrawals }),
-		"GET /eth/v1/beacon/states/{state_id}/builder_pending_payments":    a.stateList(func(s *izar.BeaconState) any { return s.BuilderPendingPayments }),
+		"GET /eth/v1/beacon/states/{state_id}/pending_deposits":            a.stateList(func(s *izar.BeaconState) any { return s.PendingDeposits }, func(s *heze.BeaconState) any { return s.PendingDeposits }),
+		"GET /eth/v1/beacon/states/{state_id}/pending_partial_withdrawals": a.stateList(func(s *izar.BeaconState) any { return s.PendingPartialWithdrawals }, func(s *heze.BeaconState) any { return s.PendingPartialWithdrawals }),
+		"GET /eth/v1/beacon/states/{state_id}/pending_consolidations":      a.stateList(func(s *izar.BeaconState) any { return s.PendingConsolidations }, func(s *heze.BeaconState) any { return s.PendingConsolidations }),
+		"GET /eth/v1/beacon/states/{state_id}/proposer_lookahead":          a.stateList(func(s *izar.BeaconState) any { return s.ProposerLookahead }, func(s *heze.BeaconState) any { return s.ProposerLookahead }),
+		"GET /eth/v1/beacon/states/{state_id}/builder_pending_withdrawals": a.stateList(func(s *izar.BeaconState) any { return s.BuilderPendingWithdrawals }, func(s *heze.BeaconState) any { return s.BuilderPendingWithdrawals }),
+		"GET /eth/v1/beacon/states/{state_id}/builder_pending_payments":    a.stateList(func(s *izar.BeaconState) any { return s.BuilderPendingPayments }, func(s *heze.BeaconState) any { return s.BuilderPendingPayments }),
 		"GET /eth/v1/beacon/states/{state_id}/ptc":                         a.ptc,
+		"GET /eth/v1/beacon/states/{state_id}/sync_committees":             a.syncCommittees,
 
-		"GET /eth/v1/validator/duties/proposer/{epoch}":  a.synced(a.proposerDuties),
-		"GET /eth/v2/validator/duties/proposer/{epoch}":  a.synced(a.proposerDuties),
-		"POST /eth/v1/validator/duties/attester/{epoch}": a.synced(a.attesterDuties),
-		"POST /eth/v1/validator/duties/ptc/{epoch}":      a.synced(a.ptcDuties),
-		"GET /eth/v1/validator/attestation_data":         a.synced(a.attestationData),
-		"GET /eth/v1/validator/payload_attestation_data": a.synced(a.payloadAttestationData),
-		"POST /eth/v1/validator/proposer_preferences":    submitAll[izar.SignedProposerPreferences](a),
-		// All attestations are on one subnet, which the node is always on.
-		"POST /eth/v1/validator/beacon_committee_subscriptions":                 func(*http.Request) (*answer, error) { return &answer{}, nil },
+		"GET /eth/v1/validator/duties/proposer/{epoch}":         a.synced(a.proposerDuties),
+		"GET /eth/v2/validator/duties/proposer/{epoch}":         a.synced(a.proposerDuties),
+		"POST /eth/v1/validator/duties/attester/{epoch}":        a.synced(a.attesterDuties),
+		"POST /eth/v1/validator/duties/ptc/{epoch}":             a.synced(a.ptcDuties),
+		"GET /eth/v1/validator/attestation_data":                a.synced(a.attestationData),
+		"GET /eth/v1/validator/payload_attestation_data":        a.synced(a.payloadAttestationData),
+		"POST /eth/v1/validator/proposer_preferences":           a.submitAll(kind{of[heze.SignedProposerPreferences](), of[izar.SignedProposerPreferences]()}),
+		"POST /eth/v1/validator/beacon_committee_subscriptions": a.subscribe,
+		// The node is on all subnets of the sync committee.
+		"POST /eth/v1/validator/sync_committee_subscriptions":                   func(*http.Request) (*answer, error) { return &answer{}, nil },
+		"POST /eth/v1/validator/duties/sync/{epoch}":                            a.synced(a.syncDuties),
+		"GET /eth/v2/validator/aggregate_attestation":                           a.synced(a.aggregate),
+		"POST /eth/v2/validator/aggregate_and_proofs":                           a.synced(a.submitAll(kind{bls: of[heze.SignedAggregateAndProof]()})),
+		"GET /eth/v1/validator/sync_committee_contribution":                     a.synced(a.contribution),
+		"POST /eth/v1/validator/contribution_and_proofs":                        a.synced(a.submitAll(kind{bls: of[heze.SignedContributionAndProof]()})),
 		"POST /eth/v1/validator/prepare_beacon_proposer":                        a.prepareProposers,
 		"POST /eth/v1/validator/liveness/{epoch}":                               a.synced(a.liveness),
 		"POST /eth/v4/validator/blocks/{slot}":                                  a.synced(a.produceBlock),

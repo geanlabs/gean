@@ -40,7 +40,7 @@ func (s *Service) UpdateRecord(epoch types.Epoch) error {
 	s.host.SetENREntry(enr.WithEntry("eth2", eth2))
 	s.host.SetENREntry(enr.WithEntry("nfd", nextDigest[:]))
 	s.host.SetENREntry(enr.WithEntry("attnets", metaData.Attnets[:]))
-	syncnets := s.syncnets()
+	syncnets := Syncnets(s.config, epoch)
 	s.host.SetENREntry(enr.WithEntry("syncnets", syncnets[:]))
 	// RLP has the number in the spec's form: big endian, without leading zeros.
 	s.host.SetENREntry(enr.WithEntry("cgc", metaData.CustodyGroupCount))
@@ -60,9 +60,9 @@ func (s *Service) Admits(node *enode.Node) bool {
 	return forkID.ForkDigest == s.node.Status().ForkDigest
 }
 
-// syncnets returns the sync committee subnets that the node is in as bits: all of them, until Izar has none.
-func (s *Service) syncnets() [1]byte {
-	if s.config.ForkAt(types.Epoch(s.epoch.Load())) == types.Izar {
+// Syncnets returns the sync committee subnets that a node is in at epoch as bits: all of them, until Izar has none.
+func Syncnets(c *types.Config, epoch types.Epoch) [1]byte {
+	if c.ForkAt(epoch) == types.Izar {
 		return [1]byte{}
 	}
 	return [1]byte{1<<transition.SyncCommitteeSubnetCount - 1}

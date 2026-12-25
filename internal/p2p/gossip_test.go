@@ -184,6 +184,57 @@ func TestTopicsAcrossForks(t *testing.T) {
 	}
 }
 
+// The node is in the subnet of a committee whose votes are aggregated here, for the epoch of its slot.
+func TestAggregate(t *testing.T) {
+	config := configWith(t, map[string]string{"GLOAS": "0", "HEZE": "0", "IZAR": "3"})
+	h := newHosts(t, config)[0]
+	g := NewGossip(config, h, genesisRoot, &testChain{}, clock.Real{}, nil)
+	id, err := discovery.NodeID(h.PeerID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Update(1, nil); err != nil {
+		t.Fatal(err)
+	}
+	perEpoch := types.Slot(config.SlotsPerEpoch)
+	// The second committee of two in the fourth slot of an epoch is on subnet 7.
+	const subnet = 7
+	if own := slices.Concat(AttestationSubnets(config, id, 1), AttestationSubnets(config, id, 2)); slices.Contains(own, subnet) {
+		t.Fatalf("the node is always on subnets %v", own)
+	}
+	topic := g.topicName(attestationTopic(subnet), 1)
+	for _, tt := range []struct {
+		name              string
+		slot              types.Slot
+		committees, index uint64
+		ok, outdated      bool
+	}{
+		{"past epoch", 3, 2, 1, true, false},
+		{"far epoch", 3*perEpoch + 3, 2, 1, false, false},
+		{"no such committee", perEpoch + 3, 2, 2, false, false},
+		{"too many committees", perEpoch + 3, config.MaxCommitteesPerSlot + 1, 1, false, false},
+		{"next epoch", 2*perEpoch + 3, 2, 1, true, true},
+	} {
+		if err := g.Aggregate(tt.slot, tt.committees, types.CommitteeIndex(tt.index)); (err == nil) != tt.ok || g.Outdated() != tt.outdated {
+			t.Errorf("%s: %v, outdated %v", tt.name, err, g.Outdated())
+		}
+	}
+	for _, tt := range []struct {
+		epoch types.Epoch
+		in    bool
+	}{{1, true}, {2, true}, {3, false}} {
+		if err := g.Update(tt.epoch, nil); err != nil {
+			t.Fatal(err)
+		}
+		if g.joined[topic] != tt.in || g.Outdated() {
+			t.Errorf("epoch %d: on the subnet %v, want %v", tt.epoch, g.joined[topic], tt.in)
+		}
+	}
+	if err := g.Aggregate(3*perEpoch+3, 2, 1); err != nil || g.Outdated() {
+		t.Errorf("Izar has one subnet, but: %v, outdated %v", err, g.Outdated())
+	}
+}
+
 // mesh connects two hosts, and waits for the heartbeat that puts them in each other's meshes. Until then
 // what one publishes is lost.
 func mesh(t *testing.T, hosts [2]*host.Host) {

@@ -12,23 +12,25 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 
 	"github.com/geanlabs/gean/internal/forkchoice"
+	transitionheze "github.com/geanlabs/gean/internal/transition/heze"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
 	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 // findState returns the state that a request names by a slot, its root, head, finalized, justified or
 // genesis, and how settled it is.
-func (a *api) findState(r *http.Request) (*izar.BeaconState, map[string]any, error) {
+func (a *api) findState(r *http.Request) (*versioned.State, map[string]any, error) {
 	id, summary := r.PathValue("state_id"), a.Chain.Summary()
-	atSlot := func(slot types.Slot) (*izar.BeaconState, map[string]any, error) {
-		s, err := versioned.IzarState(a.Chain.StateAt(r.Context(), slot))
+	atSlot := func(slot types.Slot) (*versioned.State, map[string]any, error) {
+		s, err := a.Chain.StateAt(r.Context(), slot)
 		return s, a.meta(slot, true), err
 	}
 	switch id {
 	case "head":
-		s, err := versioned.IzarState(a.Chain.StateOf(r.Context(), summary.Head))
+		s, err := a.Chain.StateOf(r.Context(), summary.Head)
 		return s, a.meta(summary.HeadSlot, true), err
 	case "finalized":
 		return atSlot(transition.ComputeStartSlotAtEpoch(a.config, summary.Finalized.Epoch))
@@ -42,7 +44,7 @@ func (a *api) findState(r *http.Request) (*izar.BeaconState, map[string]any, err
 		if err != nil {
 			return nil, nil, err
 		}
-		s, err := versioned.IzarState(a.Chain.StateOf(r.Context(), block))
+		s, err := a.Chain.StateOf(r.Context(), block)
 		return s, a.meta(slot, true), err
 	}
 	slot, err := strconv.ParseUint(id, 10, 64)
@@ -57,7 +59,7 @@ func (a *api) state(r *http.Request) (*answer, error) {
 	if err != nil {
 		return nil, err
 	}
-	return a.container(s, s.Slot, meta)
+	return a.container(s.Value(), s.Slot(), meta)
 }
 
 // heads returns the head alone, though the endpoint is for all of them.
@@ -119,7 +121,7 @@ func (a *api) stateRoot(r *http.Request) (*answer, error) {
 	if err != nil {
 		return nil, err
 	}
-	root, err := a.config.SSZ().HashTreeRoot(s)
+	root, err := a.config.SSZ().HashTreeRoot(s.Value())
 	return &answer{data: map[string]any{"root": hexString(root[:])}, meta: meta}, err
 }
 
@@ -128,7 +130,8 @@ func (a *api) stateFork(r *http.Request) (*answer, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &answer{data: lazy{&s.Fork}, meta: meta}, nil
+	fork := part(s, func(s *izar.BeaconState) any { return &s.Fork }, func(s *heze.BeaconState) any { return &s.Fork })
+	return &answer{data: lazy{fork}, meta: meta}, nil
 }
 
 func (a *api) finalityCheckpoints(r *http.Request) (*answer, error) {
@@ -136,9 +139,11 @@ func (a *api) finalityCheckpoints(r *http.Request) (*answer, error) {
 	if err != nil {
 		return nil, err
 	}
+	previous := part(s, func(s *izar.BeaconState) *izar.Checkpoint { return &s.PreviousJustifiedCheckpoint },
+		func(s *heze.BeaconState) *izar.Checkpoint { return &s.PreviousJustifiedCheckpoint })
+	justified, finalized := s.Checkpoints()
 	return &answer{data: map[string]any{
-		"previous_justified": lazy{&s.PreviousJustifiedCheckpoint}, "current_justified": lazy{&s.CurrentJustifiedCheckpoint},
-		"finalized": lazy{&s.FinalizedCheckpoint},
+		"previous_justified": lazy{previous}, "current_justified": lazy{&justified}, "finalized": lazy{&finalized},
 	}, meta: meta}, nil
 }
 
@@ -148,7 +153,7 @@ func (a *api) randao(r *http.Request) (*answer, error) {
 	if err != nil {
 		return nil, err
 	}
-	epoch := transition.ComputeEpochAtSlot(a.config, s.Slot)
+	epoch := transition.ComputeEpochAtSlot(a.config, s.Slot())
 	if text := r.URL.Query().Get("epoch"); text != "" {
 		wanted, err := strconv.ParseUint(text, 10, 64)
 		// The mixes are a ring that holds the last EPOCHS_PER_HISTORICAL_VECTOR epochs up to the state's.
@@ -157,63 +162,123 @@ func (a *api) randao(r *http.Request) (*answer, error) {
 		}
 		epoch = types.Epoch(wanted)
 	}
-	mix := transition.GetRandaoMix(a.config, s, epoch)
+	mix := s.RandaoMixes()[uint64(epoch)%a.config.EpochsPerHistoricalVector]
 	return &answer{data: map[string]any{"randao": hexString(mix[:])}, meta: meta}, nil
 }
 
+// part returns what one of the functions finds in a state, of which the second takes those from before Izar.
+func part[T any](s *versioned.State, ofIzar func(*izar.BeaconState) T, before func(*heze.BeaconState) T) T {
+	if s.Izar != nil {
+		return ofIzar(s.Izar)
+	}
+	return before(s.AsHeze())
+}
+
 // stateList answers with a list of a state, which has the state's version.
-func (a *api) stateList(list func(*izar.BeaconState) any) func(*http.Request) (*answer, error) {
+func (a *api) stateList(ofIzar func(*izar.BeaconState) any, before func(*heze.BeaconState) any) func(*http.Request) (*answer, error) {
 	return func(r *http.Request) (*answer, error) {
 		s, meta, err := a.findState(r)
 		if err != nil {
 			return nil, err
 		}
-		return a.container(list(s), s.Slot, meta)
+		return a.container(part(s, ofIzar, before), s.Slot(), meta)
 	}
 }
 
-// ptcCommittee is the payload timeliness committee of a slot.
-type ptcCommittee struct {
-	Slot       types.Slot
-	Validators []types.ValidatorIndex `ssz-size:"32" dynssz-size:"PTC_SIZE_IZAR"`
-}
+// These are the payload timeliness committee of a slot.
+type (
+	ptcCommittee struct {
+		Slot       types.Slot
+		Validators []types.ValidatorIndex `ssz-size:"32" dynssz-size:"PTC_SIZE_IZAR"`
+	}
+	ptcCommitteeBeforeIzar struct {
+		Slot       types.Slot
+		Validators []types.ValidatorIndex `ssz-size:"512" dynssz-size:"PTC_SIZE"`
+	}
+)
 
 func (a *api) ptc(r *http.Request) (*answer, error) {
 	s, meta, err := a.findState(r)
 	if err != nil {
 		return nil, err
 	}
-	slot := s.Slot
+	slot := s.Slot()
 	if text := r.URL.Query().Get("slot"); text != "" {
 		if slot, err = number[types.Slot]("slot", text); err != nil {
 			return nil, err
 		}
 	}
-	committee, ok := transition.PTC(a.config, s, slot)
+	committee, ok := a.Chain.Importer.Rules().PTC(s, slot)
 	if !ok {
 		return nil, badRequest("slot %d is outside the payload timeliness committee window of the state", slot)
 	}
-	return a.container(&ptcCommittee{slot, committee}, s.Slot, meta)
+	if s.Izar == nil {
+		return a.container(&ptcCommitteeBeforeIzar{slot, committee}, s.Slot(), meta)
+	}
+	return a.container(&ptcCommittee{slot, committee}, s.Slot(), meta)
+}
+
+// registry is the validators of a state of any fork.
+type registry struct {
+	count    int
+	balances []types.Gwei
+	epoch    types.Epoch
+	key      func(types.ValidatorIndex) []byte
+	keySize  int
+	life     func(types.ValidatorIndex) life
+	// container returns a pointer to a validator.
+	container func(types.ValidatorIndex) any
+}
+
+// life is what says where a validator is in its life.
+type life struct {
+	eligible, active, exit, withdrawable types.Epoch
+	slashed                              bool
+}
+
+func (a *api) registryOf(s *versioned.State) *registry {
+	epoch := transition.ComputeEpochAtSlot(a.config, s.Slot())
+	return part(s, func(s *izar.BeaconState) *registry {
+		return &registry{
+			len(s.Validators), s.Balances, epoch,
+			func(i types.ValidatorIndex) []byte { return s.Validators[i].Pubkey[:] }, len(izar.XMSSPubkey{}),
+			func(i types.ValidatorIndex) life {
+				v := &s.Validators[i]
+				return life{v.ActivationEligibilityEpoch, v.ActivationEpoch, v.ExitEpoch, v.WithdrawableEpoch, v.Slashed}
+			},
+			func(i types.ValidatorIndex) any { return &s.Validators[i] },
+		}
+	}, func(s *heze.BeaconState) *registry {
+		return &registry{
+			len(s.Validators), s.Balances, epoch,
+			func(i types.ValidatorIndex) []byte { return s.Validators[i].Pubkey[:] }, len(types.BLSPubkey{}),
+			func(i types.ValidatorIndex) life {
+				v := &s.Validators[i]
+				return life{v.ActivationEligibilityEpoch, v.ActivationEpoch, v.ExitEpoch, v.WithdrawableEpoch, v.Slashed}
+			},
+			func(i types.ValidatorIndex) any { return &s.Validators[i] },
+		}
+	})
 }
 
 // validatorStatus returns where a validator is in its life.
 //
 // https://hackmd.io/ofFJ5gOmQpu1jjHilHbdQQ
-func validatorStatus(v *izar.Validator, balance types.Gwei, epoch types.Epoch) string {
+func validatorStatus(v life, balance types.Gwei, epoch types.Epoch) string {
 	switch {
-	case epoch < v.ActivationEpoch && v.ActivationEligibilityEpoch == types.FarFutureEpoch:
+	case epoch < v.active && v.eligible == types.FarFutureEpoch:
 		return "pending_initialized"
-	case epoch < v.ActivationEpoch:
+	case epoch < v.active:
 		return "pending_queued"
-	case epoch < v.ExitEpoch && v.ExitEpoch == types.FarFutureEpoch:
+	case epoch < v.exit && v.exit == types.FarFutureEpoch:
 		return "active_ongoing"
-	case epoch < v.ExitEpoch && v.Slashed:
+	case epoch < v.exit && v.slashed:
 		return "active_slashed"
-	case epoch < v.ExitEpoch:
+	case epoch < v.exit:
 		return "active_exiting"
-	case epoch < v.WithdrawableEpoch && v.Slashed:
+	case epoch < v.withdrawable && v.slashed:
 		return "exited_slashed"
-	case epoch < v.WithdrawableEpoch:
+	case epoch < v.withdrawable:
 		return "exited_unslashed"
 	case balance != 0:
 		return "withdrawal_possible"
@@ -221,21 +286,19 @@ func validatorStatus(v *izar.Validator, balance types.Gwei, epoch types.Epoch) s
 	return "withdrawal_done"
 }
 
-func (a *api) validatorJSON(s *izar.BeaconState, index types.ValidatorIndex) map[string]any {
-	epoch := transition.ComputeEpochAtSlot(a.config, s.Slot)
+func (r *registry) json(index types.ValidatorIndex) map[string]any {
 	return map[string]any{
-		"index": decimal(index), "balance": decimal(s.Balances[index]),
-		"status":    validatorStatus(&s.Validators[index], s.Balances[index], epoch),
-		"validator": lazy{&s.Validators[index]},
+		"index": decimal(index), "balance": decimal(r.balances[index]),
+		"status": validatorStatus(r.life(index), r.balances[index], r.epoch), "validator": lazy{r.container(index)},
 	}
 }
 
-// findValidators returns the validators that IDs name by index or public key, or all without any.
+// find returns the validators that IDs name by index or public key, or all without any.
 // Unknown ones are left out, as the API asks.
-func findValidators(s *izar.BeaconState, ids []string) ([]types.ValidatorIndex, error) {
+func (r *registry) find(ids []string) ([]types.ValidatorIndex, error) {
 	var indices []types.ValidatorIndex
 	if len(ids) == 0 {
-		for i := range s.Validators {
+		for i := range r.count {
 			indices = append(indices, types.ValidatorIndex(i)) //nolint:gosec // It is an index.
 		}
 		return indices, nil
@@ -243,17 +306,18 @@ func findValidators(s *izar.BeaconState, ids []string) ([]types.ValidatorIndex, 
 	keys := map[string]types.ValidatorIndex{}
 	for _, id := range ids {
 		if index, err := strconv.ParseUint(id, 10, 64); err == nil {
-			if index < uint64(len(s.Validators)) {
+			if index < uint64(r.count) { //nolint:gosec // It is a length.
 				indices = append(indices, types.ValidatorIndex(index))
 			}
 			continue
 		}
-		if key, err := hexutil.Decode(id); err != nil || len(key) != len(izar.XMSSPubkey{}) {
+		if key, err := hexutil.Decode(id); err != nil || len(key) != r.keySize {
 			return nil, badRequest("invalid validator ID %q", id)
 		}
 		if len(keys) == 0 {
-			for i := range s.Validators {
-				keys[hexString(s.Validators[i].Pubkey[:])] = types.ValidatorIndex(i) //nolint:gosec // It is an index.
+			for i := range r.count {
+				index := types.ValidatorIndex(i) //nolint:gosec // It is an index.
+				keys[hexString(r.key(index))] = index
 			}
 		}
 		if index, ok := keys[strings.ToLower(id)]; ok {
@@ -283,13 +347,14 @@ func (a *api) validators(r *http.Request) (*answer, error) {
 	if err != nil {
 		return nil, err
 	}
-	indices, err := findValidators(s, filter.IDs)
+	registry := a.registryOf(s)
+	indices, err := registry.find(filter.IDs)
 	if err != nil {
 		return nil, err
 	}
 	list := []any{}
 	for _, index := range indices {
-		v := a.validatorJSON(s, index)
+		v := registry.json(index)
 		status := v["status"].(string)
 		// A filter may name a group, such as active.
 		if len(filter.Statuses) == 0 || slices.ContainsFunc(filter.Statuses, func(want string) bool {
@@ -306,14 +371,15 @@ func (a *api) validator(r *http.Request) (*answer, error) {
 	if err != nil {
 		return nil, err
 	}
-	indices, err := findValidators(s, []string{r.PathValue("validator")})
+	registry := a.registryOf(s)
+	indices, err := registry.find([]string{r.PathValue("validator")})
 	if err != nil {
 		return nil, err
 	}
 	if len(indices) == 0 {
 		return nil, notFound("no such validator")
 	}
-	return &answer{data: a.validatorJSON(s, indices[0]), meta: meta}, nil
+	return &answer{data: registry.json(indices[0]), meta: meta}, nil
 }
 
 func (a *api) validatorBalances(r *http.Request) (*answer, error) {
@@ -327,13 +393,14 @@ func (a *api) validatorBalances(r *http.Request) (*answer, error) {
 	if err != nil {
 		return nil, err
 	}
-	indices, err := findValidators(s, ids)
+	registry := a.registryOf(s)
+	indices, err := registry.find(ids)
 	if err != nil {
 		return nil, err
 	}
 	list := []any{}
 	for _, index := range indices {
-		list = append(list, map[string]any{"index": decimal(index), "balance": decimal(s.Balances[index])})
+		list = append(list, map[string]any{"index": decimal(index), "balance": decimal(registry.balances[index])})
 	}
 	return &answer{data: list, meta: meta}, nil
 }
@@ -351,9 +418,14 @@ func (a *api) committees(r *http.Request) (*answer, error) {
 			}
 		}
 	}
-	epoch := transition.ComputeEpochAtSlot(a.config, s.Slot)
+	epoch := transition.ComputeEpochAtSlot(a.config, s.Slot())
 	if wanted, ok := filter["epoch"]; ok {
 		epoch = types.Epoch(wanted)
+	}
+	// The committees before Izar and from it on are of different validators.
+	own := transition.ComputeEpochAtSlot(a.config, s.Slot())
+	if izar := a.config.ForkAt(epoch) == types.Izar; izar != (s.Izar != nil) || !izar && (epoch+1 < own || epoch > own+1) {
+		return nil, badRequest("the committees of epoch %d are not known in epoch %d", epoch, own)
 	}
 	start := transition.ComputeStartSlotAtEpoch(a.config, epoch)
 	list := []any{}
@@ -361,7 +433,7 @@ func (a *api) committees(r *http.Request) (*answer, error) {
 		if wanted, ok := filter["slot"]; ok && slot != types.Slot(wanted) {
 			continue
 		}
-		committees, err := transition.GetBeaconCommittees(a.config, s, slot)
+		committees, err := a.Chain.Importer.Rules().Committees(s, slot)
 		if err != nil {
 			return nil, badRequest("committees of epoch %d: %v", epoch, err)
 		}
@@ -380,4 +452,41 @@ func (a *api) committees(r *http.Request) (*answer, error) {
 		return nil, badRequest("slot %d is not in epoch %d", wanted, epoch)
 	}
 	return &answer{data: list, meta: meta}, nil
+}
+
+// syncCommittees returns the validators of a sync committee of a state, by default the one of its own epoch.
+func (a *api) syncCommittees(r *http.Request) (*answer, error) {
+	s, meta, err := a.findState(r)
+	if err != nil {
+		return nil, err
+	}
+	old := s.AsHeze()
+	if old == nil {
+		return nil, badRequest("Izar has no sync committees")
+	}
+	own := transition.ComputeEpochAtSlot(a.config, old.Slot)
+	epoch := own
+	if text := r.URL.Query().Get("epoch"); text != "" {
+		if epoch, err = number[types.Epoch]("epoch", text); err != nil {
+			return nil, err
+		}
+	}
+	period := types.Epoch(a.config.EpochsPerSyncCommitteePeriod)
+	committee := &old.CurrentSyncCommittee
+	switch {
+	case epoch/period == own/period+1:
+		committee = &old.NextSyncCommittee
+	case epoch/period != own/period:
+		return nil, badRequest("epoch %d is outside the sync committee periods of the state", epoch)
+	}
+	indices := map[types.BLSPubkey]string{}
+	for i := range old.Validators {
+		indices[old.Validators[i].Pubkey] = strconv.Itoa(i)
+	}
+	members := make([]string, len(committee.Pubkeys))
+	for i, key := range committee.Pubkeys {
+		members[i] = indices[key]
+	}
+	parts := slices.Collect(slices.Chunk(members, len(members)/transitionheze.SyncCommitteeSubnetCount))
+	return &answer{data: map[string]any{"validators": members, "validator_aggregates": parts}, meta: meta}, nil
 }

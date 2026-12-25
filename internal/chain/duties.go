@@ -7,8 +7,10 @@ import (
 
 	"github.com/geanlabs/gean/internal/forkchoice"
 	"github.com/geanlabs/gean/internal/p2p/validate"
+	"github.com/geanlabs/gean/internal/transition/heze"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
+	hezetypes "github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
 	"github.com/geanlabs/gean/internal/types/versioned"
 )
@@ -24,9 +26,17 @@ func (c *Chain) DutyState(ctx context.Context, epoch types.Epoch) (types.Root, *
 	if current := transition.ComputeEpochAtSlot(c.Config, c.CurrentSlot()); epoch+1 < at || epoch > current+1 {
 		return types.Root{}, nil, fmt.Errorf("%w: epoch %d at epoch %d", ErrNoDuty, epoch, current)
 	}
+	// A state of Izar no longer has the proposers and committees from before it.
+	if c.Config.ForkAt(at) == types.Izar && c.Config.ForkAt(epoch) != types.Izar {
+		return types.Root{}, nil, fmt.Errorf("%w: epoch %d is from before Izar", ErrNoDuty, epoch)
+	}
 	slot := head.HeadSlot
 	if epoch > at+1 {
 		slot = transition.ComputeStartSlotAtEpoch(c.Config, epoch-1)
+	}
+	// Izar draws its proposers and committees anew, so no state from before it has them.
+	if start := transition.ComputeStartSlotAtEpoch(c.Config, epoch); c.Config.ForkAt(epoch) == types.Izar && c.Config.ForkAt(at) != types.Izar {
+		slot = max(slot, min(start, transition.ComputeStartSlotAtEpoch(c.Config, c.Config.ForkEpoch(types.Izar))))
 	}
 	s, err := c.stateAt(ctx, head.Head, slot)
 	return head.Head, s, err
@@ -103,4 +113,71 @@ func (c *Chain) PayloadAttestationData(ctx context.Context, slot types.Slot) (*i
 		return nil, errors.Join(err, refusal)
 	}
 	return data, nil
+}
+
+// Aggregate returns the aggregate of the votes that a committee of a slot sent for the data with a root, or nil if
+// there are none. It is of a slot from before Izar.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/validator.md#construct-aggregate
+func (c *Chain) Aggregate(ctx context.Context, slot types.Slot, root types.Root, index types.CommitteeIndex) (*hezetypes.Attestation, error) {
+	var data *izar.AttestationData
+	var votes []*hezetypes.SingleAttestation
+	var poolErr error
+	if err := c.Do(ctx, func(*validate.Checker) { data, votes, poolErr = c.blsPool.VotesFor(slot, root) }); err != nil {
+		return nil, err
+	}
+	if poolErr != nil || data == nil {
+		return nil, poolErr
+	}
+	_, s, err := c.DutyState(ctx, data.Target.Epoch)
+	if err != nil {
+		return nil, err
+	}
+	committees, err := c.Importer.Rules().Committees(s, slot)
+	if err != nil {
+		return nil, err
+	}
+	return heze.Aggregate(c.Config, data, committees, index, votes)
+}
+
+// SyncState returns a state of the head's chain that has the sync committee which signs in an epoch, or nil if it is an
+// epoch of Izar, which has none.
+func (c *Chain) SyncState(ctx context.Context, epoch types.Epoch) (*hezetypes.BeaconState, error) {
+	if c.Config.ForkAt(epoch) == types.Izar {
+		return nil, nil
+	}
+	current := transition.ComputeEpochAtSlot(c.Config, c.CurrentSlot())
+	_, s, err := c.DutyState(ctx, current)
+	if err != nil {
+		return nil, err
+	}
+	// The state may be of the epoch before, and the committee of a period stays the same.
+	period := types.Epoch(c.Config.EpochsPerSyncCommitteePeriod)
+	old := s.AsHeze()
+	if old == nil {
+		return nil, fmt.Errorf("%w: epoch %d is from before Izar", ErrNoDuty, epoch)
+	}
+	if have := transition.ComputeEpochAtSlot(c.Config, old.Slot) / period; epoch/period != have && epoch/period != have+1 {
+		return nil, fmt.Errorf("%w: epoch %d at epoch %d", ErrNoDuty, epoch, current)
+	}
+	return old, nil
+}
+
+// Contribution returns the aggregate of the messages for a block that a part of the sync committee sent in a slot, or
+// nil if there are none.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/validator.md#construct-sync-committee-contribution
+func (c *Chain) Contribution(ctx context.Context, slot types.Slot, part uint64, block types.Root) (*hezetypes.SyncCommitteeContribution, error) {
+	var messages []*hezetypes.SyncCommitteeMessage
+	if err := c.Do(ctx, func(*validate.Checker) { messages = c.blsPool.SyncMessages(slot) }); err != nil {
+		return nil, err
+	}
+	if len(messages) == 0 || part >= heze.SyncCommitteeSubnetCount {
+		return nil, nil
+	}
+	s, err := c.SyncState(ctx, transition.ComputeEpochAtSlot(c.Config, slot+1))
+	if err != nil || s == nil {
+		return nil, err
+	}
+	return heze.Contribute(c.Config, s, slot, block, part, messages)
 }

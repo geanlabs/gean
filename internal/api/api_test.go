@@ -37,6 +37,7 @@ type fixture struct {
 	node    *chain.Chain
 	engine  *testchain.Engine
 	clock   *clock.Fake
+	gossip  *p2p.Gossip
 	handler http.Handler
 	// behind has the node say that it is syncing.
 	behind bool
@@ -45,15 +46,30 @@ type fixture struct {
 // newFixture has blocks at slots 1 to 40 and 42, and is at slot 43.
 func newFixture(t *testing.T) *fixture {
 	blocks := testchain.New(t)
-	c := blocks.Config
 	list := blocks.Extend(blocks.Genesis, 40)
 	list = append(list, blocks.Build(list[39], 42, testchain.Options{}))
 	genesis := blocks.Genesis
-	genesisMs := genesis.State.GenesisTime * 1000
-	now := clock.NewFake(clock.FromUnixMilli(genesisMs + 43*c.SlotDurationMs))
+	f := newFixtureOn(t, blocks.Config, &versioned.Block{Izar: genesis.Signed}, &versioned.State{Izar: genesis.State}, 43)
+	f.chain, f.blocks = blocks, list
+	for _, b := range list {
+		if err := errors.Join(f.node.ImportBlock(t.Context(), &versioned.Block{Izar: b.Signed}), f.node.ImportPayload(t.Context(), &versioned.Envelope{Izar: b.Envelope})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for end := time.Now().Add(10 * time.Second); f.node.Summary().HeadSlot != 42 || f.node.Summary().Optimistic; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("chain %+v", f.node.Summary())
+		}
+	}
+	return f
+}
 
+// newFixtureOn has only a genesis, and is at a slot.
+func newFixtureOn(t *testing.T, c *types.Config, genesis *versioned.Block, state *versioned.State, slot types.Slot) *fixture {
+	genesisMs := state.GenesisTime() * 1000
+	now := clock.NewFake(clock.FromUnixMilli(genesisMs + uint64(slot)*c.SlotDurationMs))
 	st := store.New(c, storage.NewInMemoryBackend())
-	i, err := importer.New(c, st, &versioned.Block{Izar: genesis.Signed}, &versioned.State{Izar: genesis.State}, testchain.AnySignature)
+	i, err := importer.New(c, st, genesis, state, testchain.AnySignature)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +80,7 @@ func newFixture(t *testing.T) *fixture {
 	engine := testchain.NewEngine(c)
 	n, err := chain.New(ctx, chain.Options{
 		Config: c, Importer: i, Store: st, Engine: engine, Clock: now,
-		GenesisRoot: genesis.State.GenesisValidatorsRoot, GenesisTimeMs: genesisMs, Custody: chain.Custody{MetaData: p2p.MetaData{SeqNumber: 7}},
+		GenesisRoot: state.GenesisValidatorsRoot(), GenesisTimeMs: genesisMs, Custody: chain.Custody{MetaData: p2p.MetaData{SeqNumber: 7}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -72,16 +88,6 @@ func newFixture(t *testing.T) *fixture {
 	done := make(chan struct{})
 	go func() { defer close(done); n.Run() }()
 	t.Cleanup(func() { cancel(); <-done })
-	for _, b := range list {
-		if err := errors.Join(n.ImportBlock(ctx, &versioned.Block{Izar: b.Signed}), n.ImportPayload(ctx, &versioned.Envelope{Izar: b.Envelope})); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for end := time.Now().Add(10 * time.Second); n.Summary().HeadSlot != 42 || n.Summary().Optimistic; time.Sleep(time.Millisecond) {
-		if time.Now().After(end) {
-			t.Fatalf("chain %+v", n.Summary())
-		}
-	}
 
 	network := memnet.New()
 	t.Cleanup(func() { _ = network.Close() })
@@ -94,8 +100,8 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(h.Close)
-	g := p2p.NewGossip(c, h, genesis.State.GenesisValidatorsRoot, n, now, nil)
-	f := &fixture{t: t, config: c, chain: blocks, blocks: list, node: n, engine: engine, clock: now}
+	g := p2p.NewGossip(c, h, state.GenesisValidatorsRoot(), n, now, nil)
+	f := &fixture{t: t, config: c, node: n, engine: engine, clock: now, gossip: g}
 	f.handler = Handler(Options{Chain: n, Host: h, Gossip: g, Behind: func() bool { return f.behind }, Version: "gean/test"})
 	return f
 }

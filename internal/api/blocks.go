@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
 	"github.com/geanlabs/gean/internal/types/specjson"
 	"github.com/geanlabs/gean/internal/types/versioned"
@@ -37,8 +38,9 @@ func queryList(r *http.Request, name string) (values []string) {
 // foundBlock is a block that a request names.
 type foundBlock struct {
 	root   types.Root
+	parent types.Root
 	slot   types.Slot
-	signed *izar.SignedBeaconBlock
+	signed *versioned.Block
 	// canonical says that it is in the head's chain.
 	canonical bool
 	meta      map[string]any
@@ -79,14 +81,14 @@ func (a *api) findBlock(id string) (*foundBlock, error) {
 	if err != nil {
 		return nil, err
 	}
-	signed, err := versioned.IzarBlock(a.Chain.Store.Block(root))
+	signed, err := a.Chain.Store.Block(root)
 	if err != nil {
 		return nil, err
 	}
 	if signed == nil {
 		return nil, notFound("no block %x", root)
 	}
-	b := &foundBlock{root: root, slot: signed.Message.Slot, signed: signed}
+	b := &foundBlock{root: root, parent: signed.Header().ParentRoot, slot: signed.Slot(), signed: signed}
 	canonical, ok, err := a.Chain.CanonicalRoot(b.slot)
 	if err != nil {
 		return nil, err
@@ -116,17 +118,23 @@ func (a *api) genesis(*http.Request) (*answer, error) {
 }
 
 func (a *api) headerJSON(b *foundBlock) (map[string]any, error) {
-	block := &b.signed.Message
-	body, err := a.config.SSZ().HashTreeRoot(&block.Body)
+	message := b.signed.Header()
+	var err error
+	var header lazy
+	switch block := b.signed; {
+	case block.Gloas != nil:
+		message.BodyRoot, err = a.config.SSZ().HashTreeRoot(&block.Gloas.Message.Body)
+		header = lazy{&heze.SignedBeaconBlockHeader{Message: message, Signature: block.Gloas.Signature}}
+	case block.Heze != nil:
+		message.BodyRoot, err = a.config.SSZ().HashTreeRoot(&block.Heze.Message.Body)
+		header = lazy{&heze.SignedBeaconBlockHeader{Message: message, Signature: block.Heze.Signature}}
+	default:
+		message.BodyRoot, err = a.config.SSZ().HashTreeRoot(&block.Izar.Message.Body)
+		header = lazy{&izar.SignedBeaconBlockHeader{Message: message, Signature: block.Izar.Signature}}
+	}
 	if err != nil {
 		return nil, err
 	}
-	header := lazy{&izar.SignedBeaconBlockHeader{
-		Message: izar.BeaconBlockHeader{
-			Slot: block.Slot, ProposerIndex: block.ProposerIndex, ParentRoot: block.ParentRoot, StateRoot: block.StateRoot, BodyRoot: body,
-		},
-		Signature: b.signed.Signature,
-	}}
 	return map[string]any{"root": hexString(b.root[:]), "canonical": b.canonical, "header": header}, nil
 }
 
@@ -174,7 +182,7 @@ func (a *api) headers(r *http.Request) (*answer, error) {
 	if err != nil {
 		return nil, err
 	}
-	if parent == "" || parent == hexString(b.signed.Message.ParentRoot[:]) {
+	if parent == "" || parent == hexString(b.parent[:]) {
 		header, err := a.headerJSON(b)
 		if err != nil {
 			return nil, err
@@ -189,7 +197,7 @@ func (a *api) block(r *http.Request) (*answer, error) {
 	if err != nil {
 		return nil, err
 	}
-	return a.container(b.signed, b.slot, b.meta)
+	return a.container(b.signed.Value(), b.slot, b.meta)
 }
 
 // container answers with a container, in JSON or SSZ.
@@ -218,7 +226,16 @@ func (a *api) blockAttestations(r *http.Request) (*answer, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &answer{data: lazy{b.signed.Message.Body.Attestations}, meta: b.meta, fork: a.forkAt(b.slot)}, nil
+	var attestations any
+	switch block := b.signed; {
+	case block.Gloas != nil:
+		attestations = block.Gloas.Message.Body.Attestations
+	case block.Heze != nil:
+		attestations = block.Heze.Message.Body.Attestations
+	default:
+		attestations = block.Izar.Message.Body.Attestations
+	}
+	return &answer{data: lazy{attestations}, meta: b.meta, fork: a.forkAt(b.slot)}, nil
 }
 
 func (a *api) envelope(r *http.Request) (*answer, error) {
@@ -226,12 +243,12 @@ func (a *api) envelope(r *http.Request) (*answer, error) {
 	if err != nil {
 		return nil, err
 	}
-	envelope, err := versioned.IzarEnvelope(a.Chain.Store.Envelope(b.root))
+	envelope, err := a.Chain.Store.Envelope(b.root)
 	if err != nil {
 		return nil, err
 	}
 	if envelope == nil {
 		return nil, notFound("the payload of block %x is not here", b.root)
 	}
-	return a.container(envelope, b.slot, b.meta)
+	return a.container(envelope.Value(), b.slot, b.meta)
 }

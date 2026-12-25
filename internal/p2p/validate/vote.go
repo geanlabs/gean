@@ -36,7 +36,7 @@ func (c *Checker) Attestation(attestation *versioned.SingleAttestation, subnet, 
 	if attestation.Izar != nil {
 		subnets = c.config.AttestationSubnetCountIzar
 	}
-	if want := subnetOf(c.config, perSlot, data.Slot, index, subnets); subnet != want {
+	if want := SubnetOf(c.config, perSlot, data.Slot, index, subnets); subnet != want {
 		return nil, reject("attestation of subnet %d on subnet %d", want, subnet)
 	}
 	if !slices.Contains(committees[index], attester) {
@@ -64,10 +64,10 @@ func (c *Checker) Attestation(attestation *versioned.SingleAttestation, subnet, 
 // AttestationSubnetCount is how many subnets attestations had before Izar.
 const AttestationSubnetCount = 64
 
-// subnetOf returns the subnet of a committee, given how many a slot has.
+// SubnetOf returns the subnet of a committee, given how many a slot has.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/validator.md#broadcast-attestation
-func subnetOf(c *types.Config, perSlot uint64, slot types.Slot, index types.CommitteeIndex, subnets uint64) uint64 {
+func SubnetOf(c *types.Config, perSlot uint64, slot types.Slot, index types.CommitteeIndex, subnets uint64) uint64 {
 	return (perSlot*(uint64(slot)%c.SlotsPerEpoch) + uint64(index)) % subnets
 }
 
@@ -80,7 +80,7 @@ func (c *Checker) Subnets(message any, nowMs uint64) ([]uint64, error) {
 		if err != nil {
 			return nil, err
 		}
-		return []uint64{subnetOf(c.config, uint64(len(committees)), m.Data.Slot, m.CommitteeIndex, AttestationSubnetCount)}, nil
+		return []uint64{SubnetOf(c.config, uint64(len(committees)), m.Data.Slot, m.CommitteeIndex, AttestationSubnetCount)}, nil
 	case *hezetypes.SyncCommitteeMessage:
 		return c.syncSubnets(m, nowMs)
 	}
