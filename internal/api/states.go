@@ -94,6 +94,60 @@ func (a *api) finalityCheckpoints(r *http.Request) (*answer, error) {
 	}, meta: meta}, nil
 }
 
+// randao returns the RANDAO mix of an epoch, by default the state's own.
+func (a *api) randao(r *http.Request) (*answer, error) {
+	s, meta, err := a.findState(r)
+	if err != nil {
+		return nil, err
+	}
+	epoch := transition.ComputeEpochAtSlot(a.config, s.Slot)
+	if text := r.URL.Query().Get("epoch"); text != "" {
+		wanted, err := strconv.ParseUint(text, 10, 64)
+		// The mixes are a ring that holds the last EPOCHS_PER_HISTORICAL_VECTOR epochs up to the state's.
+		if err != nil || wanted > uint64(epoch) || uint64(epoch)-wanted >= a.config.EpochsPerHistoricalVector {
+			return nil, badRequest("epoch %q is out of range for the randao mixes of the state", text)
+		}
+		epoch = types.Epoch(wanted)
+	}
+	mix := transition.GetRandaoMix(a.config, s, epoch)
+	return &answer{data: map[string]any{"randao": hexString(mix[:])}, meta: meta}, nil
+}
+
+// stateList answers with a list of a state, which has the state's version.
+func (a *api) stateList(list func(*izar.BeaconState) any) func(*http.Request) (*answer, error) {
+	return func(r *http.Request) (*answer, error) {
+		s, meta, err := a.findState(r)
+		if err != nil {
+			return nil, err
+		}
+		return a.container(list(s), s.Slot, meta)
+	}
+}
+
+// ptcCommittee is the payload timeliness committee of a slot.
+type ptcCommittee struct {
+	Slot       types.Slot
+	Validators []types.ValidatorIndex `ssz-size:"32" dynssz-size:"PTC_SIZE_IZAR"`
+}
+
+func (a *api) ptc(r *http.Request) (*answer, error) {
+	s, meta, err := a.findState(r)
+	if err != nil {
+		return nil, err
+	}
+	slot := s.Slot
+	if text := r.URL.Query().Get("slot"); text != "" {
+		if slot, err = number[types.Slot]("slot", text); err != nil {
+			return nil, err
+		}
+	}
+	committee, ok := transition.PTC(a.config, s, slot)
+	if !ok {
+		return nil, badRequest("slot %d is outside the payload timeliness committee window of the state", slot)
+	}
+	return a.container(&ptcCommittee{slot, committee}, s.Slot, meta)
+}
+
 // validatorStatus returns where a validator is in its life.
 //
 // https://hackmd.io/ofFJ5gOmQpu1jjHilHbdQQ
