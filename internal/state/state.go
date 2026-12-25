@@ -1,5 +1,4 @@
-// Package state loads the beacon state. gean runs only Izar, so the state is Izar's BeaconState, held
-// as the generated container.
+// Package state hashes and copies the beacon states of each fork, and loads Izar's.
 package state
 
 import (

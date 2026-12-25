@@ -10,6 +10,7 @@ import (
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 // ErrNoDuty is of a slot or epoch that there is nothing to sign for.
@@ -27,7 +28,7 @@ func (c *Chain) DutyState(ctx context.Context, epoch types.Epoch) (types.Root, *
 	if epoch > at+1 {
 		slot = transition.ComputeStartSlotAtEpoch(c.Config, epoch-1)
 	}
-	s, err := c.stateAt(ctx, head.Head, slot)
+	s, err := versioned.IzarState(c.stateAt(ctx, head.Head, slot))
 	return head.Head, s, err
 }
 
@@ -62,7 +63,7 @@ func (c *Chain) AttestationData(ctx context.Context, slot types.Slot) (*izar.Att
 		return nil, errors.Join(err, refusal)
 	}
 	// The start of an epoch may change what is justified.
-	s, err := c.stateAt(ctx, data.BeaconBlockRoot, max(headSlot, transition.ComputeStartSlotAtEpoch(c.Config, epoch)))
+	s, err := versioned.IzarState(c.stateAt(ctx, data.BeaconBlockRoot, max(headSlot, transition.ComputeStartSlotAtEpoch(c.Config, epoch))))
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +92,7 @@ func (c *Chain) PayloadAttestationData(ctx context.Context, slot types.Slot) (*i
 			return
 		}
 		var s *izar.BeaconState
-		if s, refusal = c.Importer.State(root); refusal != nil {
+		if s, refusal = versioned.IzarState(c.Importer.State(root)); refusal != nil {
 			return
 		}
 		data = &izar.PayloadAttestationData{

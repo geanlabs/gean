@@ -17,6 +17,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/geanlabs/gean/internal/core/logger"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
@@ -155,9 +156,13 @@ type Store struct {
 	unrealizedJustified izar.Checkpoint
 	unrealizedFinalized izar.Checkpoint
 
-	voters        []Voter // sorted by index
-	votersTotal   types.Gwei
-	proposerBoost types.Root
+	voters      []Voter // sorted by index
+	votersTotal types.Gwei
+	// late is the checkpoint that voters have yet to be read of, or nil. See loadVoters.
+	late *izar.Checkpoint
+	// lateFailed is set if that failed, and voted once there was a vote.
+	lateFailed, voted bool
+	proposerBoost     types.Root
 
 	// blocks holds a block after its parent, so one pass from the last to the first adds up
 	// subtrees.
@@ -222,9 +227,38 @@ func (s *Store) JustifiedState() izar.Checkpoint {
 	return s.stateCheckpoint(s.justified, s.currentEpoch())
 }
 
-// loadVoters takes the voters of epoch from the justified state.
+// loadVoters takes the voters of epoch from the justified state. In Izar, that of a checkpoint from before it has to be
+// advanced to the fork. That takes long for a node that syncs from far before, and cannot be done until enough validators
+// have registered a key. So it waits for something to weigh: until then the voters make no difference.
 func (s *Store) loadVoters(justified izar.Checkpoint, epoch types.Epoch) error {
-	voters, err := s.votersAt(s.stateCheckpoint(justified, epoch))
+	s.late, s.lateFailed = nil, false
+	at := s.stateCheckpoint(justified, epoch)
+	if at == justified {
+		return s.readVoters(at)
+	}
+	s.late = &at
+	if s.voted || s.proposerBoost != (types.Root{}) {
+		s.readLateVoters()
+	}
+	return nil
+}
+
+// readLateVoters reads the voters that loadVoters put off. If it fails, those from before stay until the next epoch: the
+// spec has no answer then, and to stop would be worse.
+func (s *Store) readLateVoters() {
+	if s.late == nil {
+		return
+	}
+	at := *s.late
+	s.late = nil
+	if err := s.readVoters(at); err != nil {
+		s.lateFailed = true
+		logger.Warn(logger.Chain, "fork choice keeps the voters from before Izar: %v", err)
+	}
+}
+
+func (s *Store) readVoters(at izar.Checkpoint) error {
+	voters, err := s.votersAt(at)
 	if err != nil {
 		return fmt.Errorf("justified state: %w", err)
 	}
@@ -318,7 +352,7 @@ func (s *Store) OnTick(timeMs uint64) error {
 			if err := s.updateCheckpoints(s.unrealizedJustified, s.unrealizedFinalized, epoch); err != nil {
 				return err
 			}
-			if epoch == s.config.ForkEpoch(types.Izar) {
+			if epoch == s.config.ForkEpoch(types.Izar) || s.lateFailed {
 				if err := s.loadVoters(s.justified, epoch); err != nil {
 					return err
 				}
@@ -513,6 +547,7 @@ func (s *Store) updateProposerBoost(head, index int) {
 	blockDependent, _ := s.ancestor(index, Pending, slot)
 	if headDependent == blockDependent {
 		s.proposerBoost = s.blocks[index].root
+		s.readLateVoters()
 	}
 }
 
@@ -765,6 +800,8 @@ func (s *Store) OnAttestation(data *izar.AttestationData, attesters []types.Vali
 	if !ok {
 		return fmt.Errorf("%w %x", ErrUnknownBlock, data.BeaconBlockRoot)
 	}
+	s.voted = true
+	s.readLateVoters()
 	s.head = nil
 	for _, index := range attesters {
 		if m := s.message(index); !m.equivocating && (!m.voted || data.Slot > m.slot) {

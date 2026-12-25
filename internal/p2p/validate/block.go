@@ -11,6 +11,7 @@ import (
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 // BeaconBlock checks a message of the beacon_block topic.
@@ -163,7 +164,7 @@ func (c *Checker) maxGasLimit(root types.Root) (uint64, error) {
 	if !ok {
 		parent = root
 	}
-	s, err := c.chain.State(parent)
+	s, err := versioned.IzarState(c.chain.State(parent))
 	if err != nil {
 		return 0, err
 	}

@@ -1,9 +1,6 @@
 package gloas
 
 import (
-	"bytes"
-	"os"
-	"strings"
 	"testing"
 
 	"github.com/geanlabs/gean/internal/types"
@@ -30,33 +27,6 @@ func TestEth1Data(t *testing.T) {
 		reset.Slot = slot
 		if ProcessEth1DataReset(c, &reset); len(reset.Eth1DataVotes) != want {
 			t.Errorf("after slot %d: %d votes, want %d", slot, len(reset.Eth1DataVotes), want)
-		}
-	}
-}
-
-func TestRefusedBlocks(t *testing.T) {
-	data, err := os.ReadFile("../../../testing/spectest/configs/minimal.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	c, err := types.ParseConfig(bytes.Replace(data, []byte("HEZE_FORK_EPOCH: 18446744073709551615"), []byte("HEZE_FORK_EPOCH: 1"), 1))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tt := range []struct {
-		name string
-		slot types.Slot
-		body gloas.BeaconBlockBody
-		want string
-	}{
-		{"with a deposit", 4, gloas.BeaconBlockBody{Deposits: make([]gloas.Deposit, 1)}, "deposits"},
-		{"in the state's slot", 3, gloas.BeaconBlockBody{}, "cannot advance"},
-		{"in Heze's first slot", 8, gloas.BeaconBlockBody{}, "not of Gloas"},
-	} {
-		block := &gloas.SignedBeaconBlock{Message: gloas.BeaconBlock{Slot: tt.slot, Body: tt.body}}
-		err := StateTransition(c, nil, nil, &gloas.BeaconState{Slot: 3}, block, nil)
-		if err == nil || !strings.Contains(err.Error(), tt.want) {
-			t.Errorf("block %s: %v, want an error with %q", tt.name, err, tt.want)
 		}
 	}
 }

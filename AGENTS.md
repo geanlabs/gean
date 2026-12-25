@@ -12,9 +12,11 @@ cmd/gean/              CLI: subcommands and flags
 internal/core/         chain-agnostic: clock, crypto/xmss (leanVM bindings), crypto/bls, httpapi, lifecycle,
                        logger, p2p, pending, storage
 internal/crypto/       vrf, keys, kzg
-internal/types/        config, presets, the fork table, containers and their JSON
+internal/types/        config, presets, the fork table, containers and their JSON: a package for each fork, and
+                       versioned for a container of any of them
 internal/state/        the beacon state
-internal/transition/   slot, epoch and block processing: a package for each fork, and what they share
+internal/transition/   slot, epoch and block processing: a package for each fork, what they share, and rules,
+                       which runs those of the fork that a state is of
 internal/forkchoice/   fork choice
 internal/store/        the chain's tables on core/storage
 internal/execution/    the Engine API client

@@ -24,6 +24,7 @@ import (
 	"github.com/geanlabs/gean/internal/store"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/versioned"
 	"github.com/geanlabs/gean/testing/testchain"
 )
 
@@ -52,7 +53,7 @@ func newFixture(t *testing.T) *fixture {
 	now := clock.NewFake(clock.FromUnixMilli(genesisMs + 43*c.SlotDurationMs))
 
 	st := store.New(c, storage.NewInMemoryBackend())
-	i, err := importer.New(c, st, genesis.Signed, genesis.State, testchain.AnySignature)
+	i, err := importer.New(c, st, &versioned.Block{Izar: genesis.Signed}, &versioned.State{Izar: genesis.State}, testchain.AnySignature)
 	if err != nil {
 		t.Fatal(err)
 	}

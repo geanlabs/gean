@@ -18,6 +18,7 @@ import (
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 const (
@@ -133,7 +134,7 @@ func (c *Chain) propose(ctx context.Context, slot types.Slot) (*proposal, error)
 	}
 
 	var err error
-	if p.before, err = c.stateAt(ctx, p.parentRoot, slot); err != nil {
+	if p.before, err = versioned.IzarState(c.stateAt(ctx, p.parentRoot, slot)); err != nil {
 		return nil, err
 	}
 	var ok bool
@@ -185,7 +186,7 @@ func (c *Chain) startBuild(ctx context.Context, p *proposal) (*build, error) {
 // buildAhead starts the payload of a slot if its proposer is one of this node's.
 func (c *Chain) buildAhead(slot types.Slot) {
 	head := c.Importer.ForkChoice().Head()
-	s, err := c.Importer.State(head.Root)
+	s, err := versioned.IzarState(c.Importer.State(head.Root))
 	if err != nil {
 		logger.Error(logger.Chain, "read the head's state: %v", err)
 		return
@@ -336,7 +337,7 @@ func (c *Chain) finish(p *proposal, body izar.BeaconBlockBody) (*Produced, *izar
 		return nil, nil, err
 	}
 	var err error
-	if block.StateRoot, err = c.states.hasher.Root(post); err != nil {
+	if block.StateRoot, err = c.states.rules.Root(&versioned.State{Izar: post}); err != nil {
 		return nil, nil, err
 	}
 	root, err := c.Config.SSZ().HashTreeRoot(block)

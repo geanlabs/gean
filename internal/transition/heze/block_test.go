@@ -1,11 +1,8 @@
 package heze
 
 import (
-	"bytes"
 	"crypto/sha256"
-	"os"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/geanlabs/gean/internal/transition"
@@ -56,7 +53,7 @@ func voteOf(t *testing.T, c *types.Config, s *heze.BeaconState, slot types.Slot)
 	if err != nil {
 		t.Fatal(err)
 	}
-	members := uint64(len(new(CommitteeCache).get(c, s, epoch).get(slot, 0)))
+	members := uint64(len(new(CommitteeCache).Get(c, s, epoch).get(slot, 0)))
 	a := &heze.Attestation{AggregationBits: make([]byte, members/8+1), CommitteeBits: []byte{1}}
 	for i := range members + 1 {
 		transition.SetBit(a.AggregationBits, i, true)
@@ -261,16 +258,16 @@ func TestCommitteeCache(t *testing.T) {
 	c := testConfig(t)
 	var cache CommitteeCache
 	s := blockState(c, 4, 64)
-	first := cache.get(c, s, 4)
-	if cache.get(c, s, 4) != first {
+	first := cache.Get(c, s, 4)
+	if cache.Get(c, s, 4) != first {
 		t.Error("the committees were computed again")
 	}
 	s.Validators[5].ExitEpoch = 4
-	if got := cache.get(c, s, 4); len(got.shuffled) != 63 || slices.Contains(got.shuffled, 5) {
+	if got := cache.Get(c, s, 4); len(got.shuffled) != 63 || slices.Contains(got.shuffled, 5) {
 		t.Error("the committees have a validator that has left")
 	}
 	for epoch := range types.Epoch(10) {
-		cache.get(c, s, epoch)
+		cache.Get(c, s, epoch)
 	}
 	if len(cache.recent) != cachedEpochs {
 		t.Errorf("%d epochs are cached, want %d", len(cache.recent), cachedEpochs)
@@ -327,18 +324,19 @@ func TestBlockOfUnknownProposer(t *testing.T) {
 	}
 }
 
-func TestBlockOfIzarIsRefused(t *testing.T) {
-	data, err := os.ReadFile("../../../testing/spectest/configs/minimal.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	c, err := types.ParseConfig(bytes.Replace(data, []byte("IZAR_FORK_EPOCH: 18446744073709551615"), []byte("IZAR_FORK_EPOCH: 1"), 1))
-	if err != nil {
-		t.Fatal(err)
-	}
-	block := &heze.SignedBeaconBlock{Message: heze.BeaconBlock{Slot: 8}}
-	err = StateTransition(c, nil, nil, &heze.BeaconState{Slot: 8}, block, nil)
-	if err == nil || !strings.Contains(err.Error(), "not of Heze") {
-		t.Errorf("got %v, want the fork to be refused", err)
+// A vote is signed for the fork of its slot, whatever the state's.
+func TestPayloadVoteDomain(t *testing.T) {
+	c := testConfig(t)
+	s := blockState(c, 4, 4)
+	for slot, version := range map[types.Slot]types.Version{s.Slot: s.Fork.CurrentVersion, s.Slot - 1: s.Fork.PreviousVersion} {
+		vote, v := &heze.PayloadAttestationMessage{Data: izar.PayloadAttestationData{Slot: slot}}, &signed{}
+		root, err := c.SSZ().HashTreeRoot(&vote.Data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = VerifyPayloadAttestationMessage(c, s, vote, v.verify)
+		if want := signingRoot(root, transition.ComputeDomain(domainPTCAttester, version, s.GenesisValidatorsRoot)); err != nil || v.message != want {
+			t.Errorf("vote of slot %d: signs %x, %v, want %x", slot, v.message, err, want)
+		}
 	}
 }

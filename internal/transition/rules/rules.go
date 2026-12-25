@@ -1,0 +1,338 @@
+// Package rules applies the rules of whichever fork a state is of, and takes states from one fork to the next.
+package rules
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
+	"weak"
+
+	"github.com/geanlabs/gean/internal/state"
+	"github.com/geanlabs/gean/internal/transition/gloas"
+	"github.com/geanlabs/gean/internal/transition/heze"
+	"github.com/geanlabs/gean/internal/transition/izar"
+	"github.com/geanlabs/gean/internal/types"
+	hezetypes "github.com/geanlabs/gean/internal/types/heze"
+	izartypes "github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
+)
+
+// Verifiers check the signatures of each kind.
+type Verifiers struct {
+	BLS  heze.SignatureVerifier // up to Izar
+	XMSS izar.SignatureVerifier
+}
+
+// Rules keeps what makes the rules faster from one state to the next. It is safe for concurrent use.
+type Rules struct {
+	config     *types.Config
+	hashers    *state.Hashers
+	committees heze.CommitteeCache // of the forks before Izar
+
+	mu sync.Mutex
+	// recent has the committees that were asked for last, by state: to find them in the cache takes a pass over all
+	// validators, which is too long for each attestation.
+	recent []stateCommittees
+}
+
+type stateCommittees struct {
+	state      weak.Pointer[versioned.State]
+	epoch      types.Epoch
+	committees *heze.Committees
+}
+
+// recentCommittees has room for the votes of two epochs on a few branches.
+const recentCommittees = 8
+
+// committeesOf returns the committees of a state from before Izar, which must not change any more.
+func (r *Rules) committeesOf(s *versioned.State, epoch types.Epoch) *heze.Committees {
+	key := weak.Make(s)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, known := range r.recent {
+		if known.state == key && known.epoch == epoch {
+			return known.committees
+		}
+	}
+	committees := r.committees.Get(r.config, s.AsHeze(), epoch)
+	if len(r.recent) == recentCommittees {
+		r.recent = slices.Delete(r.recent, 0, 1)
+	}
+	r.recent = append(r.recent, stateCommittees{key, epoch, committees})
+	return committees
+}
+
+// New returns the rules of a network.
+func New(c *types.Config) *Rules { return &Rules{config: c, hashers: state.NewHashers(c)} }
+
+func copyState(s *versioned.State) *versioned.State {
+	switch {
+	case s.Gloas != nil:
+		return &versioned.State{Gloas: state.Copy(s.Gloas)}
+	case s.Heze != nil:
+		return &versioned.State{Heze: state.Copy(s.Heze)}
+	}
+	return &versioned.State{Izar: state.Copy(s.Izar)}
+}
+
+// Advance returns the state brought forward to slot, through the forks that start on the way, a fork at slot included. It
+// leaves s as it is, and returns it if it is at slot or later.
+func (r *Rules) Advance(s *versioned.State, slot types.Slot) (*versioned.State, error) {
+	if s.Slot() >= slot {
+		return s, nil
+	}
+	s = copyState(s)
+	for {
+		next := s.Fork() + 1
+		to, upgrade := slot, false
+		if next <= types.Izar {
+			// The epoch is compared, as the first slot of a fork that never starts is too high to compute.
+			if start := r.config.ForkEpoch(next); types.Epoch(uint64(slot)/r.config.SlotsPerEpoch) >= start {
+				to, upgrade = types.Slot(uint64(start)*r.config.SlotsPerEpoch), true
+			}
+		}
+		if s.Slot() < to {
+			if err := r.processSlots(s, to); err != nil {
+				return nil, err
+			}
+		}
+		if !upgrade {
+			return s, nil
+		}
+		if s.Gloas != nil {
+			s = &versioned.State{Heze: heze.UpgradeToHeze(r.config, s.Gloas)}
+			continue
+		}
+		post, err := izar.UpgradeToIzar(r.config, s.Heze)
+		if err != nil {
+			return nil, err
+		}
+		s = &versioned.State{Izar: post}
+	}
+}
+
+// processSlots changes s, and stays in its fork.
+func (r *Rules) processSlots(s *versioned.State, slot types.Slot) error {
+	switch {
+	case s.Gloas != nil:
+		return gloas.ProcessSlots(r.config, r.hashers.Gloas, &r.committees, s.Gloas, slot)
+	case s.Heze != nil:
+		return heze.ProcessSlots(r.config, r.hashers.Heze, &r.committees, s.Heze, slot)
+	}
+	return izar.ProcessSlots(r.config, r.hashers.Izar, s.Izar, slot)
+}
+
+// Root returns the state's hash tree root.
+func (r *Rules) Root(s *versioned.State) (types.Root, error) {
+	switch {
+	case s.Gloas != nil:
+		return r.hashers.Gloas.Root(s.Gloas)
+	case s.Heze != nil:
+		return r.hashers.Heze.Root(s.Heze)
+	}
+	return r.hashers.Izar.Root(s.Izar)
+}
+
+// VerifyProposer checks a block's signature against its parent's post state, and its proposer as far as that state knows
+// it. It spares running every slot between the two, and the upgrades, for a block that its proposer did not sign.
+func (r *Rules) VerifyProposer(parent *versioned.State, b *versioned.Block, v Verifiers) error {
+	if of := r.config.ForkAt(types.Epoch(uint64(b.Slot()) / r.config.SlotsPerEpoch)); of != b.Fork() || of < parent.Fork() {
+		return fmt.Errorf("block of slot %d is of %s, on a state of %s", b.Slot(), b.Fork(), parent.Fork())
+	}
+	if b.Izar != nil && parent.Izar == nil {
+		return izar.VerifyFirstProposer(r.config, parent.AsHeze(), b.Izar, v.XMSS)
+	}
+	if b.Izar != nil {
+		return izar.VerifyProposer(r.config, parent.Izar, b.Izar, v.XMSS)
+	}
+	root, err := r.config.SSZ().HashTreeRoot(b.Message())
+	if err != nil {
+		return err
+	}
+	var signature types.BLSSignature
+	if b.Gloas != nil {
+		signature = b.Gloas.Signature
+	} else {
+		signature = b.Heze.Signature
+	}
+	header := b.Header()
+	return heze.VerifyProposer(r.config, parent.AsHeze(), header.Slot, header.ProposerIndex, root, signature, v.BLS)
+}
+
+// Apply returns the post state of a block. It leaves the parent's as it is, which may be advanced up to the block's slot.
+// It runs every slot up to the block's before it checks anything else, so the caller must first refuse a block from the
+// future.
+func (r *Rules) Apply(parent *versioned.State, b *versioned.Block, v Verifiers) (*versioned.State, error) {
+	s, err := r.Advance(parent, b.Slot())
+	if err != nil {
+		return nil, err
+	}
+	if s == parent {
+		s = copyState(s)
+	}
+	if b.Fork() != s.Fork() {
+		return nil, fmt.Errorf("block of slot %d is of %s, on a state of %s", b.Slot(), b.Fork(), s.Fork())
+	}
+	switch {
+	case b.Gloas != nil:
+		err = gloas.ApplyBlock(r.config, r.hashers.Gloas, &r.committees, s.Gloas, b.Gloas, v.BLS)
+	case b.Heze != nil:
+		err = heze.ApplyBlock(r.config, r.hashers.Heze, &r.committees, s.Heze, b.Heze, v.BLS)
+	default:
+		err = izar.ApplyBlock(r.config, r.hashers.Izar, s.Izar, b.Izar, v.XMSS)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// Committees returns the committees of a slot, which are not to be changed.
+func (r *Rules) Committees(s *versioned.State, slot types.Slot) ([][]types.ValidatorIndex, error) {
+	if s.Izar != nil {
+		return izar.GetBeaconCommittees(r.config, s.Izar, slot)
+	}
+	return r.committeesOf(s, types.Epoch(uint64(slot)/r.config.SlotsPerEpoch)).OfSlot(slot), nil
+}
+
+// PTC returns the payload timeliness committee of a slot in the state's epoch, the one before or the next, or false.
+func (r *Rules) PTC(s *versioned.State, slot types.Slot) ([]types.ValidatorIndex, bool) {
+	if s.Izar != nil {
+		return izar.PTC(r.config, s.Izar, slot)
+	}
+	return heze.PTC(r.config, s.AsHeze(), slot)
+}
+
+// Unrealized returns the checkpoints that the state would have if its epoch ended now.
+func (r *Rules) Unrealized(s *versioned.State) (justified, finalized izartypes.Checkpoint, err error) {
+	// The justification fields are all that this changes, and none is shared through a slice.
+	if s.Izar != nil {
+		pulledUp := *s.Izar
+		err = izar.ProcessJustificationAndFinalization(r.config, &pulledUp)
+		return pulledUp.CurrentJustifiedCheckpoint, pulledUp.FinalizedCheckpoint, err
+	}
+	pulledUp := *s.AsHeze()
+	err = heze.ProcessJustificationAndFinalization(r.config, &pulledUp)
+	return pulledUp.CurrentJustifiedCheckpoint, pulledUp.FinalizedCheckpoint, err
+}
+
+var errOtherFork = errors.New("the message is of another fork than its state")
+
+// CheckAttestation returns who attests, in index order. It verifies no signature if v is nil.
+func (r *Rules) CheckAttestation(s *versioned.State, a *versioned.Attestation, v *Verifiers) ([]types.ValidatorIndex, error) {
+	if (s.Izar == nil) != (a.Izar == nil) {
+		return nil, errOtherFork
+	}
+	if a.Izar != nil {
+		if len(a.Izar.Signature) == 0 {
+			return nil, errors.New("attestation has no signature")
+		}
+		attesters, err := izar.GetAttestingIndices(r.config, s.Izar, a.Izar)
+		if err != nil {
+			return nil, err
+		}
+		indexed := &izartypes.IndexedAttestation{AttestingIndices: attesters, Data: a.Izar.Data, Signature: a.Izar.Signature}
+		return attesters, r.checkIzarAttestation(s.Izar, indexed, v)
+	}
+	attesters, err := r.committeesOf(s, a.BLS.Data.Target.Epoch).GetAttestingIndices(a.BLS)
+	if err != nil {
+		return nil, err
+	}
+	if len(attesters) == 0 {
+		return nil, errors.New("attestation has no attester")
+	}
+	if v == nil {
+		return attesters, nil
+	}
+	indexed := &hezetypes.IndexedAttestation{AttestingIndices: attesters, Data: a.BLS.Data, Signature: a.BLS.Signature}
+	return attesters, heze.VerifyIndexedAttestation(r.config, s.AsHeze(), indexed, v.BLS)
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/beacon-chain.md#modified-is_valid_indexed_attestation
+func (r *Rules) checkIzarAttestation(s *izartypes.BeaconState, indexed *izartypes.IndexedAttestation, v *Verifiers) error {
+	if err := izar.CheckIndexedAttestation(s, indexed); err != nil || v == nil {
+		return err
+	}
+	return izar.VerifyAttestationSignatures(r.config, s, indexed, v.XMSS)
+}
+
+// CheckAttesterSlashing returns the validators that both attestations have, and an error if the two do not conflict or
+// one is not valid.
+func (r *Rules) CheckAttesterSlashing(s *versioned.State, slashing *versioned.AttesterSlashing, v Verifiers) ([]types.ValidatorIndex, error) {
+	if (s.Izar == nil) != (slashing.Izar == nil) {
+		return nil, errOtherFork
+	}
+	conflict := errors.New("attester slashing's votes do not conflict")
+	if slashing.Izar != nil {
+		first, second := &slashing.Izar.Attestation1, &slashing.Izar.Attestation2
+		if !izar.IsSlashableAttestationData(&first.Data, &second.Data) {
+			return nil, conflict
+		}
+		for _, indexed := range []*izartypes.IndexedAttestation{first, second} {
+			if err := r.checkIzarAttestation(s.Izar, indexed, &v); err != nil {
+				return nil, err
+			}
+		}
+		return common(first.AttestingIndices, second.AttestingIndices), nil
+	}
+	first, second := &slashing.BLS.Attestation1, &slashing.BLS.Attestation2
+	if !izar.IsSlashableAttestationData(&first.Data, &second.Data) {
+		return nil, conflict
+	}
+	view := s.AsHeze()
+	for _, indexed := range []*hezetypes.IndexedAttestation{first, second} {
+		if err := heze.VerifyIndexedAttestation(r.config, view, indexed, v.BLS); err != nil {
+			return nil, err
+		}
+	}
+	return common(first.AttestingIndices, second.AttestingIndices), nil
+}
+
+// common returns what two sorted lists have in common.
+func common(first, second []types.ValidatorIndex) []types.ValidatorIndex {
+	var both []types.ValidatorIndex
+	for _, index := range first {
+		if _, ok := slices.BinarySearch(second, index); ok {
+			both = append(both, index)
+		}
+	}
+	return both
+}
+
+// VerifyEnvelope checks a payload envelope against the post state of its block, and leaves the payload itself to the
+// execution engine.
+func (r *Rules) VerifyEnvelope(s *versioned.State, e *versioned.Envelope, v Verifiers) error {
+	var envelope, requests any
+	var signature types.BLSSignature
+	switch {
+	case e.Izar != nil && s.Izar != nil:
+		return izar.VerifyExecutionPayloadEnvelope(r.config, s.Izar, e.Izar, v.XMSS)
+	case e.Heze != nil && s.Heze != nil:
+		envelope, requests, signature = &e.Heze.Message, &e.Heze.Message.ExecutionRequests, e.Heze.Signature
+	case e.Gloas != nil && s.Gloas != nil:
+		envelope, requests, signature = &e.Gloas.Message, &e.Gloas.Message.ExecutionRequests, e.Gloas.Signature
+	default:
+		return errOtherFork
+	}
+	root, err := r.config.SSZ().HashTreeRoot(envelope)
+	if err != nil {
+		return err
+	}
+	requestsRoot, err := r.config.SSZ().HashTreeRoot(requests)
+	if err != nil {
+		return err
+	}
+	return heze.VerifyExecutionPayloadEnvelope(r.config, s.AsHeze(), e.Message(), root, requestsRoot, signature, v.BLS)
+}
+
+// VerifyPayloadVote verifies the signature of a payload vote.
+func (r *Rules) VerifyPayloadVote(s *versioned.State, m *versioned.PayloadAttestationMessage, v Verifiers) error {
+	if (s.Izar == nil) != (m.Izar == nil) {
+		return errOtherFork
+	}
+	if m.Izar != nil {
+		return izar.VerifyPayloadAttestationMessage(r.config, s.Izar, m.Izar, v.XMSS)
+	}
+	return heze.VerifyPayloadAttestationMessage(r.config, s.AsHeze(), m.BLS, v.BLS)
+}

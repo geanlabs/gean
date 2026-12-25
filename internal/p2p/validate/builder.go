@@ -8,6 +8,7 @@ import (
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 // ExecutionPayloadBid checks a message of the execution_payload_bid topic.
@@ -61,7 +62,7 @@ func (c *Checker) ExecutionPayloadBid(signed *izar.SignedExecutionPayloadBid, no
 		return nil, reject("bid's prev_randao is not the parent's mix")
 	}
 	// Few blocks get here, as the bid fits the head. Within an epoch no slot changes a builder.
-	s, err := c.chain.EpochState(bid.ParentBlockRoot, epoch)
+	s, err := versioned.IzarState(c.chain.EpochState(bid.ParentBlockRoot, epoch))
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +168,7 @@ func (c *Checker) ProposerPreferences(signed *izar.SignedProposerPreferences, no
 	if !store.CouldBeDependentRoot(dependent, dependentSlot) {
 		return nil, fmt.Errorf("no chain has %x as its dependent block", dependent)
 	}
-	s, err := c.chain.EpochState(dependent, transition.ComputeEpochAtSlot(c.config, known))
+	s, err := versioned.IzarState(c.chain.EpochState(dependent, transition.ComputeEpochAtSlot(c.config, known)))
 	if err != nil {
 		return nil, err
 	}

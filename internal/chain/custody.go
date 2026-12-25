@@ -150,7 +150,7 @@ func (c *Chain) Gap(count types.Slot) (*Gap, error) {
 		if err != nil {
 			return nil, err
 		}
-		lacking := Lacking{Slot: block.Slot, Commitments: signed.Message.Body.SignedExecutionPayloadBid.Message.BlobKZGCommitments}
+		lacking := Lacking{Slot: block.Slot, Commitments: signed.Bid().BlobKZGCommitments}
 		if len(lacking.Commitments) == 0 {
 			continue
 		}

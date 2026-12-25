@@ -15,6 +15,7 @@ import (
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 // Pending is a message that passed the cheap checks.
@@ -202,7 +203,7 @@ func (c *Checker) block(root types.Root) (*izar.BeaconState, error) {
 	s := c.chain.RecentState(root)
 	switch {
 	case s != nil:
-		return s, nil
+		return versioned.IzarState(s, nil)
 	case c.chain.ForkChoice().Contains(root):
 		// Anyone can name an old block, so its state is not rebuilt for that.
 		return nil, fmt.Errorf("block %x is too old", root)
@@ -212,7 +213,7 @@ func (c *Checker) block(root types.Root) (*izar.BeaconState, error) {
 
 // head returns the post state of the head.
 func (c *Checker) head() (*izar.BeaconState, error) {
-	return c.chain.State(c.chain.ForkChoice().Head().Root)
+	return versioned.IzarState(c.chain.State(c.chain.ForkChoice().Head().Root))
 }
 
 // onFinalized reports whether a block descends from the finalized one.

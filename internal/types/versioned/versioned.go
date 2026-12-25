@@ -1,0 +1,404 @@
+// Package versioned holds a container as whichever fork it is of. One field of each type here is set. The BLS field of a
+// type is what Gloas and Heze have in common.
+package versioned
+
+import (
+	"fmt"
+
+	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/gloas"
+	"github.com/geanlabs/gean/internal/types/heze"
+	"github.com/geanlabs/gean/internal/types/izar"
+)
+
+// State is a beacon state.
+type State struct {
+	Gloas *gloas.BeaconState
+	Heze  *heze.BeaconState
+	Izar  *izar.BeaconState
+}
+
+// Block is a signed block.
+type Block struct {
+	Gloas *gloas.SignedBeaconBlock
+	Heze  *heze.SignedBeaconBlock
+	Izar  *izar.SignedBeaconBlock
+}
+
+// Envelope is a signed execution payload envelope.
+type Envelope struct {
+	Gloas *gloas.SignedExecutionPayloadEnvelope
+	Heze  *heze.SignedExecutionPayloadEnvelope
+	Izar  *izar.SignedExecutionPayloadEnvelope
+}
+
+// Attestation is an aggregate, as blocks have it.
+type Attestation struct {
+	BLS  *heze.Attestation
+	Izar *izar.Attestation
+}
+
+// AttesterSlashing is two attestations that conflict.
+type AttesterSlashing struct {
+	BLS  *heze.AttesterSlashing
+	Izar *izar.AttesterSlashing
+}
+
+// PayloadAttestationMessage is the vote of a member of a payload timeliness committee.
+type PayloadAttestationMessage struct {
+	BLS  *heze.PayloadAttestationMessage
+	Izar *izar.PayloadAttestationMessage
+}
+
+func forkAt(c *types.Config, slot types.Slot) types.Fork {
+	return c.ForkAt(types.Epoch(uint64(slot) / c.SlotsPerEpoch))
+}
+
+func unsupported(fork types.Fork) error { return fmt.Errorf("gean does not run %s", fork) }
+
+// NewState returns an empty state of a fork, to decode into.
+func NewState(fork types.Fork) (*State, error) {
+	switch fork {
+	case types.Gloas:
+		return &State{Gloas: new(gloas.BeaconState)}, nil
+	case types.Heze:
+		return &State{Heze: new(heze.BeaconState)}, nil
+	case types.Izar:
+		return &State{Izar: new(izar.BeaconState)}, nil
+	}
+	return nil, unsupported(fork)
+}
+
+// NewBlock returns an empty block of a fork, to decode into. What decodes one of Gloas has to call CheckLimits on its body.
+func NewBlock(fork types.Fork) (*Block, error) {
+	switch fork {
+	case types.Gloas:
+		return &Block{Gloas: new(gloas.SignedBeaconBlock)}, nil
+	case types.Heze:
+		return &Block{Heze: new(heze.SignedBeaconBlock)}, nil
+	case types.Izar:
+		return &Block{Izar: new(izar.SignedBeaconBlock)}, nil
+	}
+	return nil, unsupported(fork)
+}
+
+// NewEnvelope returns an empty envelope of a fork, to decode into.
+func NewEnvelope(fork types.Fork) (*Envelope, error) {
+	switch fork {
+	case types.Gloas:
+		return &Envelope{Gloas: new(gloas.SignedExecutionPayloadEnvelope)}, nil
+	case types.Heze:
+		return &Envelope{Heze: new(heze.SignedExecutionPayloadEnvelope)}, nil
+	case types.Izar:
+		return &Envelope{Izar: new(izar.SignedExecutionPayloadEnvelope)}, nil
+	}
+	return nil, unsupported(fork)
+}
+
+// DecodeState reads the SSZ encoding of the post state of a block of slot.
+func DecodeState(c *types.Config, slot types.Slot, data []byte) (*State, error) {
+	s, err := NewState(forkAt(c, slot))
+	if err != nil {
+		return nil, err
+	}
+	return s, c.SSZ().UnmarshalSSZ(s.Value(), data)
+}
+
+// DecodeBlock reads the SSZ encoding of a block of slot.
+func DecodeBlock(c *types.Config, slot types.Slot, data []byte) (*Block, error) {
+	b, err := NewBlock(forkAt(c, slot))
+	if err != nil {
+		return nil, err
+	}
+	if err := c.SSZ().UnmarshalSSZ(b.Value(), data); err != nil {
+		return nil, err
+	}
+	if got := b.Slot(); got != slot {
+		return nil, fmt.Errorf("block of slot %d, want %d", got, slot)
+	}
+	if b.Gloas != nil {
+		return b, b.Gloas.Message.Body.CheckLimits()
+	}
+	return b, nil
+}
+
+// DecodeEnvelope reads the SSZ encoding of the envelope of a block of slot.
+func DecodeEnvelope(c *types.Config, slot types.Slot, data []byte) (*Envelope, error) {
+	e, err := NewEnvelope(forkAt(c, slot))
+	if err != nil {
+		return nil, err
+	}
+	return e, c.SSZ().UnmarshalSSZ(e.Value(), data)
+}
+
+// IzarState takes what a function returned, for a caller that knows only Izar: it gives an error for another fork.
+func IzarState(s *State, err error) (*izar.BeaconState, error) {
+	if err != nil || s == nil {
+		return nil, err
+	}
+	if s.Izar == nil {
+		return nil, fmt.Errorf("state of slot %d is of %s, not izar", s.Slot(), s.Fork())
+	}
+	return s.Izar, nil
+}
+
+// IzarBlock is IzarState for a block.
+func IzarBlock(b *Block, err error) (*izar.SignedBeaconBlock, error) {
+	if err != nil || b == nil {
+		return nil, err
+	}
+	if b.Izar == nil {
+		return nil, fmt.Errorf("block of slot %d is not of izar", b.Slot())
+	}
+	return b.Izar, nil
+}
+
+// IzarEnvelope is IzarState for an envelope.
+func IzarEnvelope(e *Envelope, err error) (*izar.SignedExecutionPayloadEnvelope, error) {
+	if err != nil || e == nil {
+		return nil, err
+	}
+	if e.Izar == nil {
+		return nil, fmt.Errorf("envelope of block %x is not of izar", e.Message().BeaconBlockRoot)
+	}
+	return e.Izar, nil
+}
+
+// Fork returns the fork that the state is of.
+func (s *State) Fork() types.Fork {
+	switch {
+	case s.Gloas != nil:
+		return types.Gloas
+	case s.Heze != nil:
+		return types.Heze
+	}
+	return types.Izar
+}
+
+// Value returns the pointer to the container, to encode or to hash.
+func (s *State) Value() any {
+	switch {
+	case s.Gloas != nil:
+		return s.Gloas
+	case s.Heze != nil:
+		return s.Heze
+	}
+	return s.Izar
+}
+
+// AsHeze returns a state of Heze, or what Heze has of one of Gloas, to read. It returns nil for a state of Izar.
+func (s *State) AsHeze() *heze.BeaconState {
+	if s.Gloas != nil {
+		return s.Gloas.Heze()
+	}
+	return s.Heze
+}
+
+// Slot returns the state's slot.
+func (s *State) Slot() types.Slot {
+	switch {
+	case s.Gloas != nil:
+		return s.Gloas.Slot
+	case s.Heze != nil:
+		return s.Heze.Slot
+	}
+	return s.Izar.Slot
+}
+
+// GenesisTime returns the Unix time of slot 0.
+func (s *State) GenesisTime() uint64 {
+	switch {
+	case s.Gloas != nil:
+		return s.Gloas.GenesisTime
+	case s.Heze != nil:
+		return s.Heze.GenesisTime
+	}
+	return s.Izar.GenesisTime
+}
+
+// Checkpoints returns the current justified checkpoint and the finalized one.
+func (s *State) Checkpoints() (justified, finalized izar.Checkpoint) {
+	switch {
+	case s.Gloas != nil:
+		return s.Gloas.CurrentJustifiedCheckpoint, s.Gloas.FinalizedCheckpoint
+	case s.Heze != nil:
+		return s.Heze.CurrentJustifiedCheckpoint, s.Heze.FinalizedCheckpoint
+	}
+	return s.Izar.CurrentJustifiedCheckpoint, s.Izar.FinalizedCheckpoint
+}
+
+// LatestBid returns the bid that the state's latest block has.
+func (s *State) LatestBid() *izar.ExecutionPayloadBid {
+	switch {
+	case s.Gloas != nil:
+		return &s.Gloas.LatestExecutionPayloadBid
+	case s.Heze != nil:
+		return &s.Heze.LatestExecutionPayloadBid
+	}
+	return &s.Izar.LatestExecutionPayloadBid
+}
+
+// Value returns the pointer to the signed block, to encode.
+func (b *Block) Value() any {
+	switch {
+	case b.Gloas != nil:
+		return b.Gloas
+	case b.Heze != nil:
+		return b.Heze
+	}
+	return b.Izar
+}
+
+// Fork returns the fork that the block is of.
+func (b *Block) Fork() types.Fork {
+	switch {
+	case b.Gloas != nil:
+		return types.Gloas
+	case b.Heze != nil:
+		return types.Heze
+	}
+	return types.Izar
+}
+
+// Message returns the pointer to the block without its signature, to hash.
+func (b *Block) Message() any {
+	switch {
+	case b.Gloas != nil:
+		return &b.Gloas.Message
+	case b.Heze != nil:
+		return &b.Heze.Message
+	}
+	return &b.Izar.Message
+}
+
+// Header returns the block's header, without the root of its body.
+func (b *Block) Header() izar.BeaconBlockHeader {
+	switch {
+	case b.Gloas != nil:
+		m := &b.Gloas.Message
+		return izar.BeaconBlockHeader{Slot: m.Slot, ProposerIndex: m.ProposerIndex, ParentRoot: m.ParentRoot, StateRoot: m.StateRoot}
+	case b.Heze != nil:
+		m := &b.Heze.Message
+		return izar.BeaconBlockHeader{Slot: m.Slot, ProposerIndex: m.ProposerIndex, ParentRoot: m.ParentRoot, StateRoot: m.StateRoot}
+	}
+	m := &b.Izar.Message
+	return izar.BeaconBlockHeader{Slot: m.Slot, ProposerIndex: m.ProposerIndex, ParentRoot: m.ParentRoot, StateRoot: m.StateRoot}
+}
+
+// Slot returns the block's slot.
+func (b *Block) Slot() types.Slot { return b.Header().Slot }
+
+// Bid returns the bid for the block's payload.
+func (b *Block) Bid() *izar.ExecutionPayloadBid {
+	switch {
+	case b.Gloas != nil:
+		return &b.Gloas.Message.Body.SignedExecutionPayloadBid.Message
+	case b.Heze != nil:
+		return &b.Heze.Message.Body.SignedExecutionPayloadBid.Message
+	}
+	return &b.Izar.Message.Body.SignedExecutionPayloadBid.Message
+}
+
+// Attestations returns the block's attestations.
+func (b *Block) Attestations() []Attestation {
+	var all []Attestation
+	if b.Izar != nil {
+		list := b.Izar.Message.Body.Attestations
+		for i := range list {
+			all = append(all, Attestation{Izar: &list[i]})
+		}
+		return all
+	}
+	list := b.blsAttestations()
+	for i := range list {
+		all = append(all, Attestation{BLS: &list[i]})
+	}
+	return all
+}
+
+func (b *Block) blsAttestations() []heze.Attestation {
+	if b.Gloas != nil {
+		return b.Gloas.Message.Body.Attestations
+	}
+	return b.Heze.Message.Body.Attestations
+}
+
+// AttesterSlashings returns the block's attester slashings.
+func (b *Block) AttesterSlashings() []AttesterSlashing {
+	var all []AttesterSlashing
+	if b.Izar != nil {
+		list := b.Izar.Message.Body.AttesterSlashings
+		for i := range list {
+			all = append(all, AttesterSlashing{Izar: &list[i]})
+		}
+		return all
+	}
+	var list []heze.AttesterSlashing
+	if b.Gloas != nil {
+		list = b.Gloas.Message.Body.AttesterSlashings
+	} else {
+		list = b.Heze.Message.Body.AttesterSlashings
+	}
+	for i := range list {
+		all = append(all, AttesterSlashing{BLS: &list[i]})
+	}
+	return all
+}
+
+// PayloadAttestations returns the votes on the parent's payload that the block has. Blocks of Izar have none.
+func (b *Block) PayloadAttestations() []heze.PayloadAttestation {
+	switch {
+	case b.Gloas != nil:
+		return b.Gloas.Message.Body.PayloadAttestations
+	case b.Heze != nil:
+		return b.Heze.Message.Body.PayloadAttestations
+	}
+	return nil
+}
+
+// Value returns the pointer to the signed envelope, to encode.
+func (e *Envelope) Value() any {
+	switch {
+	case e.Gloas != nil:
+		return e.Gloas
+	case e.Heze != nil:
+		return e.Heze
+	}
+	return e.Izar
+}
+
+// Message returns the envelope without its signature. An envelope of Gloas has no registrations of PQ keys in its
+// requests, so its root is not that of what this returns.
+func (e *Envelope) Message() *izar.ExecutionPayloadEnvelope {
+	switch {
+	case e.Gloas != nil:
+		return e.Gloas.Message.Izar()
+	case e.Heze != nil:
+		return &e.Heze.Message
+	}
+	return &e.Izar.Message
+}
+
+// Data returns what is attested.
+func (a *Attestation) Data() *izar.AttestationData {
+	if a.BLS != nil {
+		return &a.BLS.Data
+	}
+	return &a.Izar.Data
+}
+
+// Validator returns who votes.
+func (m *PayloadAttestationMessage) Validator() types.ValidatorIndex {
+	if m.BLS != nil {
+		return m.BLS.ValidatorIndex
+	}
+	return m.Izar.ValidatorIndex
+}
+
+// Data returns what is voted.
+func (m *PayloadAttestationMessage) Data() *izar.PayloadAttestationData {
+	if m.BLS != nil {
+		return &m.BLS.Data
+	}
+	return &m.Izar.Data
+}

@@ -293,22 +293,8 @@ func ProcessSlots(c *types.Config, h *state.Hasher, s *izar.BeaconState, slot ty
 	return nil
 }
 
-// StateTransition applies a block to its parent's post state, checking the block's signature and
-// state root. The state is only valid if it returns nil: an error leaves it partly changed.
-//
-// It runs every slot up to the block's before it checks anything else, so the caller must first
-// refuse a block from the future.
-//
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#beacon-chain-state-transition-function
-func StateTransition(c *types.Config, h *state.Hasher, s *izar.BeaconState, signed *izar.SignedBeaconBlock, verify SignatureVerifier) error {
-	if err := ProcessSlots(c, h, s, signed.Message.Slot); err != nil {
-		return err
-	}
-	return ApplyBlock(c, h, s, signed, verify)
-}
-
-// ApplyBlock is StateTransition for a state already at the block's slot, as the upgrade to Izar leaves it for a block
-// in Izar's first slot.
+// ApplyBlock applies a block to its parent's post state advanced to the block's slot, and checks the block's signature and
+// state root. An error leaves the state partly changed.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#beacon-chain-state-transition-function
 func ApplyBlock(c *types.Config, h *state.Hasher, s *izar.BeaconState, signed *izar.SignedBeaconBlock, verify SignatureVerifier) error {

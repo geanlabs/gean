@@ -88,7 +88,7 @@ func (a *api) forkChoice(r *http.Request) (*answer, error) {
 				return nil, err
 			}
 			if signed != nil {
-				parentRoot = signed.Message.ParentRoot
+				parentRoot = signed.Header().ParentRoot
 			}
 		}
 		validity := "valid"

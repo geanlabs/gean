@@ -12,6 +12,7 @@ import (
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 // backfill fetches the blocks that nodes have to serve and that come before the oldest one here. It
@@ -95,15 +96,16 @@ func (s *Syncer) verifyAncients(g *segment, oldest store.Entry) ([]store.Ancient
 	for n, block := range slices.Backward(g.blocks) {
 		root := g.roots[n]
 		bid := &block.Message.Body.SignedExecutionPayloadBid.Message
-		ancient := store.Ancient{Root: root, Block: block}
+		ancient := store.Ancient{Root: root, Block: &versioned.Block{Izar: block}}
 		if parentHash == bid.BlockHash {
-			ancient.Envelope, ancient.Columns = g.envelopes[root], g.columns[root]
-			if ancient.Envelope == nil {
+			envelope := g.envelopes[root]
+			if envelope == nil {
 				return nil, fmt.Errorf("peer lacks the payload of slot %d", block.Message.Slot)
 			}
-			if err := s.verifyAncientPayload(state, &block.Message, ancient.Envelope); err != nil {
+			if err := s.verifyAncientPayload(state, &block.Message, envelope); err != nil {
 				return nil, fmt.Errorf("%w: payload of slot %d: %w", p2p.ErrBadResponse, block.Message.Slot, err)
 			}
+			ancient.Envelope, ancient.Columns = &versioned.Envelope{Izar: envelope}, g.columns[root]
 		}
 		ancients = append(ancients, ancient)
 		parentHash = bid.ParentBlockHash

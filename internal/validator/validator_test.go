@@ -32,6 +32,7 @@ import (
 	"github.com/geanlabs/gean/internal/telemetry"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 	"github.com/geanlabs/gean/testing/testchain"
 	"github.com/geanlabs/gean/testing/testcollector"
 	"github.com/geanlabs/gean/testing/testkeys"
@@ -79,7 +80,7 @@ func TestValidatorsFinalize(t *testing.T) {
 	cfg.Clock = fastClock{start: clock.FromUnixMilli(genesisMs - 4*c.SlotDurationMs), began: time.Now(), speed: time.Duration(c.SlotDurationMs / 750)}
 
 	st := store.New(c, storage.NewInMemoryBackend())
-	i, err := importer.New(c, st, genesis.Signed, genesis.State, xmss.Verify)
+	i, err := importer.New(c, st, &versioned.Block{Izar: genesis.Signed}, &versioned.State{Izar: genesis.State}, xmss.Verify)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +168,7 @@ func TestValidatorsFinalize(t *testing.T) {
 	if err != nil || block == nil {
 		t.Fatalf("head block %v, %v", block, err)
 	}
-	body := &block.Message.Body
+	body := &block.Izar.Message.Body
 	if body.Graffiti != cfg.Graffiti || len(body.Attestations) == 0 {
 		t.Errorf("graffiti %x and %d attestations", body.Graffiti, len(body.Attestations))
 	}

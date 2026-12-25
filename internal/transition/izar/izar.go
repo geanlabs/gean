@@ -1470,50 +1470,14 @@ func VerifyExecutionPayloadEnvelope(c *types.Config, s *izar.BeaconState, signed
 // CheckExecutionPayloadEnvelope makes the checks of VerifyExecutionPayloadEnvelope that need no
 // signature.
 func CheckExecutionPayloadEnvelope(c *types.Config, s *izar.BeaconState, envelope *izar.ExecutionPayloadEnvelope) error {
-	payload := &envelope.Payload
-	if err := checkEnvelopeMatchesBlock(c, envelope, s.Slot, s.LatestBlockHeader.ParentRoot, s.LatestBlockHash,
-		&s.LatestExecutionPayloadBid); err != nil {
-		return err
-	}
-	switch {
-	case payload.Timestamp != s.GenesisTime+uint64(s.Slot)*c.SlotDurationMs/1000:
-		return fmt.Errorf("payload timestamp %d is not its slot's", payload.Timestamp)
-	case !slices.Equal(payload.Withdrawals, s.PayloadExpectedWithdrawals):
-		return errors.New("payload's withdrawals are not the expected ones")
-	}
-	return nil
-}
-
-// checkEnvelopeMatchesBlock checks an envelope against what its block commits to. The caller finds the
-// block by the envelope's root.
-//
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#new-execution_payload_envelope_matches_block
-func checkEnvelopeMatchesBlock(c *types.Config, envelope *izar.ExecutionPayloadEnvelope, slot types.Slot,
-	parentRoot types.Root, parentHash types.Hash32, bid *izar.ExecutionPayloadBid) error {
-	payload := &envelope.Payload
 	requestsRoot, err := c.SSZ().HashTreeRoot(&envelope.ExecutionRequests)
 	if err != nil {
 		return err
 	}
-	switch {
-	case envelope.BuilderIndex != bid.BuilderIndex:
-		return fmt.Errorf("envelope of builder %d, want %d", envelope.BuilderIndex, bid.BuilderIndex)
-	case payload.GasLimit != bid.GasLimit:
-		return fmt.Errorf("payload gas limit %d, want %d", payload.GasLimit, bid.GasLimit)
-	case payload.SlotNumber != uint64(slot):
-		return fmt.Errorf("payload slot %d, want %d", payload.SlotNumber, slot)
-	case envelope.ParentBeaconBlockRoot != parentRoot:
-		return errors.New("envelope's parent beacon block root is not the block's")
-	case payload.PrevRandao != bid.PrevRandao:
-		return errors.New("payload's prev_randao is not the bid's")
-	case payload.BlockHash != bid.BlockHash:
-		return fmt.Errorf("payload block hash %x, want %x", payload.BlockHash, bid.BlockHash)
-	case payload.ParentHash != parentHash:
-		return fmt.Errorf("payload parent hash %x, want %x", payload.ParentHash, parentHash)
-	case requestsRoot != bid.ExecutionRequestsRoot:
-		return errors.New("envelope's execution requests are not the ones the bid commits to")
-	}
-	return nil
+	return transition.CheckEnvelope(c, envelope, requestsRoot, transition.EnvelopeState{
+		GenesisTime: s.GenesisTime, Slot: s.Slot, ParentRoot: s.LatestBlockHeader.ParentRoot, ParentHash: s.LatestBlockHash,
+		Bid: &s.LatestExecutionPayloadBid, Withdrawals: s.PayloadExpectedWithdrawals,
+	})
 }
 
 // CheckBackfilledEnvelope checks the envelope of a block from before the node's first state, except for
@@ -1522,7 +1486,11 @@ func checkEnvelopeMatchesBlock(c *types.Config, envelope *izar.ExecutionPayloadE
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#executionpayloadenvelopesbyrange-v1
 func CheckBackfilledEnvelope(c *types.Config, block *izar.BeaconBlock, envelope *izar.ExecutionPayloadEnvelope) error {
 	bid := &block.Body.SignedExecutionPayloadBid.Message
-	return checkEnvelopeMatchesBlock(c, envelope, block.Slot, block.ParentRoot, bid.ParentBlockHash, bid)
+	requestsRoot, err := c.SSZ().HashTreeRoot(&envelope.ExecutionRequests)
+	if err != nil {
+		return err
+	}
+	return transition.CheckEnvelopeMatchesBlock(envelope, requestsRoot, block.Slot, block.ParentRoot, bid.ParentBlockHash, bid)
 }
 
 // VerifyBackfilledEnvelopeSignature verifies the signature of such an envelope if a later state has the

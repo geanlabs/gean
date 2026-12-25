@@ -26,6 +26,7 @@ import (
 	"github.com/geanlabs/gean/internal/importer"
 	"github.com/geanlabs/gean/internal/node"
 	"github.com/geanlabs/gean/internal/store"
+	"github.com/geanlabs/gean/internal/types/versioned"
 	"github.com/geanlabs/gean/testing/testchain"
 )
 
@@ -203,12 +204,12 @@ func TestNodesSync(t *testing.T) {
 	// The first node's store has the chain.
 	backend, err := storage.NewPebbleBackend(filepath.Join(n.dir, "a", "chain"))
 	check(t, err)
-	i, err := importer.New(c, store.New(c, backend), chain.Genesis.Signed, chain.Genesis.State, testchain.AnySignature)
+	i, err := importer.New(c, store.New(c, backend), &versioned.Block{Izar: chain.Genesis.Signed}, &versioned.State{Izar: chain.Genesis.State}, testchain.AnySignature)
 	check(t, err)
 	check(t, i.OnTick(clock.UnixMilli(now)))
 	for _, b := range blocks {
-		check(t, i.OnBlock(b.Signed))
-		check(t, i.OnPayloadStatus(b.Envelope, execution.PayloadStatus{Validity: execution.Valid}))
+		check(t, i.OnBlock(&versioned.Block{Izar: b.Signed}))
+		check(t, i.OnPayloadStatus(&versioned.Envelope{Izar: b.Envelope}, execution.PayloadStatus{Validity: execution.Valid}))
 	}
 	check(t, backend.Close())
 

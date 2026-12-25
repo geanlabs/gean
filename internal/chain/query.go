@@ -11,10 +11,11 @@ import (
 	"github.com/geanlabs/gean/internal/importer"
 	"github.com/geanlabs/gean/internal/p2p"
 	"github.com/geanlabs/gean/internal/p2p/validate"
-	"github.com/geanlabs/gean/internal/state"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
+	"github.com/geanlabs/gean/internal/transition/rules"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 // Summary is how the chain stands.
@@ -86,10 +87,10 @@ var ErrNoState = errors.New("the state is not kept")
 
 // states rebuilds states that are not in memory, one at a time.
 type states struct {
-	hasher *state.Hasher
-	mu     sync.Mutex
+	rules *rules.Rules
+	mu    sync.Mutex
 	// last is the newest one made, the post state of block brought forward to its slot.
-	last  *izar.BeaconState
+	last  *versioned.State
 	block types.Root
 }
 
@@ -102,7 +103,7 @@ func (c *Chain) StateOf(ctx context.Context, block types.Root) (*izar.BeaconStat
 	if signed == nil || signed.Slot < c.view.Load().finalizedSlot {
 		return nil, fmt.Errorf("block %x: %w", block, ErrNoState)
 	}
-	return c.stateAt(ctx, block, signed.Slot)
+	return versioned.IzarState(c.stateAt(ctx, block, signed.Slot))
 }
 
 // StateAt returns the state of the head's chain at a slot.
@@ -118,36 +119,34 @@ func (c *Chain) StateAt(ctx context.Context, slot types.Slot) (*izar.BeaconState
 		}
 		last = block.Root
 	}
-	return c.stateAt(ctx, last, slot)
+	return versioned.IzarState(c.stateAt(ctx, last, slot))
 }
 
 // stateAt returns the post state of a block, brought forward to a slot if that is later.
-func (c *Chain) stateAt(ctx context.Context, block types.Root, slot types.Slot) (*izar.BeaconState, error) {
-	var recent *izar.BeaconState
+func (c *Chain) stateAt(ctx context.Context, block types.Root, slot types.Slot) (*versioned.State, error) {
+	var recent *versioned.State
 	if err := c.Do(ctx, func(*validate.Checker) { recent = c.Importer.RecentState(block) }); err != nil {
 		return nil, err
 	}
-	if recent != nil && recent.Slot >= slot {
+	if recent != nil && recent.Slot() >= slot {
 		return recent, nil
 	}
 	m := &c.states
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.last != nil && m.block == block && m.last.Slot == slot {
+	if m.last != nil && m.block == block && m.last.Slot() == slot {
 		return m.last, nil
 	}
 	s := recent
 	if s == nil {
 		var err error
-		if s, err = importer.Rebuild(c.Config, c.Store, m.hasher, block, func(types.Root) *izar.BeaconState { return nil }); err != nil {
+		if s, err = importer.Rebuild(m.rules, c.Store, block, func(types.Root) *versioned.State { return nil }); err != nil {
 			return nil, err
 		}
 	}
-	if s.Slot < slot {
-		s = state.Copy(s)
-		if err := transition.ProcessSlots(c.Config, m.hasher, s, slot); err != nil {
-			return nil, err
-		}
+	s, err := m.rules.Advance(s, slot)
+	if err != nil {
+		return nil, err
 	}
 	m.last, m.block = s, block
 	return s, nil
@@ -164,7 +163,7 @@ func (c *Chain) BlockOfState(root types.Root) (types.Root, types.Slot, error) {
 		if err != nil {
 			return types.Root{}, 0, err
 		}
-		if signed != nil && signed.Message.StateRoot == root {
+		if signed != nil && signed.Header().StateRoot == root {
 			return entry.Root, entry.Slot, nil
 		}
 	}

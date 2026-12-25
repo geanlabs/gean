@@ -139,18 +139,18 @@ func effectiveBalances(s *heze.BeaconState) func(types.ValidatorIndex) types.Gwe
 	return func(index types.ValidatorIndex) types.Gwei { return s.Validators[index].EffectiveBalance }
 }
 
-// committees finds the committees of an epoch's slots.
-type committees struct {
+// Committees finds the committees of an epoch's slots.
+type Committees struct {
 	config   *types.Config
 	shuffled []types.ValidatorIndex // the active validators; each committee is a part of it
 	perSlot  uint64                 // get_committee_count_per_slot
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#get_committee_count_per_slot
-func newCommittees(c *types.Config, active []types.ValidatorIndex, seed [32]byte) *committees {
+func newCommittees(c *types.Config, active []types.ValidatorIndex, seed [32]byte) *Committees {
 	count, shuffled := uint64(len(active)), slices.Clone(active)
 	transition.NewShuffler(c, count, seed).Shuffle(shuffled)
-	return &committees{
+	return &Committees{
 		config: c, shuffled: shuffled,
 		perSlot: max(1, min(c.MaxCommitteesPerSlot, count/c.SlotsPerEpoch/c.TargetCommitteeSize)),
 	}
@@ -166,15 +166,15 @@ type CommitteeCache struct {
 type cachedCommittees struct {
 	seed       [32]byte
 	active     []types.ValidatorIndex
-	committees *committees
+	committees *Committees
 }
 
 // cachedEpochs has room for the previous, the current and the next epoch, and for one of another branch.
 const cachedEpochs = 4
 
-// get finds committees by what they are computed from, so states of different branches can share a cache: the seed alone
+// Get finds committees by what they are computed from, so states of different branches can share a cache: the seed alone
 // does not do, as a proposer's two blocks may have the same reveal but different exits.
-func (cc *CommitteeCache) get(c *types.Config, s *heze.BeaconState, epoch types.Epoch) *committees {
+func (cc *CommitteeCache) Get(c *types.Config, s *heze.BeaconState, epoch types.Epoch) *Committees {
 	active, seed := getActiveValidatorIndices(s, epoch), transition.GetSeed(c, s.RandaoMixes, epoch, domainBeaconAttester)
 	cc.mu.Lock()
 	defer cc.mu.Unlock()
@@ -196,7 +196,7 @@ func (cc *CommitteeCache) get(c *types.Config, s *heze.BeaconState, epoch types.
 // get returns a committee, whose index has to be below perSlot.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#get_beacon_committee
-func (cs *committees) get(slot types.Slot, index uint64) []types.ValidatorIndex {
+func (cs *Committees) get(slot types.Slot, index uint64) []types.ValidatorIndex {
 	slots, active := cs.config.SlotsPerEpoch, uint64(len(cs.shuffled))
 	index += uint64(slot) % slots * cs.perSlot
 	return cs.shuffled[active*index/(cs.perSlot*slots) : active*(index+1)/(cs.perSlot*slots)]
@@ -205,7 +205,7 @@ func (cs *committees) get(slot types.Slot, index uint64) []types.ValidatorIndex 
 // computePTC takes the committees of the slot's epoch.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-compute_ptc
-func computePTC(c *types.Config, s *heze.BeaconState, cs *committees, slot types.Slot) ([]types.ValidatorIndex, error) {
+func computePTC(c *types.Config, s *heze.BeaconState, cs *Committees, slot types.Slot) ([]types.ValidatorIndex, error) {
 	seed := transition.GetSeed(c, s.RandaoMixes, computeEpochAtSlot(c, slot), domainPTCAttester)
 	var indices []types.ValidatorIndex
 	for i := range cs.perSlot {
