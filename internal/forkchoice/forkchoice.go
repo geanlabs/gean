@@ -76,6 +76,14 @@ type block struct {
 	dataAvailable []PayloadVote
 }
 
+// prunedBlock is what fork choice keeps of a block off the finalized chain that is no older than the
+// finalized one: enough to tell that the proposer of a block it still holds proposed another.
+type prunedBlock struct {
+	slot      types.Slot
+	proposer  types.ValidatorIndex
+	ptcTimely bool
+}
+
 // message is a validator's latest message. A zero message is none.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-latestmessage
@@ -118,6 +126,7 @@ type Store struct {
 	// subtrees.
 	blocks       []block
 	indices      map[types.Root]int
+	pruned       []prunedBlock
 	messages     []message // by validator
 	equivocating map[types.ValidatorIndex]bool
 }
@@ -263,13 +272,14 @@ func (s *Store) OnTick(timeMs uint64) error {
 			s.timeMs = timeMs
 			return nil
 		}
-		s.timeMs = start
-		s.proposerBoost = types.Root{}
+		// This comes first, so that a tick that fails is tried again whole.
 		if uint64(next)%s.config.SlotsPerEpoch == 0 {
 			if err := s.updateCheckpoints(s.unrealizedJustified, s.unrealizedFinalized); err != nil {
 				return err
 			}
 		}
+		s.timeMs = start
+		s.proposerBoost = types.Root{}
 	}
 	return nil
 }
@@ -318,6 +328,27 @@ func (s *Store) CheckpointRoot(root types.Root, epoch types.Epoch) (types.Root, 
 		return types.Root{}, fmt.Errorf("%w %x", ErrUnknownBlock, root)
 	}
 	return s.checkpointBlock(i, epoch), nil
+}
+
+// CouldBeCheckpoint reports whether a chain that fork choice holds, or one that builds on its tips,
+// has the checkpoint's block at the start of its epoch.
+func (s *Store) CouldBeCheckpoint(checkpoint izar.Checkpoint) bool {
+	at, ok := s.indices[checkpoint.Root]
+	start := transition.ComputeStartSlotAtEpoch(s.config, checkpoint.Epoch)
+	if !ok || s.blocks[at].slot > start {
+		return false
+	}
+	leaf := true
+	for i := at + 1; i < len(s.blocks); i++ {
+		if s.blocks[i].parent != at {
+			continue
+		}
+		if s.blocks[i].slot > start {
+			return true
+		}
+		leaf = false
+	}
+	return leaf || s.blocks[at].slot == start
 }
 
 // parentStatus returns whether b builds on its parent's payload.
@@ -373,6 +404,14 @@ func (s *Store) AddBlock(root types.Root, b *izar.BeaconBlock, state *izar.Beaco
 		return err
 	}
 	head := s.Head()
+	// The checkpoints come before the block, so that a block that fails here is not held. Nothing
+	// below reads them.
+	if err := s.updateCheckpoints(state.CurrentJustifiedCheckpoint, state.FinalizedCheckpoint); err != nil {
+		return err
+	}
+	if err := s.pullUp(b.Slot, &pulledUp); err != nil {
+		return err
+	}
 
 	parent := s.indices[b.ParentRoot]
 	attestTimely, ptcTimely := s.blockTimeliness(b.Slot)
@@ -394,11 +433,7 @@ func (s *Store) AddBlock(root types.Root, b *izar.BeaconBlock, state *izar.Beaco
 	})
 	s.indices[root] = index
 	s.updateProposerBoost(s.indices[head.Root], index)
-
-	if err := s.updateCheckpoints(state.CurrentJustifiedCheckpoint, state.FinalizedCheckpoint); err != nil {
-		return err
-	}
-	return s.pullUp(b.Slot, &pulledUp)
+	return nil
 }
 
 // pullUp takes the checkpoints a block would justify and finalize if its epoch ended with it: at
@@ -501,8 +536,13 @@ func (s *Store) CheckAttestation(data *izar.AttestationData, fromBlock bool) err
 	if target.Epoch != transition.ComputeEpochAtSlot(s.config, data.Slot) {
 		return fmt.Errorf("attestation of slot %d has target epoch %d", data.Slot, target.Epoch)
 	}
-	if !s.Contains(target.Root) {
+	targetIndex, ok := s.indices[target.Root]
+	if !ok {
 		return fmt.Errorf("attestation target: %w %x", ErrUnknownBlock, target.Root)
+	}
+	// Pruning leaves the oldest block with no ancestor to be the target in its place.
+	if slot := s.blocks[targetIndex].slot; slot > transition.ComputeStartSlotAtEpoch(s.config, target.Epoch) {
+		return fmt.Errorf("attestation target of epoch %d has slot %d", target.Epoch, slot)
 	}
 	i, ok := s.indices[data.BeaconBlockRoot]
 	if !ok {
@@ -637,7 +677,9 @@ func (s *Store) shouldApplyProposerBoost(w weights, boosted int) bool {
 			return false
 		}
 	}
-	return true
+	return !slices.ContainsFunc(s.pruned, func(other prunedBlock) bool {
+		return other.ptcTimely && other.proposer == parent.proposer && other.slot == parent.slot
+	})
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/fork-choice.md#modified-calculate_committee_fraction
@@ -678,10 +720,11 @@ func (s *Store) voterBalance(index types.ValidatorIndex) types.Gwei {
 func (s *Store) viable() [][3]bool {
 	v := make([][3]bool, len(s.blocks))
 	hasChild := make([][2]bool, len(s.blocks))
+	finalized := s.onFinalized()
 	for i := len(s.blocks) - 1; i >= 0; i-- {
 		b := &s.blocks[i]
 		emptyLeaf, fullLeaf := !hasChild[i][Empty], b.payload && !hasChild[i][Full]
-		if (emptyLeaf || fullLeaf) && s.viableLeaf(i) {
+		if (emptyLeaf || fullLeaf) && finalized[i] && s.currentVotingSource(i) {
 			v[i][Empty] = v[i][Empty] || emptyLeaf
 			v[i][Full] = v[i][Full] || fullLeaf
 		}
@@ -694,17 +737,32 @@ func (s *Store) viable() [][3]bool {
 	return v
 }
 
+// onFinalized returns, by index, whether each block's chain has the finalized checkpoint.
+func (s *Store) onFinalized() []bool {
+	on := make([]bool, len(s.blocks))
+	start := transition.ComputeStartSlotAtEpoch(s.config, s.finalized.Epoch)
+	for i := range s.blocks {
+		if b := &s.blocks[i]; s.finalized.Epoch == 0 {
+			on[i] = true
+		} else if b.slot > start && b.parent >= 0 {
+			on[i] = on[b.parent]
+		} else {
+			on[i] = b.root == s.finalized.Root
+		}
+	}
+	return on
+}
+
+// currentVotingSource reports whether the block's votes have a source recent enough to count.
+//
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fork-choice.md#filter_node_tree
-func (s *Store) viableLeaf(i int) bool {
+func (s *Store) currentVotingSource(i int) bool {
 	b, epoch := &s.blocks[i], s.currentEpoch()
 	source := b.justified
 	if epoch > transition.ComputeEpochAtSlot(s.config, b.slot) {
 		source = b.unrealized
 	}
-	if s.justified.Epoch != 0 && source.Epoch != s.justified.Epoch && source.Epoch+2 < epoch {
-		return false
-	}
-	return s.finalized.Epoch == 0 || s.checkpointBlock(i, s.finalized.Epoch) == s.finalized.Root
+	return s.justified.Epoch == 0 || source.Epoch == s.justified.Epoch || source.Epoch+2 >= epoch
 }
 
 // Head returns the head of the chain.
@@ -860,7 +918,9 @@ func (s *Store) isProposerEquivocation(i int) bool {
 			return true
 		}
 	}
-	return false
+	return slices.ContainsFunc(s.pruned, func(other prunedBlock) bool {
+		return other.slot == s.blocks[i].slot && other.proposer == s.blocks[i].proposer
+	})
 }
 
 // Leaf is a node with nothing built on it that could become the head, with its weight.
@@ -911,6 +971,8 @@ func (s *Store) Prune() []types.Root {
 	moved := make([]int, len(s.blocks))
 	var kept []block
 	var dropped []types.Root
+	oldest := s.blocks[root].slot
+	s.pruned = slices.DeleteFunc(s.pruned, func(b prunedBlock) bool { return b.slot < oldest })
 	for i := range s.blocks {
 		b := s.blocks[i]
 		switch {
@@ -922,6 +984,9 @@ func (s *Store) Prune() []types.Root {
 			moved[i] = -1
 			delete(s.indices, b.root)
 			dropped = append(dropped, b.root)
+			if b.slot >= oldest {
+				s.pruned = append(s.pruned, prunedBlock{b.slot, b.proposer, b.ptcTimely})
+			}
 			continue
 		}
 		moved[i] = len(kept)
