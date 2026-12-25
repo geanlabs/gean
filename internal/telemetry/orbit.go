@@ -9,6 +9,7 @@ import (
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 const (
@@ -203,10 +204,11 @@ func (v verificationRecord) failure() string {
 }
 
 // Verified records what became of the attestations' signatures of a block. The root is zero if it is not known.
-func (r *Recorder) Verified(signed *izar.SignedBeaconBlock, root types.Root, v importer.Verification) {
-	if r == nil || !r.options.Events.Orbit {
+func (r *Recorder) Verified(block *versioned.Block, root types.Root, v importer.Verification) {
+	if r == nil || !r.options.Events.Orbit || block.Izar == nil {
 		return
 	}
+	signed := block.Izar
 	now := time.Now()
 	record := verificationRecord{
 		Attempt: r.newRef(), Slot: signed.Message.Slot, Root: hexString(root[:]), Closed: closing{r.point(now), "resolved"},

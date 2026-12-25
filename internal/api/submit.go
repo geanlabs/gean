@@ -16,6 +16,7 @@ import (
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
 	"github.com/geanlabs/gean/internal/types/specjson"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 // importTime is how long to wait for what was published to be imported.
@@ -119,7 +120,7 @@ func (a *api) publishBlock(r *http.Request) (*answer, error) {
 	case "", "gossip":
 	case "consensus", "consensus_and_equivocation":
 		// The gossip checks refuse a proposer's second block of a slot anyway.
-		if err := a.Chain.ImportBlock(r.Context(), signed); err != nil {
+		if err := a.Chain.ImportBlock(r.Context(), &versioned.Block{Izar: signed}); err != nil {
 			return nil, badRequest("%v", err)
 		}
 	default:
@@ -136,7 +137,7 @@ func (a *api) publishBlock(r *http.Request) (*answer, error) {
 			return nil, badRequest("%v", errors.Join(err, hasErr))
 		}
 	}
-	return imported(r, func(ctx context.Context) error { return a.Chain.ImportBlock(ctx, signed) })
+	return imported(r, func(ctx context.Context) error { return a.Chain.ImportBlock(ctx, &versioned.Block{Izar: signed}) })
 }
 
 func (a *api) publishEnvelope(r *http.Request) (*answer, error) {
@@ -182,5 +183,5 @@ func (a *api) publishEnvelope(r *http.Request) (*answer, error) {
 			return nil, err
 		}
 	}
-	return imported(r, func(ctx context.Context) error { return a.Chain.ImportPayload(ctx, signed) })
+	return imported(r, func(ctx context.Context) error { return a.Chain.ImportPayload(ctx, &versioned.Envelope{Izar: signed}) })
 }

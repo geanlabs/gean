@@ -16,6 +16,7 @@ import (
 	"github.com/geanlabs/gean/internal/core/p2p/reqresp"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 const (
@@ -178,18 +179,10 @@ func (s *Service) Goodbye(ctx context.Context, id peer.ID, reason GoodbyeReason)
 		func(types.ForkDigest, []byte) error { return nil })
 }
 
-// decode decodes a chunk's object into value, and checks that the chunk's fork digest is that of the
-// object's slot, which slot returns.
-func (s *Service) decode(value any, slot func() types.Slot, digest types.ForkDigest, payload []byte) error {
-	if err := s.config.SSZ().UnmarshalSSZ(value, payload); err != nil {
-		return bad("%v", err)
-	}
-	epoch := types.Epoch(uint64(slot()) / s.config.SlotsPerEpoch)
-	if fork := s.config.ForkAt(epoch); fork != types.Izar {
-		return bad("slot %d is in %s", slot(), fork)
-	}
-	if want := s.forkDigest(slot()); digest != want {
-		return bad("fork digest %x of slot %d, want %x", digest, slot(), want)
+// checkDigest checks that a chunk's fork digest is that of its object's slot.
+func (s *Service) checkDigest(slot types.Slot, digest types.ForkDigest) error {
+	if want := s.forkDigest(slot); digest != want {
+		return bad("fork digest %x of slot %d, want %x", digest, slot, want)
 	}
 	return nil
 }
@@ -199,11 +192,14 @@ func (s *Service) decode(value any, slot func() types.Slot, digest types.ForkDig
 
 // blocks requests blocks, each of which check allows after the ones before it.
 func (s *Service) blocks(ctx context.Context, id peer.ID, p *protocol, request []byte, count uint64,
-	check func(before []*izar.SignedBeaconBlock, block *izar.SignedBeaconBlock) error) ([]*izar.SignedBeaconBlock, error) {
-	var blocks []*izar.SignedBeaconBlock
+	check func(before []*versioned.Block, block *versioned.Block) error) ([]*versioned.Block, error) {
+	var blocks []*versioned.Block
 	err := s.request(ctx, id, p, request, count, func(digest types.ForkDigest, payload []byte) error {
-		block := new(izar.SignedBeaconBlock)
-		if err := s.decode(block, func() types.Slot { return block.Message.Slot }, digest, payload); err != nil {
+		block, err := versioned.UnmarshalBlock(s.config, s.forks[digest], payload)
+		if err != nil {
+			return bad("%v", err)
+		}
+		if err := s.checkDigest(block.Slot(), digest); err != nil {
 			return err
 		}
 		if err := check(blocks, block); err != nil {
@@ -224,45 +220,46 @@ func inRange(slot, start types.Slot, count uint64, last *types.Slot) error {
 }
 
 // BlocksByRange asks for the blocks of the count slots from start on the peer's chain.
-func (s *Service) BlocksByRange(ctx context.Context, id peer.ID, start types.Slot, count uint64) ([]*izar.SignedBeaconBlock, error) {
+func (s *Service) BlocksByRange(ctx context.Context, id peer.ID, start types.Slot, count uint64) ([]*versioned.Block, error) {
 	request, err := s.config.SSZ().MarshalSSZ(&blocksByRangeRequest{start, count, 1})
 	if err != nil {
 		return nil, err
 	}
-	return s.blocks(ctx, id, &blocksByRange, request, count, func(before []*izar.SignedBeaconBlock, block *izar.SignedBeaconBlock) error {
+	return s.blocks(ctx, id, &blocksByRange, request, count, func(before []*versioned.Block, block *versioned.Block) error {
 		var last *types.Slot
 		if len(before) > 0 {
-			last = &before[len(before)-1].Message.Slot
+			slot := before[len(before)-1].Slot()
+			last = &slot
 		}
-		return inRange(block.Message.Slot, start, count, last)
+		return inRange(block.Slot(), start, count, last)
 	})
 }
 
 // BlocksByHead asks for the block of root and its ancestors, count blocks in all, newest first.
-func (s *Service) BlocksByHead(ctx context.Context, id peer.ID, root types.Root, count uint64) ([]*izar.SignedBeaconBlock, error) {
+func (s *Service) BlocksByHead(ctx context.Context, id peer.ID, root types.Root, count uint64) ([]*versioned.Block, error) {
 	request, err := s.config.SSZ().MarshalSSZ(&blocksByHeadRequest{root, count})
 	if err != nil {
 		return nil, err
 	}
 	want := root
-	return s.blocks(ctx, id, &blocksByHead, request, count, func(_ []*izar.SignedBeaconBlock, block *izar.SignedBeaconBlock) error {
-		got, err := s.config.SSZ().HashTreeRoot(&block.Message)
+	return s.blocks(ctx, id, &blocksByHead, request, count, func(_ []*versioned.Block, block *versioned.Block) error {
+		got, err := s.config.SSZ().HashTreeRoot(block.Message())
 		if err != nil {
 			return err
 		}
 		if got != want {
 			return bad("block %x, want %x", got, want)
 		}
-		want = block.Message.ParentRoot
+		want = block.Header().ParentRoot
 		return nil
 	})
 }
 
 // BlocksByRoot asks for blocks by their roots. A peer leaves out those it does not have.
-func (s *Service) BlocksByRoot(ctx context.Context, id peer.ID, roots []types.Root) ([]*izar.SignedBeaconBlock, error) {
+func (s *Service) BlocksByRoot(ctx context.Context, id peer.ID, roots []types.Root) ([]*versioned.Block, error) {
 	missing := rootSet(roots)
-	return s.blocks(ctx, id, &blocksByRoot, encodeRoots(roots), uint64(len(roots)), func(_ []*izar.SignedBeaconBlock, block *izar.SignedBeaconBlock) error {
-		root, err := s.config.SSZ().HashTreeRoot(&block.Message)
+	return s.blocks(ctx, id, &blocksByRoot, encodeRoots(roots), uint64(len(roots)), func(_ []*versioned.Block, block *versioned.Block) error {
+		root, err := s.config.SSZ().HashTreeRoot(block.Message())
 		if err != nil {
 			return err
 		}
@@ -271,11 +268,14 @@ func (s *Service) BlocksByRoot(ctx context.Context, id peer.ID, roots []types.Ro
 }
 
 func (s *Service) envelopes(ctx context.Context, id peer.ID, p *protocol, request []byte, count uint64,
-	check func(before []*izar.SignedExecutionPayloadEnvelope, envelope *izar.SignedExecutionPayloadEnvelope) error) ([]*izar.SignedExecutionPayloadEnvelope, error) {
-	var envelopes []*izar.SignedExecutionPayloadEnvelope
+	check func(before []*versioned.Envelope, envelope *versioned.Envelope) error) ([]*versioned.Envelope, error) {
+	var envelopes []*versioned.Envelope
 	err := s.request(ctx, id, p, request, count, func(digest types.ForkDigest, payload []byte) error {
-		envelope := new(izar.SignedExecutionPayloadEnvelope)
-		if err := s.decode(envelope, func() types.Slot { return envelopeSlot(envelope) }, digest, payload); err != nil {
+		envelope, err := versioned.UnmarshalEnvelope(s.config, s.forks[digest], payload)
+		if err != nil {
+			return bad("%v", err)
+		}
+		if err := s.checkDigest(envelope.Slot(), digest); err != nil {
 			return err
 		}
 		if err := check(envelopes, envelope); err != nil {
@@ -287,31 +287,27 @@ func (s *Service) envelopes(ctx context.Context, id peer.ID, p *protocol, reques
 	return envelopes, err
 }
 
-func envelopeSlot(envelope *izar.SignedExecutionPayloadEnvelope) types.Slot {
-	return types.Slot(envelope.Message.Payload.SlotNumber)
-}
-
 // EnvelopesByRange asks for the payload envelopes of the count slots from start on the peer's chain.
-func (s *Service) EnvelopesByRange(ctx context.Context, id peer.ID, start types.Slot, count uint64) ([]*izar.SignedExecutionPayloadEnvelope, error) {
+func (s *Service) EnvelopesByRange(ctx context.Context, id peer.ID, start types.Slot, count uint64) ([]*versioned.Envelope, error) {
 	request, err := s.config.SSZ().MarshalSSZ(&envelopesByRangeRequest{start, count})
 	if err != nil {
 		return nil, err
 	}
-	return s.envelopes(ctx, id, &envelopesByRange, request, count, func(before []*izar.SignedExecutionPayloadEnvelope, envelope *izar.SignedExecutionPayloadEnvelope) error {
+	return s.envelopes(ctx, id, &envelopesByRange, request, count, func(before []*versioned.Envelope, envelope *versioned.Envelope) error {
 		var last *types.Slot
 		if len(before) > 0 {
-			slot := envelopeSlot(before[len(before)-1])
+			slot := before[len(before)-1].Slot()
 			last = &slot
 		}
-		return inRange(envelopeSlot(envelope), start, count, last)
+		return inRange(envelope.Slot(), start, count, last)
 	})
 }
 
 // EnvelopesByRoot asks for payload envelopes by the roots of their beacon blocks.
-func (s *Service) EnvelopesByRoot(ctx context.Context, id peer.ID, roots []types.Root) ([]*izar.SignedExecutionPayloadEnvelope, error) {
+func (s *Service) EnvelopesByRoot(ctx context.Context, id peer.ID, roots []types.Root) ([]*versioned.Envelope, error) {
 	missing := rootSet(roots)
-	return s.envelopes(ctx, id, &envelopesByRoot, encodeRoots(roots), uint64(len(roots)), func(_ []*izar.SignedExecutionPayloadEnvelope, envelope *izar.SignedExecutionPayloadEnvelope) error {
-		return missing.take(envelope.Message.BeaconBlockRoot)
+	return s.envelopes(ctx, id, &envelopesByRoot, encodeRoots(roots), uint64(len(roots)), func(_ []*versioned.Envelope, envelope *versioned.Envelope) error {
+		return missing.take(envelope.Message().BeaconBlockRoot)
 	})
 }
 
@@ -319,8 +315,14 @@ func (s *Service) columns(ctx context.Context, id peer.ID, p *protocol, request 
 	check func(before []*izar.DataColumnSidecar, column *izar.DataColumnSidecar) error) ([]*izar.DataColumnSidecar, error) {
 	var columns []*izar.DataColumnSidecar
 	err := s.request(ctx, id, p, request, count, func(digest types.ForkDigest, payload []byte) error {
+		if fork := s.forks[digest]; fork < types.Gloas {
+			return bad("column of %s", fork)
+		}
 		column := new(izar.DataColumnSidecar)
-		if err := s.decode(column, func() types.Slot { return column.Slot }, digest, payload); err != nil {
+		if err := s.config.SSZ().UnmarshalSSZ(column, payload); err != nil {
+			return bad("%v", err)
+		}
+		if err := s.checkDigest(column.Slot, digest); err != nil {
 			return err
 		}
 		if err := check(columns, column); err != nil {

@@ -111,3 +111,25 @@ func VerifyExecutionPayloadEnvelope(c *types.Config, s *heze.BeaconState, envelo
 	}
 	return verify([]types.BLSPubkey{key}, signingRoot(root, getDomain(s, domainBeaconBuilder, getCurrentEpoch(c, s))), signature)
 }
+
+// VerifyBackfilledEnvelope verifies the signature of the envelope of a block from before the node's first state, given its
+// root, if a later state has the signer's key.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#executionpayloadenvelopesbyrange-v1
+func VerifyBackfilledEnvelope(c *types.Config, s *heze.BeaconState, slot types.Slot, proposer types.ValidatorIndex, builder types.BuilderIndex,
+	root types.Root, signature types.BLSSignature, verify SignatureVerifier) error {
+	epoch := computeEpochAtSlot(c, slot)
+	var key types.BLSPubkey
+	switch {
+	case builder == builderIndexSelfBuild:
+		if uint64(proposer) >= uint64(len(s.Validators)) {
+			return fmt.Errorf("unknown proposer %d", proposer)
+		}
+		key = s.Validators[proposer].Pubkey
+	case uint64(builder) < uint64(len(s.Builders)) && s.Builders[builder].DepositEpoch < epoch:
+		key = s.Builders[builder].Pubkey
+	default:
+		return nil
+	}
+	return verify([]types.BLSPubkey{key}, signingRoot(root, domainAt(c, s, domainBeaconBuilder, epoch)), signature)
+}

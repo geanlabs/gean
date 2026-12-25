@@ -14,6 +14,7 @@ import (
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 // get returns the JSON of an answer.
@@ -172,13 +173,13 @@ func TestPayloadAttestationData(t *testing.T) {
 		t.Errorf("a slot without a block: status %d, want 204", code)
 	}
 	block := f.chain.Extend(f.blocks[40], 1)[0]
-	if err := f.node.ImportBlock(t.Context(), block.Signed); err != nil {
+	if err := f.node.ImportBlock(t.Context(), &versioned.Block{Izar: block.Signed}); err != nil {
 		t.Fatal(err)
 	}
 	if code, got := f.get("GET", path, ""); code != 200 || at(t, got, "data.payload_present") != false || at(t, got, "data.blob_data_available") != true {
 		t.Errorf("without its payload: status %d, %v", code, got)
 	}
-	if err := f.node.ImportPayload(t.Context(), block.Envelope); err != nil {
+	if err := f.node.ImportPayload(t.Context(), &versioned.Envelope{Izar: block.Envelope}); err != nil {
 		t.Fatal(err)
 	}
 	if code, got := f.get("GET", path, ""); code != 200 || at(t, got, "data.payload_present") != true ||
@@ -194,11 +195,11 @@ func TestPayloadAttestationData(t *testing.T) {
 func TestLatePayloadIsNotPresent(t *testing.T) {
 	f := newFixture(t)
 	block := f.chain.Extend(f.blocks[40], 1)[0]
-	if err := f.node.ImportBlock(t.Context(), block.Signed); err != nil {
+	if err := f.node.ImportBlock(t.Context(), &versioned.Block{Izar: block.Signed}); err != nil {
 		t.Fatal(err)
 	}
 	f.clock.Advance(time.Duration(f.config.SlotDurationMs*f.config.PayloadDueBPS/10_000) * time.Millisecond)
-	if err := f.node.ImportPayload(t.Context(), block.Envelope); err != nil {
+	if err := f.node.ImportPayload(t.Context(), &versioned.Envelope{Izar: block.Envelope}); err != nil {
 		t.Fatal(err)
 	}
 	if code, got := f.get("GET", "/eth/v1/validator/payload_attestation_data?slot=43", ""); code != 200 || at(t, got, "data.payload_present") != false {

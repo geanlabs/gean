@@ -12,6 +12,7 @@ import (
 	"github.com/geanlabs/gean/internal/p2p/validate"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 	"github.com/geanlabs/gean/testing/testchain"
 )
 
@@ -49,9 +50,9 @@ func (n *testNode) publish(p *Produced) error {
 	if err != nil {
 		n.t.Fatal(err)
 	}
-	return errors.Join(n.ImportBlock(n.t.Context(), &izar.SignedBeaconBlock{Message: *p.Block}),
+	return errors.Join(n.ImportBlock(n.t.Context(), &versioned.Block{Izar: &izar.SignedBeaconBlock{Message: *p.Block}}),
 		n.AddColumns(n.t.Context(), columns),
-		n.ImportPayload(n.t.Context(), &izar.SignedExecutionPayloadEnvelope{Message: *p.Envelope}))
+		n.ImportPayload(n.t.Context(), &versioned.Envelope{Izar: &izar.SignedExecutionPayloadEnvelope{Message: *p.Envelope}}))
 }
 
 func (n *testNode) nextSlot() {
@@ -238,7 +239,7 @@ func TestProduceWithBid(t *testing.T) {
 	if err != nil || made.Envelope != nil {
 		t.Fatalf("made %+v, %v, want a block with the bid", made, err)
 	}
-	if err := n.ImportBlock(t.Context(), &izar.SignedBeaconBlock{Message: *made.Block}); err != nil {
+	if err := n.ImportBlock(t.Context(), &versioned.Block{Izar: &izar.SignedBeaconBlock{Message: *made.Block}}); err != nil {
 		t.Errorf("import: %v", err)
 	}
 }
@@ -257,7 +258,7 @@ func TestProduceOnEmptyParent(t *testing.T) {
 	n := newNode(t, blocks, 2)
 	chain := blocks.Extend(blocks.Genesis, 2)
 	n.importAll(chain[0])
-	if err := n.ImportBlock(t.Context(), chain[1].Signed); err != nil {
+	if err := n.ImportBlock(t.Context(), &versioned.Block{Izar: chain[1].Signed}); err != nil {
 		t.Fatal(err)
 	}
 	n.nextSlot()

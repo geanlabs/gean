@@ -13,13 +13,13 @@ import (
 	"github.com/geanlabs/gean/internal/p2p"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
-	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 // segment is a part of a peer's chain.
 type segment struct {
 	from   peer.ID
-	blocks []*izar.SignedBeaconBlock
+	blocks []*versioned.Block
 	roots  []types.Root
 	parts
 }
@@ -106,7 +106,7 @@ func (s *Syncer) importRange(start, end types.Slot) error {
 		err := s.importBlocks(next.from, next.blocks, &next.parts)
 		if errors.Is(err, forkchoice.ErrUnknownBlock) {
 			// Some of what comes before was left out, or is on another fork.
-			if err = s.importWithAncestors(next.from, next.blocks[0].Message.ParentRoot); err != nil {
+			if err = s.importWithAncestors(next.from, next.blocks[0].Header().ParentRoot); err != nil {
 				return errors.Join(errFork, err)
 			}
 			err = s.importBlocks(next.from, next.blocks, &next.parts)
@@ -138,16 +138,16 @@ func (s *Syncer) download(id peer.ID, start, end types.Slot) (*segment, error) {
 			break
 		}
 		for _, block := range blocks {
-			root, err := s.config.SSZ().HashTreeRoot(&block.Message)
+			root, err := s.config.SSZ().HashTreeRoot(block.Message())
 			if err != nil {
 				return nil, err
 			}
-			if n := len(g.roots); n > 0 && block.Message.ParentRoot != g.roots[n-1] {
-				return nil, fmt.Errorf("%w: block of slot %d is not on the one before it", p2p.ErrBadResponse, block.Message.Slot)
+			if n := len(g.roots); n > 0 && block.Header().ParentRoot != g.roots[n-1] {
+				return nil, fmt.Errorf("%w: block of slot %d is not on the one before it", p2p.ErrBadResponse, block.Slot())
 			}
 			g.blocks, g.roots = append(g.blocks, block), append(g.roots, root)
 		}
-		start = blocks[len(blocks)-1].Message.Slot + 1
+		start = blocks[len(blocks)-1].Slot() + 1
 	}
 	return g, s.downloadParts(g)
 }
@@ -155,7 +155,7 @@ func (s *Syncer) download(id peer.ID, start, end types.Slot) (*segment, error) {
 // downloadParts fetches the payloads of a segment's blocks, and the columns of those. The payload that
 // the last block has may not be part of the chain, and is left out if the peer lacks it.
 func (s *Syncer) downloadParts(g *segment) error {
-	g.envelopes = map[types.Root]*izar.SignedExecutionPayloadEnvelope{}
+	g.envelopes = map[types.Root]*versioned.Envelope{}
 	missing := map[types.Root]bool{}
 	for n, root := range g.roots {
 		if n == len(g.roots)-1 || buildsOnPayload(g.blocks[n+1], g.blocks[n]) {
@@ -180,15 +180,15 @@ func (s *Syncer) downloadParts(g *segment) error {
 			return fmt.Errorf("peer lacks %d payloads of its chain", len(missing))
 		}
 		for _, envelope := range envelopes {
-			g.envelopes[envelope.Message.BeaconBlockRoot] = envelope
-			delete(missing, envelope.Message.BeaconBlockRoot)
+			g.envelopes[envelope.Message().BeaconBlockRoot] = envelope
+			delete(missing, envelope.Message().BeaconBlockRoot)
 		}
 	}
 
 	wanted := map[types.Root]chain.Lacking{}
 	for n, root := range g.roots {
-		if g.envelopes[root] != nil && len(commitments(g.blocks[n])) > 0 && !s.chain.ColumnsExpired(g.blocks[n].Message.Slot) {
-			wanted[root] = chain.Lacking{Slot: g.blocks[n].Message.Slot, Commitments: commitments(g.blocks[n]), Columns: s.chain.Sampled(g.blocks[n].Message.Slot)}
+		if g.envelopes[root] != nil && len(commitments(g.blocks[n])) > 0 && !s.chain.ColumnsExpired(g.blocks[n].Slot()) {
+			wanted[root] = chain.Lacking{Slot: g.blocks[n].Slot(), Commitments: commitments(g.blocks[n]), Columns: s.chain.Sampled(g.blocks[n].Slot())}
 		}
 	}
 	var err error
@@ -197,11 +197,10 @@ func (s *Syncer) downloadParts(g *segment) error {
 }
 
 // buildsOnPayload reports whether a block builds on the payload of its parent.
-func buildsOnPayload(block, parent *izar.SignedBeaconBlock) bool {
-	return block.Message.Body.SignedExecutionPayloadBid.Message.ParentBlockHash ==
-		parent.Message.Body.SignedExecutionPayloadBid.Message.BlockHash
+func buildsOnPayload(block, parent *versioned.Block) bool {
+	return block.Bid().ParentBlockHash == parent.Bid().BlockHash
 }
 
-func commitments(block *izar.SignedBeaconBlock) []types.KZGCommitment {
-	return block.Message.Body.SignedExecutionPayloadBid.Message.BlobKZGCommitments
+func commitments(block *versioned.Block) []types.KZGCommitment {
+	return block.Bid().BlobKZGCommitments
 }

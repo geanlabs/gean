@@ -9,6 +9,7 @@ import (
 	"weak"
 
 	"github.com/geanlabs/gean/internal/state"
+	"github.com/geanlabs/gean/internal/transition"
 	"github.com/geanlabs/gean/internal/transition/gloas"
 	"github.com/geanlabs/gean/internal/transition/heze"
 	"github.com/geanlabs/gean/internal/transition/izar"
@@ -315,26 +316,16 @@ func common(first, second []types.ValidatorIndex) []types.ValidatorIndex {
 // CheckEnvelope checks a payload envelope against the post state of its block, and leaves the payload itself to the
 // execution engine. It verifies no signature if v is nil.
 func (r *Rules) CheckEnvelope(s *versioned.State, e *versioned.Envelope, v *Verifiers) error {
-	var envelope, requests any
-	var signature types.BLSSignature
-	switch {
-	case e.Izar != nil && s.Izar != nil:
+	if e.Fork() != s.Fork() {
+		return errOtherFork
+	}
+	if e.Izar != nil {
 		if v == nil {
 			return izar.CheckExecutionPayloadEnvelope(r.config, s.Izar, &e.Izar.Message)
 		}
 		return izar.VerifyExecutionPayloadEnvelope(r.config, s.Izar, e.Izar, v.XMSS)
-	case e.Heze != nil && s.Heze != nil:
-		envelope, requests, signature = &e.Heze.Message, &e.Heze.Message.ExecutionRequests, e.Heze.Signature
-	case e.Gloas != nil && s.Gloas != nil:
-		envelope, requests, signature = &e.Gloas.Message, &e.Gloas.Message.ExecutionRequests, e.Gloas.Signature
-	default:
-		return errOtherFork
 	}
-	root, err := r.config.SSZ().HashTreeRoot(envelope)
-	if err != nil {
-		return err
-	}
-	requestsRoot, err := r.config.SSZ().HashTreeRoot(requests)
+	root, requestsRoot, signature, err := r.blsEnvelope(e)
 	if err != nil {
 		return err
 	}
@@ -354,6 +345,49 @@ func (r *Rules) VerifyPayloadVote(s *versioned.State, m *versioned.PayloadAttest
 		return izar.VerifyPayloadAttestationMessage(r.config, s.Izar, m.Izar, v.XMSS)
 	}
 	return heze.VerifyPayloadAttestationMessage(r.config, s.AsHeze(), m.BLS, v.BLS)
+}
+
+// blsEnvelope returns the roots of an envelope from before Izar and of its requests, and its signature.
+func (r *Rules) blsEnvelope(e *versioned.Envelope) (root, requestsRoot types.Root, signature types.BLSSignature, err error) {
+	var envelope, requests any
+	if e.Gloas != nil {
+		envelope, requests, signature = &e.Gloas.Message, &e.Gloas.Message.ExecutionRequests, e.Gloas.Signature
+	} else {
+		envelope, requests, signature = &e.Heze.Message, &e.Heze.Message.ExecutionRequests, e.Heze.Signature
+	}
+	if root, err = r.config.SSZ().HashTreeRoot(envelope); err != nil {
+		return root, requestsRoot, signature, err
+	}
+	requestsRoot, err = r.config.SSZ().HashTreeRoot(requests)
+	return root, requestsRoot, signature, err
+}
+
+// CheckBackfilledEnvelope checks the envelope of a block from before the node's first state, except for the payload's
+// hash. It verifies the signature if s, a later state, has the signer's key. One of Izar has none from before.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/p2p-interface.md#modified-verify_backfilled_execution_payload_envelope_signature
+func (r *Rules) CheckBackfilledEnvelope(s *versioned.State, b *versioned.Block, e *versioned.Envelope, v Verifiers) error {
+	if e.Fork() != b.Fork() || s.Fork() < b.Fork() {
+		return errOtherFork
+	}
+	if b.Izar != nil {
+		if err := izar.CheckBackfilledEnvelope(r.config, &b.Izar.Message, &e.Izar.Message); err != nil {
+			return err
+		}
+		return izar.VerifyBackfilledEnvelopeSignature(r.config, s.Izar, &b.Izar.Message, e.Izar, v.XMSS)
+	}
+	root, requestsRoot, signature, err := r.blsEnvelope(e)
+	if err != nil {
+		return err
+	}
+	block, bid := b.Header(), b.Bid()
+	if err := transition.CheckEnvelopeMatchesBlock(e.Message(), requestsRoot, block.Slot, block.ParentRoot, bid.ParentBlockHash, bid); err != nil {
+		return err
+	}
+	if s.Izar != nil {
+		return nil
+	}
+	return heze.VerifyBackfilledEnvelope(r.config, s.AsHeze(), block.Slot, block.ProposerIndex, bid.BuilderIndex, root, signature, v.BLS)
 }
 
 // CheckBuilder checks that index is a builder whose bids for payloads count.

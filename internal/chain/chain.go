@@ -27,7 +27,6 @@ import (
 	"github.com/geanlabs/gean/internal/transition/rules"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
-	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 // Engine is the execution client.
@@ -234,10 +233,10 @@ func (c *Chain) onSlot() {
 	c.parked.prune(slot)
 	maps.DeleteFunc(c.timely, func(block types.Root, _ bool) bool { return !store.Contains(block) })
 	if uint64(slot)%c.Config.SlotsPerEpoch == 0 {
-		if finalized, err := versioned.IzarState(c.Importer.State(store.Finalized().Root)); err != nil {
+		if finalized, err := c.Importer.State(store.Finalized().Root); err != nil {
 			logger.Error(logger.Chain, "read the finalized state: %v", err)
-		} else {
-			c.pool.Prune(transition.ComputeEpochAtSlot(c.Config, slot), finalized)
+		} else if finalized.Izar != nil {
+			c.pool.Prune(transition.ComputeEpochAtSlot(c.Config, slot), finalized.Izar)
 		}
 	}
 	for root, p := range c.payloads {

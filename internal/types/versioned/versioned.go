@@ -130,29 +130,71 @@ func DecodeState(c *types.Config, slot types.Slot, data []byte) (*State, error) 
 
 // DecodeBlock reads the SSZ encoding of a block of slot.
 func DecodeBlock(c *types.Config, slot types.Slot, data []byte) (*Block, error) {
-	b, err := NewBlock(forkAt(c, slot))
+	b, err := UnmarshalBlock(c, forkAt(c, slot), data)
+	if err == nil && b.Slot() != slot {
+		return nil, fmt.Errorf("block of slot %d, want %d", b.Slot(), slot)
+	}
+	return b, err
+}
+
+// UnmarshalBlock reads the SSZ encoding of a block of a fork.
+func UnmarshalBlock(c *types.Config, fork types.Fork, data []byte) (*Block, error) {
+	b, err := NewBlock(fork)
 	if err != nil {
 		return nil, err
 	}
 	if err := c.SSZ().UnmarshalSSZ(b.Value(), data); err != nil {
 		return nil, err
 	}
-	if got := b.Slot(); got != slot {
-		return nil, fmt.Errorf("block of slot %d, want %d", got, slot)
-	}
 	if b.Gloas != nil {
-		return b, b.Gloas.Message.Body.CheckLimits()
+		if err := b.Gloas.Message.Body.CheckLimits(); err != nil {
+			return nil, err
+		}
 	}
 	return b, nil
 }
 
 // DecodeEnvelope reads the SSZ encoding of the envelope of a block of slot.
 func DecodeEnvelope(c *types.Config, slot types.Slot, data []byte) (*Envelope, error) {
-	e, err := NewEnvelope(forkAt(c, slot))
+	return UnmarshalEnvelope(c, forkAt(c, slot), data)
+}
+
+// UnmarshalEnvelope reads the SSZ encoding of an envelope of a fork.
+func UnmarshalEnvelope(c *types.Config, fork types.Fork, data []byte) (*Envelope, error) {
+	e, err := NewEnvelope(fork)
 	if err != nil {
 		return nil, err
 	}
-	return e, c.SSZ().UnmarshalSSZ(e.Value(), data)
+	if err := c.SSZ().UnmarshalSSZ(e.Value(), data); err != nil {
+		return nil, err
+	}
+	return e, nil
+}
+
+// BlockOf returns the block that a pointer to a fork's container is of, or nil if it is to anything else.
+func BlockOf(container any) *Block {
+	switch m := container.(type) {
+	case *gloas.SignedBeaconBlock:
+		return &Block{Gloas: m}
+	case *heze.SignedBeaconBlock:
+		return &Block{Heze: m}
+	case *izar.SignedBeaconBlock:
+		return &Block{Izar: m}
+	}
+	return nil
+}
+
+// EnvelopeOf is BlockOf for an envelope.
+func EnvelopeOf(container any) *Envelope {
+	switch m := container.(type) {
+	case *gloas.SignedExecutionPayloadEnvelope:
+		return &Envelope{Gloas: m}
+	case *heze.SignedExecutionPayloadEnvelope:
+		return &Envelope{Heze: m}
+	case *izar.SignedExecutionPayloadEnvelope:
+		return &Envelope{Izar: m}
+	}
+	return nil
 }
 
 // IzarState takes what a function returned, for a caller that knows only Izar: it gives an error for another fork.
@@ -249,6 +291,20 @@ func (s *State) Checkpoints() (justified, finalized izar.Checkpoint) {
 		return s.Heze.CurrentJustifiedCheckpoint, s.Heze.FinalizedCheckpoint
 	}
 	return s.Izar.CurrentJustifiedCheckpoint, s.Izar.FinalizedCheckpoint
+}
+
+// EffectiveBalance returns the effective balance of a validator, or 0 for one that the state does not have.
+func (s *State) EffectiveBalance(index types.ValidatorIndex) types.Gwei {
+	if s.Izar != nil {
+		if uint64(index) < uint64(len(s.Izar.Validators)) {
+			return s.Izar.Validators[index].EffectiveBalance
+		}
+		return 0
+	}
+	if validators := s.AsHeze().Validators; uint64(index) < uint64(len(validators)) {
+		return validators[index].EffectiveBalance
+	}
+	return 0
 }
 
 // LatestBlockHash returns the hash of the last payload that the chain builds on.
@@ -493,4 +549,18 @@ func (p *Preferences) Message() *izar.ProposerPreferences {
 		return &p.BLS.Message
 	}
 	return &p.Izar.Message
+}
+
+// Slot returns the slot of the envelope's block, by what its payload says.
+func (e *Envelope) Slot() types.Slot { return types.Slot(e.Message().Payload.SlotNumber) }
+
+// Fork returns the fork that the envelope is of.
+func (e *Envelope) Fork() types.Fork {
+	switch {
+	case e.Gloas != nil:
+		return types.Gloas
+	case e.Heze != nil:
+		return types.Heze
+	}
+	return types.Izar
 }

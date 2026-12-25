@@ -79,6 +79,8 @@ type Service struct {
 	host        *host.Host
 	genesisRoot types.Root
 	node        Node
+	// forks has the fork of each fork digest that the config leads to.
+	forks map[types.ForkDigest]types.Fork
 
 	inbound, outbound *gate
 
@@ -96,6 +98,10 @@ func New(ctx context.Context, c *types.Config, h *host.Host, genesisRoot types.R
 		config: c, host: h, genesisRoot: genesisRoot, node: node,
 		inbound: newGate(maxWaitingInbound), outbound: newGate(maxWaitingOutbound),
 		limiters: map[peer.ID]*rate.Limiter{}, remotes: map[peer.ID]*remote{}, timing: defaultTiming(c),
+		forks: map[types.ForkDigest]types.Fork{},
+	}
+	for epoch := types.Epoch(0); epoch != types.FarFutureEpoch; epoch = c.NextForkEpoch(epoch) {
+		s.forks[c.ComputeForkDigest(genesisRoot, epoch)] = c.ForkAt(epoch)
 	}
 	for p, answer := range map[*protocol]func(peer.ID, []byte) Objects{
 		&statusProtocol:     s.answerStatus,

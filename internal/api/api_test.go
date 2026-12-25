@@ -73,7 +73,7 @@ func newFixture(t *testing.T) *fixture {
 	go func() { defer close(done); n.Run() }()
 	t.Cleanup(func() { cancel(); <-done })
 	for _, b := range list {
-		if err := errors.Join(n.ImportBlock(ctx, b.Signed), n.ImportPayload(ctx, b.Envelope)); err != nil {
+		if err := errors.Join(n.ImportBlock(ctx, &versioned.Block{Izar: b.Signed}), n.ImportPayload(ctx, &versioned.Envelope{Izar: b.Envelope})); err != nil {
 			t.Fatal(err)
 		}
 	}

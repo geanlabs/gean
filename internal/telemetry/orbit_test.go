@@ -12,6 +12,7 @@ import (
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 	"github.com/geanlabs/gean/testing/testchain"
 	"github.com/geanlabs/gean/testing/testcollector"
 )
@@ -61,10 +62,10 @@ func TestVerifications(t *testing.T) {
 	at := time.Now()
 	empty, full := &izar.SignedBeaconBlock{}, &izar.SignedBeaconBlock{}
 	full.Message.Body.Attestations = []izar.Attestation{{Signature: make([]izar.XMSSSignature, 3)}, {Signature: make([]izar.XMSSSignature, 2)}}
-	r.Verified(full, types.Root{1}, importer.Verification{Started: at, Finished: at, Fresh: 3, Known: 2})
-	r.Verified(full, types.Root{1}, importer.Verification{Started: at, Finished: at, Fresh: 2, Err: errTest})
-	r.Verified(full, types.Root{}, importer.Verification{})
-	r.Verified(empty, types.Root{2}, importer.Verification{Started: at, Finished: at})
+	r.Verified(&versioned.Block{Izar: full}, types.Root{1}, importer.Verification{Started: at, Finished: at, Fresh: 3, Known: 2})
+	r.Verified(&versioned.Block{Izar: full}, types.Root{1}, importer.Verification{Started: at, Finished: at, Fresh: 2, Err: errTest})
+	r.Verified(&versioned.Block{Izar: full}, types.Root{}, importer.Verification{})
+	r.Verified(&versioned.Block{Izar: empty}, types.Root{2}, importer.Verification{Started: at, Finished: at})
 	r.Close()
 	c.Save(t)
 	records := c.Records(eventVerification)

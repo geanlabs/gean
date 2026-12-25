@@ -161,3 +161,30 @@ func TestCommitteesOfEachState(t *testing.T) {
 		}
 	}
 }
+
+// A node that starts in Izar cannot verify the signatures from before, but it still checks what they are of.
+func TestBackfillFromBeforeIzar(t *testing.T) {
+	r := testRules(t)
+	s := &versioned.State{Izar: &izar.BeaconState{}}
+	envelope := &heze.SignedExecutionPayloadEnvelope{}
+	requestsRoot, err := r.config.SSZ().HashTreeRoot(&envelope.Message.ExecutionRequests)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block := &heze.SignedBeaconBlock{}
+	bid := &block.Message.Body.SignedExecutionPayloadBid.Message
+	bid.ExecutionRequestsRoot = requestsRoot
+	check := func(b *versioned.Block) error {
+		return r.CheckBackfilledEnvelope(s, b, &versioned.Envelope{Heze: envelope}, Verifiers{})
+	}
+	if err := check(&versioned.Block{Heze: block}); err != nil {
+		t.Errorf("payload from before Izar: %v", err)
+	}
+	if err := check(&versioned.Block{Izar: &izar.SignedBeaconBlock{}}); err == nil {
+		t.Error("took a payload of Heze for a block of Izar")
+	}
+	bid.BlockHash[0] = 1
+	if err := check(&versioned.Block{Heze: block}); err == nil {
+		t.Error("took a payload with another hash than the bid's")
+	}
+}

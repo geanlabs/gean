@@ -2,6 +2,7 @@ package p2p
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -21,17 +22,22 @@ import (
 	"github.com/geanlabs/gean/internal/core/p2p/reqresp"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 var genesisRoot = types.Root{7}
 
-func testConfig(t testing.TB) *types.Config {
+// testConfig returns a config with Izar from genesis on.
+func testConfig(t testing.TB) *types.Config { return configWith(t, nil) }
+
+// configWith returns a config with all forks from genesis on, but for those with another epoch in later.
+func configWith(t testing.TB, later map[string]string) *types.Config {
 	t.Helper()
 	data, err := os.ReadFile("../../testing/spectest/configs/minimal.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Izar from genesis on: the config leaves it unscheduled.
+	// The config leaves them unscheduled.
 	for _, fork := range []string{"ALTAIR", "BELLATRIX", "CAPELLA", "DENEB", "ELECTRA", "FULU", "GLOAS", "HEZE", "IZAR"} {
 		key := []byte("\n" + fork + "_FORK_EPOCH: ")
 		start := bytes.Index(data, key)
@@ -40,7 +46,7 @@ func testConfig(t testing.TB) *types.Config {
 		}
 		start += len(key)
 		end := start + bytes.IndexAny(data[start:], " \n")
-		data = slices.Concat(data[:start], []byte("0"), data[end:])
+		data = slices.Concat(data[:start], []byte(cmp.Or(later[fork], "0")), data[end:])
 	}
 	// The blob limit changes at epoch 1, and the fork digest with it.
 	data = bytes.Replace(data, []byte("BLOB_SCHEDULE: []"), []byte("BLOB_SCHEDULE: [{EPOCH: 1, MAX_BLOBS_PER_BLOCK: 12}]"), 1)
@@ -51,13 +57,13 @@ func testConfig(t testing.TB) *types.Config {
 	return c
 }
 
-// testNode serves a chain of blocks of slots 1 to 4 and 6, each with an envelope and two columns.
+// testNode serves a chain of blocks, each with an envelope and two columns.
 type testNode struct {
 	t         testing.TB
 	config    *types.Config
-	blocks    []*izar.SignedBeaconBlock
+	blocks    []*versioned.Block
 	roots     []types.Root
-	envelopes []*izar.SignedExecutionPayloadEnvelope
+	envelopes []*versioned.Envelope
 	columns   []*izar.DataColumnSidecar
 
 	mu        sync.Mutex
@@ -69,20 +75,42 @@ type testNode struct {
 	override Objects
 }
 
-func newTestNode(t testing.TB, c *types.Config) *testNode {
+// newTestNode returns a node with blocks of slots 1 to 4 and 6.
+func newTestNode(t testing.TB, c *types.Config) *testNode { return newTestNodeOf(t, c, 1, 2, 3, 4, 6) }
+
+func newTestNodeOf(t testing.TB, c *types.Config, slots ...types.Slot) *testNode {
 	n := &testNode{
 		t: t, config: c, status: Status{HeadSlot: 6, HeadRoot: types.Root{1}},
 		metaData: MetaData{SeqNumber: 3, Attnets: [8]byte{1}, CustodyGroupCount: 4},
 	}
 	var parent types.Root
-	for _, slot := range []types.Slot{1, 2, 3, 4, 6} {
-		block := &izar.SignedBeaconBlock{Message: izar.BeaconBlock{Slot: slot, ParentRoot: parent}}
-		root, err := c.SSZ().HashTreeRoot(&block.Message)
+	for _, slot := range slots {
+		fork := c.ForkAt(types.Epoch(uint64(slot) / c.SlotsPerEpoch))
+		block, err := versioned.NewBlock(fork)
 		if err != nil {
 			t.Fatal(err)
 		}
-		envelope := &izar.SignedExecutionPayloadEnvelope{}
-		envelope.Message.Payload.SlotNumber, envelope.Message.BeaconBlockRoot = uint64(slot), root
+		envelope, err := versioned.NewEnvelope(fork)
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch fork {
+		case types.Gloas:
+			block.Gloas.Message.Slot, block.Gloas.Message.ParentRoot = slot, parent
+		case types.Heze:
+			block.Heze.Message.Slot, block.Heze.Message.ParentRoot = slot, parent
+		default:
+			block.Izar.Message.Slot, block.Izar.Message.ParentRoot = slot, parent
+		}
+		root, err := c.SSZ().HashTreeRoot(block.Message())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fork == types.Gloas {
+			envelope.Gloas.Message.Payload.SlotNumber, envelope.Gloas.Message.BeaconBlockRoot = uint64(slot), root
+		} else {
+			envelope.Message().Payload.SlotNumber, envelope.Message().BeaconBlockRoot = uint64(slot), root
+		}
 		n.blocks, n.roots, n.envelopes = append(n.blocks, block), append(n.roots, root), append(n.envelopes, envelope)
 		for _, index := range []types.ColumnIndex{5, 9} {
 			n.columns = append(n.columns, &izar.DataColumnSidecar{Index: index, Slot: slot, BeaconBlockRoot: root})
@@ -92,8 +120,16 @@ func newTestNode(t testing.TB, c *types.Config) *testNode {
 	return n
 }
 
+// container returns the pointer to encode of an object of any fork.
+func container(object any) any {
+	if v, ok := object.(interface{ Value() any }); ok {
+		return v.Value()
+	}
+	return object
+}
+
 func (n *testNode) object(slot types.Slot, value any) Object {
-	encoded, err := n.config.SSZ().MarshalSSZ(value)
+	encoded, err := n.config.SSZ().MarshalSSZ(container(value))
 	if err != nil {
 		n.t.Error(err)
 	}
@@ -109,7 +145,7 @@ func (n *testNode) answer(keep func(block int, column types.ColumnIndex) bool, o
 		}
 		for i, block := range n.blocks {
 			var objects []Object
-			slot := block.Message.Slot
+			slot := block.Slot()
 			switch of {
 			case "blocks":
 				if keep(i, 0) {
@@ -137,7 +173,7 @@ func (n *testNode) answer(keep func(block int, column types.ColumnIndex) bool, o
 
 func (n *testNode) inSlots(start types.Slot, count uint64) func(int, types.ColumnIndex) bool {
 	return func(i int, _ types.ColumnIndex) bool {
-		slot := n.blocks[i].Message.Slot
+		slot := n.blocks[i].Slot()
 		return slot >= start && uint64(slot-start) < count
 	}
 }
@@ -176,7 +212,7 @@ func (n *testNode) BlocksByRange(start types.Slot, count uint64) Objects {
 func (n *testNode) BlocksByHead(root types.Root, count uint64) Objects {
 	return func(yield func(Object, error) bool) {
 		for i := slices.Index(n.roots, root); i >= 0 && count > 0; i, count = i-1, count-1 {
-			if !yield(n.object(n.blocks[i].Message.Slot, n.blocks[i]), nil) {
+			if !yield(n.object(n.blocks[i].Slot(), n.blocks[i]), nil) {
 				return
 			}
 		}
@@ -279,8 +315,8 @@ func sameObjects[T any](t *testing.T, c *types.Config, name string, got []*T, er
 		return
 	}
 	for i := range got {
-		a, errA := c.SSZ().MarshalSSZ(got[i])
-		b, errB := c.SSZ().MarshalSSZ(want[i])
+		a, errA := c.SSZ().MarshalSSZ(container(got[i]))
+		b, errB := c.SSZ().MarshalSSZ(container(want[i]))
 		if errA != nil || errB != nil || !bytes.Equal(a, b) {
 			t.Errorf("%s: object %d is another one", name, i)
 		}
@@ -321,16 +357,39 @@ func TestRequests(t *testing.T) {
 	}
 }
 
+// An answer may go over forks, each of which has its own containers.
+func TestRequestsAcrossForks(t *testing.T) {
+	c := configWith(t, map[string]string{"HEZE": "1", "IZAR": "2"})
+	node := newTestNodeOf(t, c, 6, 7, 10, 17)
+	client, h := connect(t, node)
+	ctx, id := t.Context(), h.PeerID()
+	blocks, err := client.BlocksByRange(ctx, id, 1, 20)
+	sameObjects(t, c, "blocks by range", blocks, err, node.blocks...)
+	blocks, err = client.BlocksByHead(ctx, id, node.roots[3], 4)
+	sameObjects(t, c, "blocks by head", blocks, err, node.blocks[3], node.blocks[2], node.blocks[1], node.blocks[0])
+	envelopes, err := client.EnvelopesByRoot(ctx, id, node.roots)
+	sameObjects(t, c, "envelopes by root", envelopes, err, node.envelopes...)
+	columns, err := client.ColumnsByRange(ctx, id, 1, 20, []types.ColumnIndex{5, 9})
+	sameObjects(t, c, "columns by range", columns, err, node.columns...)
+
+	node.override = func(yield func(Object, error) bool) {
+		yield(Object{Slot: 17, SSZ: node.object(10, node.blocks[2]).SSZ}, nil)
+	}
+	if blocks, err := client.BlocksByRange(ctx, id, 1, 20); !errors.Is(err, ErrBadResponse) || len(blocks) > 0 {
+		t.Errorf("a block of Heze as one of Izar: %d blocks, %v", len(blocks), err)
+	}
+}
+
 // A peer can answer with anything. What is not the answer to the request is its fault, and what came
 // before that is kept.
 func TestBadResponses(t *testing.T) {
 	c := testConfig(t)
 	node := newTestNode(t, c)
 	client, h := connect(t, node)
-	block := func(i int) Object { return node.object(node.blocks[i].Message.Slot, node.blocks[i]) }
+	block := func(i int) Object { return node.object(node.blocks[i].Slot(), node.blocks[i]) }
 	column := func(i int) Object { return node.object(node.columns[i].Slot, node.columns[i]) }
 	envelope := func(i int) Object {
-		return node.object(types.Slot(node.envelopes[i].Message.Payload.SlotNumber), node.envelopes[i])
+		return node.object(node.envelopes[i].Slot(), node.envelopes[i])
 	}
 	byRange := func() (int, error) {
 		blocks, err := client.BlocksByRange(t.Context(), h.PeerID(), 1, 3)
@@ -367,6 +426,8 @@ func TestBadResponses(t *testing.T) {
 		{"block twice", byRange, []Object{block(1), block(1)}, 1},
 		{"not a block", byRange, []Object{{Slot: 1, SSZ: []byte("junk")}}, 0},
 		{"another fork's digest", byRange, []Object{{Slot: types.Slot(c.SlotsPerEpoch), SSZ: block(0).SSZ}}, 0},
+		{"another fork's digest of an envelope", envelopesByRange, []Object{{Slot: types.Slot(c.SlotsPerEpoch), SSZ: envelope(0).SSZ}}, 0},
+		{"another fork's digest of a column", columnsByRange, []Object{{Slot: types.Slot(c.SlotsPerEpoch), SSZ: column(0).SSZ}}, 0},
 		{"block that was not asked for", byRoot, []Object{block(0), block(4)}, 1},
 		{"block by root twice", byRoot, []Object{block(0), block(0)}, 1},
 		{"envelope that was not asked for", envelopesByRoot, []Object{envelope(2)}, 0},
