@@ -1,0 +1,325 @@
+// Package node wires a beacon node together and runs it.
+package node
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/libp2p/go-libp2p/core/peer"
+
+	"github.com/geanlabs/gean/internal/chain"
+	"github.com/geanlabs/gean/internal/checkpoint"
+	"github.com/geanlabs/gean/internal/core/clock"
+	"github.com/geanlabs/gean/internal/core/crypto/xmss"
+	"github.com/geanlabs/gean/internal/core/httpapi"
+	"github.com/geanlabs/gean/internal/core/lifecycle"
+	"github.com/geanlabs/gean/internal/core/logger"
+	"github.com/geanlabs/gean/internal/core/p2p/discovery"
+	"github.com/geanlabs/gean/internal/core/p2p/host"
+	"github.com/geanlabs/gean/internal/core/storage"
+	"github.com/geanlabs/gean/internal/da"
+	"github.com/geanlabs/gean/internal/execution"
+	"github.com/geanlabs/gean/internal/importer"
+	"github.com/geanlabs/gean/internal/p2p"
+	"github.com/geanlabs/gean/internal/p2p/validate"
+	"github.com/geanlabs/gean/internal/store"
+	"github.com/geanlabs/gean/internal/syncer"
+	transition "github.com/geanlabs/gean/internal/transition/izar"
+	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/izar"
+)
+
+// Config is what the operator decides.
+type Config struct {
+	// NetworkDir has the network's config.yaml and genesis.ssz, and DataDir what the node keeps.
+	NetworkDir, DataDir string
+	// ExecutionURL is the Engine API endpoint, and JWTSecretFile the key for it.
+	ExecutionURL, JWTSecretFile string
+	// CheckpointURL is a Beacon API server whose finalized block an empty store starts from. Without it
+	// that is the genesis block.
+	CheckpointURL string
+	// Port is for libp2p, over UDP and TCP, and DiscoveryPort for discv5 over UDP.
+	Port, DiscoveryPort int
+	// AdvertiseIP is where peers are told to find the node. Without it, they tell the node.
+	AdvertiseIP net.IP
+	// Bootnodes are ENRs and multiaddrs besides those of the network.
+	Bootnodes []string
+	// CustodyGroups is how many groups of data columns to keep, if that is more than nodes have to.
+	CustodyGroups uint64
+	// MetricsAddress is where to serve metrics, or empty.
+	MetricsAddress string
+
+	// Clock is the system's unless set.
+	Clock clock.Clock
+	// Verify verifies XMSS signatures unless set.
+	Verify transition.SignatureVerifier
+}
+
+const (
+	checkpointAttempts = 5
+	checkpointPause    = 5 * time.Second
+)
+
+type node struct {
+	config *types.Config
+	clock  clock.Clock
+	host   *host.Host
+	chain  *chain.Chain
+	gossip *p2p.Gossip
+	peers  *p2p.Service
+	syncer *syncer.Syncer
+	// subnets are of the sampled columns.
+	subnets []uint64
+}
+
+// Run runs a node until ctx is done, or until it cannot go on.
+func Run(ctx context.Context, cfg Config) (err error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	if cfg.Clock == nil {
+		cfg.Clock = clock.Real{}
+	}
+	if cfg.Verify == nil {
+		cfg.Verify = xmss.Verify
+	}
+	network, err := loadNetwork(cfg.NetworkDir, cfg.Bootnodes)
+	if err != nil {
+		return fmt.Errorf("network files: %w", err)
+	}
+	secret, err := execution.ReadSecret(cfg.JWTSecretFile)
+	if err != nil {
+		return err
+	}
+	c, genesis := network.config, network.genesis.State
+	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
+		return err
+	}
+	backend, err := storage.NewPebbleBackend(filepath.Join(cfg.DataDir, "chain"))
+	if err != nil {
+		return fmt.Errorf("open the store: %w", err)
+	}
+	defer func() { err = errors.Join(err, backend.Close()) }()
+	st := store.New(c, backend)
+	i, err := openChain(ctx, &cfg, network, st)
+	if err != nil {
+		return err
+	}
+
+	keyPath := filepath.Join(cfg.DataDir, "node.key")
+	if err := ensureKey(keyPath); err != nil {
+		return err
+	}
+	n := &node{config: c, clock: cfg.Clock}
+	n.host, err = host.New(ctx, host.Config{
+		NodeKeyPath: keyPath, ListenPort: cfg.Port, Scoring: p2p.Scoring(c),
+		SeenTTL: time.Duration(2*c.SlotsPerEpoch*c.SlotDurationMs) * time.Millisecond, //nolint:gosec // It is minutes.
+	})
+	if err != nil {
+		return err
+	}
+	defer n.host.Close()
+	id, err := discovery.NodeID(n.host.PeerID())
+	if err != nil {
+		return err
+	}
+	custody := max(cfg.CustodyGroups, c.CustodyRequirement)
+	sampled, err := da.SampledColumns(c, id, custody)
+	if err != nil {
+		return err
+	}
+	for _, column := range sampled {
+		n.subnets = append(n.subnets, da.SubnetForColumn(c, column))
+	}
+	metaData, err := loadMetaData(c, st, custody)
+	if err != nil {
+		return err
+	}
+
+	n.chain, err = chain.New(ctx, chain.Options{
+		Config: c, Importer: i, Store: st, Clock: cfg.Clock, Verify: cfg.Verify,
+		Engine:      execution.NewClient(c, cfg.ExecutionURL, secret, cfg.Clock),
+		GenesisRoot: genesis.GenesisValidatorsRoot, GenesisTimeMs: genesis.GenesisTime * 1000,
+		Sampled: sampled, MetaData: metaData,
+		Wanted: func(from peer.ID, missing validate.Missing) { n.syncer.Want(from, missing) },
+	})
+	if err != nil {
+		return err
+	}
+	n.peers = p2p.New(ctx, c, n.host, genesis.GenesisValidatorsRoot, n.chain)
+	n.gossip = p2p.NewGossip(c, n.host, genesis.GenesisValidatorsRoot, n.chain, cfg.Clock)
+	n.syncer = syncer.New(ctx, n.chain, n.peers)
+
+	var servers []*httpapi.Server
+	if cfg.MetricsAddress != "" {
+		servers = append(servers, httpapi.New("metrics", cfg.MetricsAddress, httpapi.MetricsHandler(n.newRegistry()), time.Second))
+	}
+	if err := httpapi.Listen(servers); err != nil {
+		return err
+	}
+
+	// The store and the host are closed after all that uses them has returned.
+	var group lifecycle.Group
+	defer group.Close()
+	defer cancel()
+	failed := httpapi.Serve(servers, &group)
+	defer func() {
+		for _, server := range servers {
+			server.Shutdown()
+		}
+	}()
+	group.Go(n.chain.Run)
+	epoch := transition.ComputeEpochAtSlot(c, n.chain.CurrentSlot())
+	if err := errors.Join(n.peers.UpdateRecord(epoch), n.gossip.Update(epoch, n.subnets)); err != nil {
+		return err
+	}
+	if err := n.host.StartDiscovery(cfg.DiscoveryPort, cfg.AdvertiseIP, network.nodes, n.peers.Admits); err != nil {
+		return err
+	}
+	group.Go(func() { n.host.ConnectBootnodes(ctx, network.peers) })
+	n.host.StartBootnodeRedial(ctx, network.peers)
+	group.Go(n.syncer.Run)
+	group.Go(func() { n.everySlot(ctx, epoch, genesis.GenesisTime*1000) })
+
+	select {
+	case <-ctx.Done():
+		logger.Info(logger.Node, "stopping")
+		return nil
+	case err := <-failed:
+		return err
+	}
+}
+
+// openChain returns the importer of the chain in the store, after starting one if there is none.
+func openChain(ctx context.Context, cfg *Config, network *network, st *store.Store) (*importer.Importer, error) {
+	c, genesis := network.config, network.genesis.State
+	i, err := importer.Open(c, st, cfg.Verify)
+	if errors.Is(err, store.ErrEmpty) {
+		anchor := network.genesis
+		if cfg.CheckpointURL != "" {
+			if anchor, err = fetchCheckpoint(ctx, c, cfg.CheckpointURL, genesis); err != nil {
+				return nil, fmt.Errorf("checkpoint: %w", err)
+			}
+		}
+		i, err = importer.New(c, st, anchor.Block, anchor.State, cfg.Verify)
+	}
+	if err != nil {
+		return nil, err
+	}
+	root := i.ForkChoice().Finalized().Root
+	s, err := i.State(root)
+	if err != nil {
+		return nil, err
+	}
+	if s.GenesisTime != genesis.GenesisTime || s.GenesisValidatorsRoot != genesis.GenesisValidatorsRoot {
+		return nil, fmt.Errorf("%s has the chain of another network", cfg.DataDir)
+	}
+	now := clock.UnixMilli(cfg.Clock)
+	epoch := transition.ComputeEpochAtSlot(c, types.Slot((now-min(now, genesis.GenesisTime*1000))/c.SlotDurationMs))
+	recent, err := transition.WithinWeakSubjectivityPeriod(c, s, epoch)
+	if err != nil {
+		return nil, err
+	}
+	if !recent {
+		logger.Warn(logger.Node, "the finalized block %x of slot %d is so old that peers could show a false chain after it: "+
+			"compare the head with a source you trust, or start an empty data directory from a checkpoint", root, s.Slot)
+	}
+	logger.Info(logger.Node, "starting from finalized block %x of slot %d", root, s.Slot)
+	if err := i.OnTick(max(now, genesis.GenesisTime*1000)); err != nil {
+		return nil, err
+	}
+	return i, i.Replay()
+}
+
+// fetchCheckpoint tries a few times, as the server may be starting too.
+func fetchCheckpoint(ctx context.Context, c *types.Config, url string, genesis *izar.BeaconState) (*checkpoint.Anchor, error) {
+	for attempt := 1; ; attempt++ {
+		anchor, err := checkpoint.Fetch(ctx, c, url, genesis)
+		if err == nil || attempt == checkpointAttempts {
+			return anchor, err
+		}
+		logger.Warn(logger.Node, "fetch the checkpoint, attempt %d of %d: %v", attempt, checkpointAttempts, err)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(checkpointPause):
+		}
+	}
+}
+
+// loadMetaData returns what to tell peers of the node. The number goes up when the rest changes.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/p2p-interface.md#metadata
+func loadMetaData(c *types.Config, st *store.Store, custody uint64) (p2p.MetaData, error) {
+	now := p2p.MetaData{Attnets: [8]byte{1}, CustodyGroupCount: custody}
+	encoded, err := st.MetaData()
+	if err != nil {
+		return now, err
+	}
+	if encoded != nil {
+		var last p2p.MetaData
+		if err := c.SSZ().UnmarshalSSZ(&last, encoded); err != nil {
+			return now, fmt.Errorf("stored metadata: %w", err)
+		}
+		if custody > last.CustodyGroupCount {
+			// Peers would ask for columns of the blocks that are here already.
+			return now, fmt.Errorf("the store has %d custody groups: keeping %d takes an empty data directory",
+				last.CustodyGroupCount, custody)
+		}
+		now.SeqNumber = last.SeqNumber
+		if now == last {
+			return now, nil
+		}
+		now.SeqNumber++
+	}
+	if encoded, err = c.SSZ().MarshalSSZ(&now); err != nil {
+		return now, err
+	}
+	return now, st.PutMetaData(encoded)
+}
+
+// ensureKey makes the node's key if there is none.
+func ensureKey(path string) error {
+	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	// All but one in 2^128 values are keys.
+	var key [32]byte
+	if _, err := rand.Read(key[:]); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(hex.EncodeToString(key[:])), 0o600)
+}
+
+// everySlot logs how the chain stands, and keeps topics and the discovery record up to date.
+func (n *node) everySlot(ctx context.Context, updated types.Epoch, genesisMs uint64) {
+	timer := n.clock.NewTimer(0)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C():
+		}
+		slot, status := n.chain.CurrentSlot(), n.chain.Status()
+		logger.Info(logger.Node, "slot %d: head %x of slot %d, finalized epoch %d, %d peers, syncing %t",
+			slot, status.HeadRoot[:4], status.HeadSlot, status.FinalizedEpoch, n.host.ConnectedPeers(), n.syncer.Behind())
+		if epoch := transition.ComputeEpochAtSlot(n.config, slot); epoch != updated {
+			if err := errors.Join(n.peers.UpdateRecord(epoch), n.gossip.Update(epoch, n.subnets)); err != nil {
+				logger.Error(logger.Node, "update topics and record: %v", err)
+			} else {
+				updated = epoch
+			}
+		}
+		// Halfway into the next slot, when its block has had time to come.
+		next := genesisMs + uint64(slot+1)*n.config.SlotDurationMs + n.config.SlotDurationMs/2
+		timer.Reset(clock.FromUnixMilli(next).Sub(n.clock.Now()))
+	}
+}

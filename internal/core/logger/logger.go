@@ -14,6 +14,7 @@ var (
 )
 
 const (
+	Node    = "node"
 	Chain   = "chain"
 	Sync    = "sync"
 	Gossip  = "gossip"

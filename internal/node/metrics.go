@@ -1,0 +1,33 @@
+package node
+
+import (
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
+)
+
+// newRegistry returns the metrics of the node, by the names that clients share.
+//
+// https://github.com/ethereum/beacon-metrics/blob/master/metrics.md
+func (n *node) newRegistry() *prometheus.Registry {
+	registry := prometheus.NewRegistry()
+	registry.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
+	for _, gauge := range []struct {
+		name, help string
+		value      func() float64
+	}{
+		{"beacon_slot", "The slot it is.", func() float64 { return float64(n.chain.CurrentSlot()) }},
+		{"beacon_head_slot", "The slot of the head block.", func() float64 { return float64(n.chain.Status().HeadSlot) }},
+		{"beacon_finalized_epoch", "The epoch of the finalized checkpoint.", func() float64 { return float64(n.chain.Status().FinalizedEpoch) }},
+		{"beacon_current_justified_epoch", "The epoch of the justified checkpoint.", func() float64 { return float64(n.chain.Justified().Epoch) }},
+		{"libp2p_peers", "How many peers are connected.", func() float64 { return float64(n.host.ConnectedPeers()) }},
+		{"gean_syncing", "Whether the node is catching up with its peers.", func() float64 {
+			if n.syncer.Behind() {
+				return 1
+			}
+			return 0
+		}},
+	} {
+		registry.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: gauge.name, Help: gauge.help}, gauge.value))
+	}
+	return registry
+}

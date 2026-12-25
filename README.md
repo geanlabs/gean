@@ -7,7 +7,7 @@
 ## Overview
 
 gean is an Ethereum consensus client written in Go, becoming a client for the post-quantum beacon
-chain. It has no runnable node yet.
+chain. It follows the chain, and has no validators yet.
 
 ## Building
 
@@ -34,6 +34,18 @@ gh attestation verify oci://ghcr.io/geanlabs/gean:unstable --repo geanlabs/gean
 ```
 
 Run `make help` for every target.
+
+## Running
+
+gean needs an execution client with the Engine API open to it, and a directory with the network's
+`config.yaml` and `genesis.ssz`:
+
+```sh
+bin/gean beacon --network ./network --data-dir ./data \
+  --execution-endpoint http://127.0.0.1:8551 --execution-jwt-secret ./jwt.hex
+```
+
+`gean beacon --help` lists the other flags, among them `--checkpoint-sync-url`.
 
 ## Contact
 
