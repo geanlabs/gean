@@ -18,6 +18,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/geanlabs/gean/internal/core/crypto/xmss"
+	"github.com/geanlabs/gean/internal/state"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
@@ -88,6 +89,7 @@ func blocks(t *testing.T, c Case) {
 		t.Fatal("meta.yaml has no blocks_count")
 	}
 	processing(func(config *types.Config, s *izar.BeaconState) error {
+		hasher := state.NewHasher(config)
 		for i := range *meta.BlocksCount {
 			var block izar.SignedBeaconBlock
 			encoded := readSnappy(t, filepath.Join(c.Dir, fmt.Sprintf("blocks_%d.ssz_snappy", i)))
@@ -95,7 +97,7 @@ func blocks(t *testing.T, c Case) {
 			if err := config.SSZ().UnmarshalSSZ(&block, encoded); err != nil {
 				return fmt.Errorf("block %d: %w", i, err)
 			}
-			if err := transition.StateTransition(config, s, &block, meta.verifier()); err != nil {
+			if err := transition.StateTransition(config, hasher, s, &block, meta.verifier()); err != nil {
 				return fmt.Errorf("block %d: %w", i, err)
 			}
 		}
@@ -114,7 +116,7 @@ func slots(t *testing.T, c Case) {
 		t.Fatalf("slots.yaml: %v", err)
 	}
 	processing(func(config *types.Config, s *izar.BeaconState) error {
-		return transition.ProcessSlots(config, s, s.Slot+count)
+		return transition.ProcessSlots(config, state.NewHasher(config), s, s.Slot+count)
 	})(t, c)
 }
 

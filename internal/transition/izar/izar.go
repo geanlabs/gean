@@ -52,6 +52,10 @@ func computeBalanceWeightedSelection(c *types.Config, s *izar.BeaconState, indic
 	var input [32 + 8]byte
 	copy(input[:32], seed[:])
 	var randomBytes [32]byte
+	var shuffle *shuffler
+	if shuffleIndices {
+		shuffle = newShuffler(c, total, seed)
+	}
 	var selected []types.ValidatorIndex
 	for i := uint64(0); uint64(len(selected)) < size; i++ {
 		offset := i % 16 * 2
@@ -60,8 +64,8 @@ func computeBalanceWeightedSelection(c *types.Config, s *izar.BeaconState, indic
 			randomBytes = sha256.Sum256(input[:])
 		}
 		next := i % total
-		if shuffleIndices {
-			next = computeShuffledIndex(c, next, total, seed)
+		if shuffle != nil {
+			next = shuffle.shuffledIndex(next)
 		}
 		weight, err := checkedMul(s.Validators[indices[next]].EffectiveBalance, maxRandomValue,
 			"weighted effective balance")
@@ -420,9 +424,10 @@ func computeOrbitIndices(c *types.Config, s *izar.BeaconState, epoch types.Epoch
 	candidates []types.ValidatorIndex) []types.ValidatorIndex {
 	seed := getSeed(c, s, epoch, domainOrbit)
 	total := uint64(len(candidates))
+	shuffle := newShuffler(c, total, seed)
 	orbit := make([]types.ValidatorIndex, min(c.OrbitSize, total))
 	for i := range orbit {
-		orbit[i] = candidates[computeShuffledIndex(c, uint64(i), total, seed)]
+		orbit[i] = candidates[shuffle.shuffledIndex(uint64(i))]
 	}
 	slices.Sort(orbit)
 	return orbit
