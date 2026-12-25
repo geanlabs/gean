@@ -23,7 +23,8 @@ cd "$(git rev-parse --show-toplevel 2>/dev/null)" 2>/dev/null || exit 0
 # The skill prepares the files as they are, so staging what is staged again must change nothing.
 index=$(git rev-parse --git-path index)
 again=$(git rev-parse --git-dir)/prep-commit-staged
-if [ -f "$index" ] && cp "$index" "$again"; then
+# Git reads a file again if it is no older than the index, so the copy needs the time of the index.
+if [ -f "$index" ] && cp -p "$index" "$again"; then
 	git diff --cached --name-only --no-renames -z -- . ':!*.md' |
 		GIT_INDEX_FILE=$again git update-index --add --remove -z --stdin
 	if [ "$(git write-tree)" != "$(GIT_INDEX_FILE=$again git write-tree)" ]; then
