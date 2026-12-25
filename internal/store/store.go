@@ -311,6 +311,17 @@ func (s *Store) Chain(from types.Slot) iter.Seq2[Entry, error] {
 	}
 }
 
+// Parent returns the parent of a stored block of slot.
+func (s *Store) Parent(slot types.Slot, root types.Root) (types.Root, error) {
+	key := blockKey(slot, root)
+	value, err := s.get(chain, key)
+	if err != nil {
+		return types.Root{}, err
+	}
+	entry, err := decodeEntry(key, value)
+	return entry.Parent, err
+}
+
 // Oldest returns the first block of the chain, whose parent is not stored.
 func (s *Store) Oldest() (Entry, error) {
 	for entry, err := range s.Chain(0) {

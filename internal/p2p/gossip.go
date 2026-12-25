@@ -30,8 +30,9 @@ type Chain interface {
 	// Receive takes a message that passed every check, as a pointer to its container. The goroutine that
 	// owns the chain calls it, as it does Missing.
 	Receive(from peer.ID, message any)
-	// Missing takes a message that was ignored for lack of a block or payload.
-	Missing(from peer.ID, message any, missing *validate.Missing)
+	// Missing takes a message that was ignored for lack of a block or payload, with the check to make
+	// again once that is there.
+	Missing(from peer.ID, message any, missing *validate.Missing, check func() (*validate.Pending, error))
 }
 
 // Gossip joins the topics of a chain and checks what comes in on them. One goroutine at a time may call
@@ -179,10 +180,11 @@ func judge[T any](ctx context.Context, g *Gossip, from peer.ID, data []byte, che
 	var pending *validate.Pending
 	var refusal error
 	if err := g.chain.Do(ctx, func(c *validate.Checker) {
-		pending, refusal = check(c, message, nowMs)
+		again := func() (*validate.Pending, error) { return check(c, message, nowMs) }
+		pending, refusal = again()
 		var missing *validate.Missing
 		if errors.As(refusal, &missing) {
-			g.chain.Missing(from, message, missing)
+			g.chain.Missing(from, message, missing, again)
 		}
 	}); err != nil {
 		return pubsub.ValidationIgnore, err

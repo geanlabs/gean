@@ -40,7 +40,7 @@ func (c *testChain) Do(_ context.Context, f func(*validate.Checker)) error {
 }
 
 func (c *testChain) Receive(_ peer.ID, message any) { c.received = append(c.received, message) }
-func (c *testChain) Missing(_ peer.ID, _ any, missing *validate.Missing) {
+func (c *testChain) Missing(_ peer.ID, _ any, missing *validate.Missing, _ func() (*validate.Pending, error)) {
 	c.missing = append(c.missing, missing)
 }
 

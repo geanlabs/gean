@@ -79,10 +79,10 @@ func (t *Tracker) Recoverable(block types.Root) bool {
 	return b != nil && b.held >= NumberOfColumns/2 && b.held < NumberOfColumns
 }
 
-// Prune drops the blocks before slot.
-func (t *Tracker) Prune(slot types.Slot) {
+// Prune drops the blocks that keep returns false for.
+func (t *Tracker) Prune(keep func(block types.Root, slot types.Slot) bool) {
 	for root, b := range t.blocks {
-		if b.slot < slot {
+		if !keep(root, b.slot) {
 			delete(t.blocks, root)
 		}
 	}
