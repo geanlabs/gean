@@ -1,0 +1,518 @@
+package p2p
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/libp2p/go-libp2p/core/peer"
+
+	"github.com/geanlabs/gean/internal/core/p2p/host"
+	"github.com/geanlabs/gean/internal/core/p2p/memnet"
+	"github.com/geanlabs/gean/internal/core/p2p/reqresp"
+	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/izar"
+)
+
+var genesisRoot = types.Root{7}
+
+func testConfig(t testing.TB) *types.Config {
+	t.Helper()
+	data, err := os.ReadFile("../../testing/spectest/configs/minimal.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Izar from genesis on: the config leaves it unscheduled.
+	for _, fork := range []string{"ALTAIR", "BELLATRIX", "CAPELLA", "DENEB", "ELECTRA", "FULU", "GLOAS", "HEZE", "IZAR"} {
+		key := []byte("\n" + fork + "_FORK_EPOCH: ")
+		start := bytes.Index(data, key)
+		if start < 0 {
+			t.Fatalf("config has no %s_FORK_EPOCH", fork)
+		}
+		start += len(key)
+		end := start + bytes.IndexAny(data[start:], " \n")
+		data = slices.Concat(data[:start], []byte("0"), data[end:])
+	}
+	// The blob limit changes at epoch 1, and the fork digest with it.
+	data = bytes.Replace(data, []byte("BLOB_SCHEDULE: []"), []byte("BLOB_SCHEDULE: [{EPOCH: 1, MAX_BLOBS_PER_BLOCK: 12}]"), 1)
+	c, err := types.ParseConfig(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// testNode serves a chain of blocks of slots 1 to 4 and 6, each with an envelope and two columns.
+type testNode struct {
+	t         testing.TB
+	config    *types.Config
+	blocks    []*izar.SignedBeaconBlock
+	roots     []types.Root
+	envelopes []*izar.SignedExecutionPayloadEnvelope
+	columns   []*izar.DataColumnSidecar
+
+	status   Status
+	metaData MetaData
+	// override, when set, is the answer to every request for objects.
+	override Objects
+	heard    chan any
+}
+
+func newTestNode(t testing.TB, c *types.Config) *testNode {
+	n := &testNode{
+		t: t, config: c, status: Status{HeadSlot: 6, HeadRoot: types.Root{1}},
+		metaData: MetaData{SeqNumber: 3, Attnets: [8]byte{1}, CustodyGroupCount: 4}, heard: make(chan any, 8),
+	}
+	var parent types.Root
+	for _, slot := range []types.Slot{1, 2, 3, 4, 6} {
+		block := &izar.SignedBeaconBlock{Message: izar.BeaconBlock{Slot: slot, ParentRoot: parent}}
+		root, err := c.SSZ().HashTreeRoot(&block.Message)
+		if err != nil {
+			t.Fatal(err)
+		}
+		envelope := &izar.SignedExecutionPayloadEnvelope{}
+		envelope.Message.Payload.SlotNumber, envelope.Message.BeaconBlockRoot = uint64(slot), root
+		n.blocks, n.roots, n.envelopes = append(n.blocks, block), append(n.roots, root), append(n.envelopes, envelope)
+		for _, index := range []types.ColumnIndex{5, 9} {
+			n.columns = append(n.columns, &izar.DataColumnSidecar{Index: index, Slot: slot, BeaconBlockRoot: root})
+		}
+		parent = root
+	}
+	return n
+}
+
+func (n *testNode) object(slot types.Slot, value any) Object {
+	encoded, err := n.config.SSZ().MarshalSSZ(value)
+	if err != nil {
+		n.t.Error(err)
+	}
+	return Object{slot, encoded}
+}
+
+// answer yields the objects that keep allows.
+func (n *testNode) answer(keep func(block int, column types.ColumnIndex) bool, of string) Objects {
+	return func(yield func(Object, error) bool) {
+		if n.override != nil {
+			n.override(yield)
+			return
+		}
+		for i, block := range n.blocks {
+			var objects []Object
+			slot := block.Message.Slot
+			switch of {
+			case "blocks":
+				if keep(i, 0) {
+					objects = append(objects, n.object(slot, block))
+				}
+			case "envelopes":
+				if keep(i, 0) {
+					objects = append(objects, n.object(slot, n.envelopes[i]))
+				}
+			case "columns":
+				for _, column := range n.columns[2*i : 2*i+2] {
+					if keep(i, column.Index) {
+						objects = append(objects, n.object(slot, column))
+					}
+				}
+			}
+			for _, object := range objects {
+				if !yield(object, nil) {
+					return
+				}
+			}
+		}
+	}
+}
+
+func (n *testNode) inSlots(start types.Slot, count uint64) func(int, types.ColumnIndex) bool {
+	return func(i int, _ types.ColumnIndex) bool {
+		slot := n.blocks[i].Message.Slot
+		return slot >= start && uint64(slot-start) < count
+	}
+}
+
+func (n *testNode) Status() Status     { return n.status }
+func (n *testNode) MetaData() MetaData { return n.metaData }
+
+func (n *testNode) BlocksByRange(start types.Slot, count uint64) Objects {
+	if start == 0 {
+		return one(nil, ErrUnavailable)
+	}
+	return n.answer(n.inSlots(start, count), "blocks")
+}
+
+func (n *testNode) BlocksByHead(root types.Root, count uint64) Objects {
+	return func(yield func(Object, error) bool) {
+		for i := slices.Index(n.roots, root); i >= 0 && count > 0; i, count = i-1, count-1 {
+			if !yield(n.object(n.blocks[i].Message.Slot, n.blocks[i]), nil) {
+				return
+			}
+		}
+	}
+}
+
+func (n *testNode) BlocksByRoot(roots []types.Root) Objects {
+	return n.answer(func(i int, _ types.ColumnIndex) bool { return slices.Contains(roots, n.roots[i]) }, "blocks")
+}
+
+func (n *testNode) EnvelopesByRange(start types.Slot, count uint64) Objects {
+	return n.answer(n.inSlots(start, count), "envelopes")
+}
+
+func (n *testNode) EnvelopesByRoot(roots []types.Root) Objects {
+	return n.answer(func(i int, _ types.ColumnIndex) bool { return slices.Contains(roots, n.roots[i]) }, "envelopes")
+}
+
+func (n *testNode) ColumnsByRange(start types.Slot, count uint64, columns []types.ColumnIndex) Objects {
+	in := n.inSlots(start, count)
+	return n.answer(func(i int, column types.ColumnIndex) bool { return in(i, column) && slices.Contains(columns, column) }, "columns")
+}
+
+func (n *testNode) ColumnsByRoot(ids []izar.DataColumnsByRootIdentifier) Objects {
+	return n.answer(func(i int, column types.ColumnIndex) bool {
+		return slices.ContainsFunc(ids, func(id izar.DataColumnsByRootIdentifier) bool {
+			return id.BlockRoot == n.roots[i] && slices.Contains(id.Columns, column)
+		})
+	}, "columns")
+}
+
+func (n *testNode) PeerStatus(_ peer.ID, status Status)         { n.heard <- status }
+func (n *testNode) PeerSeqNumber(_ peer.ID, seqNumber uint64)   { n.heard <- seqNumber }
+func (n *testNode) PeerGoodbye(_ peer.ID, reason GoodbyeReason) { n.heard <- reason }
+
+// connect returns a service that is connected to the peer it returns, which serves node.
+func connect(t testing.TB, node *testNode) (*Service, *host.Host) {
+	t.Helper()
+	net := memnet.New()
+	t.Cleanup(func() { _ = net.Close() })
+	newHost := func(key string) *host.Host {
+		path := filepath.Join(t.TempDir(), "node.key")
+		if err := os.WriteFile(path, []byte(strings.Repeat(key, 32)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		h, err := host.New(t.Context(), host.Config{NodeKeyPath: path, Network: net, SeenTTL: time.Minute})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(h.Close)
+		return h
+	}
+	ours, theirs := newHost("01"), newHost("02")
+	client := New(t.Context(), node.config, ours, genesisRoot, newTestNode(t, node.config))
+	New(t.Context(), node.config, theirs, genesisRoot, node)
+	if err := ours.ConnectPeer(t.Context(), peer.AddrInfo{ID: theirs.PeerID(), Addrs: theirs.Addrs()}); err != nil {
+		t.Fatal(err)
+	}
+	return client, theirs
+}
+
+func TestHandshake(t *testing.T) {
+	node := newTestNode(t, testConfig(t))
+	client, h := connect(t, node)
+	ctx, id := t.Context(), h.PeerID()
+
+	client.node.(*testNode).status = Status{HeadSlot: 5}
+	if status, err := client.Status(ctx, id); err != nil || status != node.status {
+		t.Errorf("status %+v, %v, want %+v", status, err, node.status)
+	}
+	if heard := <-node.heard; heard != (Status{HeadSlot: 5}) {
+		t.Errorf("peer heard %+v", heard)
+	}
+	if metaData, err := client.MetaData(ctx, id); err != nil || metaData != node.metaData {
+		t.Errorf("metadata %+v, %v, want %+v", metaData, err, node.metaData)
+	}
+	client.node.(*testNode).metaData.SeqNumber = 8
+	if seqNumber, err := client.Ping(ctx, id); err != nil || seqNumber != 3 {
+		t.Errorf("ping: %d, %v, want 3", seqNumber, err)
+	}
+	if heard := <-node.heard; heard != uint64(8) {
+		t.Errorf("peer heard sequence number %v, want 8", heard)
+	}
+	if err := client.Goodbye(ctx, id, GoodbyeFault); err != nil {
+		t.Errorf("goodbye: %v", err)
+	}
+	if heard := <-node.heard; heard != GoodbyeFault {
+		t.Errorf("peer heard goodbye %v", heard)
+	}
+}
+
+// sameObjects checks that a request got the objects of want. Decoding makes the nil lists of want empty.
+func sameObjects[T any](t *testing.T, c *types.Config, name string, got []*T, err error, want ...*T) {
+	t.Helper()
+	if err != nil || len(got) != len(want) {
+		t.Errorf("%s: %d objects, %v, want %d", name, len(got), err, len(want))
+		return
+	}
+	for i := range got {
+		a, errA := c.SSZ().MarshalSSZ(got[i])
+		b, errB := c.SSZ().MarshalSSZ(want[i])
+		if errA != nil || errB != nil || !bytes.Equal(a, b) {
+			t.Errorf("%s: object %d is another one", name, i)
+		}
+	}
+}
+
+func TestRequests(t *testing.T) {
+	c := testConfig(t)
+	node := newTestNode(t, c)
+	client, h := connect(t, node)
+	ctx, id := t.Context(), h.PeerID()
+	unknown := types.Root{0xff}
+
+	blocks, err := client.BlocksByRange(ctx, id, 2, 5)
+	sameObjects(t, c, "blocks by range", blocks, err, node.blocks[1:]...)
+	blocks, err = client.BlocksByRange(ctx, id, 5, 1)
+	sameObjects(t, c, "an empty slot", blocks, err)
+	blocks, err = client.BlocksByRoot(ctx, id, []types.Root{node.roots[0], unknown, node.roots[4]})
+	sameObjects(t, c, "blocks by root", blocks, err, node.blocks[0], node.blocks[4])
+	blocks, err = client.BlocksByHead(ctx, id, node.roots[4], 3)
+	sameObjects(t, c, "blocks by head", blocks, err, node.blocks[4], node.blocks[3], node.blocks[2])
+
+	envelopes, err := client.EnvelopesByRange(ctx, id, 1, 2)
+	sameObjects(t, c, "envelopes by range", envelopes, err, node.envelopes[:2]...)
+	envelopes, err = client.EnvelopesByRoot(ctx, id, []types.Root{unknown, node.roots[2]})
+	sameObjects(t, c, "envelopes by root", envelopes, err, node.envelopes[2])
+
+	columns, err := client.ColumnsByRange(ctx, id, 1, 2, []types.ColumnIndex{5, 9, 100})
+	sameObjects(t, c, "columns by range", columns, err, node.columns[:4]...)
+	columns, err = client.ColumnsByRoot(ctx, id, []izar.DataColumnsByRootIdentifier{
+		{BlockRoot: node.roots[0], Columns: []types.ColumnIndex{9}}, {BlockRoot: node.roots[1], Columns: []types.ColumnIndex{5, 6}},
+	})
+	sameObjects(t, c, "columns by root", columns, err, node.columns[1:3]...)
+
+	var refused *ResponseError
+	if _, err := client.BlocksByRange(ctx, id, 0, 5); !errors.As(err, &refused) || refused.Code != reqresp.RespResourceUnavailable {
+		t.Errorf("slots the peer does not have: %v, want resource unavailable", err)
+	}
+}
+
+// A peer can answer with anything. What is not the answer to the request is its fault, and what came
+// before that is kept.
+func TestBadResponses(t *testing.T) {
+	c := testConfig(t)
+	node := newTestNode(t, c)
+	client, h := connect(t, node)
+	block := func(i int) Object { return node.object(node.blocks[i].Message.Slot, node.blocks[i]) }
+	column := func(i int) Object { return node.object(node.columns[i].Slot, node.columns[i]) }
+	envelope := func(i int) Object {
+		return node.object(types.Slot(node.envelopes[i].Message.Payload.SlotNumber), node.envelopes[i])
+	}
+	byRange := func() (int, error) {
+		blocks, err := client.BlocksByRange(t.Context(), h.PeerID(), 1, 3)
+		return len(blocks), err
+	}
+	byRoot := func() (int, error) {
+		blocks, err := client.BlocksByRoot(t.Context(), h.PeerID(), node.roots[:3])
+		return len(blocks), err
+	}
+	envelopesByRoot := func() (int, error) {
+		envelopes, err := client.EnvelopesByRoot(t.Context(), h.PeerID(), node.roots[:2])
+		return len(envelopes), err
+	}
+	envelopesByRange := func() (int, error) {
+		envelopes, err := client.EnvelopesByRange(t.Context(), h.PeerID(), 1, 3)
+		return len(envelopes), err
+	}
+	columnsByRange := func() (int, error) {
+		columns, err := client.ColumnsByRange(t.Context(), h.PeerID(), 1, 2, []types.ColumnIndex{5, 9})
+		return len(columns), err
+	}
+	columnsByRoot := func() (int, error) {
+		columns, err := client.ColumnsByRoot(t.Context(), h.PeerID(), []izar.DataColumnsByRootIdentifier{{BlockRoot: node.roots[0], Columns: []types.ColumnIndex{5}}, {BlockRoot: node.roots[1], Columns: []types.ColumnIndex{5}}})
+		return len(columns), err
+	}
+	tests := []struct {
+		name    string
+		request func() (int, error)
+		answer  []Object
+		kept    int
+	}{
+		{"block out of range", byRange, []Object{block(0), block(3)}, 1},
+		{"blocks out of order", byRange, []Object{block(1), block(0)}, 1},
+		{"block twice", byRange, []Object{block(1), block(1)}, 1},
+		{"not a block", byRange, []Object{{Slot: 1, SSZ: []byte("junk")}}, 0},
+		{"another fork's digest", byRange, []Object{{Slot: types.Slot(c.SlotsPerEpoch), SSZ: block(0).SSZ}}, 0},
+		{"block that was not asked for", byRoot, []Object{block(0), block(4)}, 1},
+		{"block by root twice", byRoot, []Object{block(0), block(0)}, 1},
+		{"envelope that was not asked for", envelopesByRoot, []Object{envelope(2)}, 0},
+		{"envelopes out of order", envelopesByRange, []Object{envelope(1), envelope(0)}, 1},
+		{"column that was not asked for", columnsByRoot, []Object{column(0), column(1)}, 1},
+		{"columns out of order", columnsByRange, []Object{column(1), column(0)}, 1},
+		{"column out of range", columnsByRange, []Object{column(0), column(1), column(4)}, 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			node.override = func(yield func(Object, error) bool) {
+				for _, object := range tt.answer {
+					if !yield(object, nil) {
+						return
+					}
+				}
+			}
+			if kept, err := tt.request(); !errors.Is(err, ErrBadResponse) || kept != tt.kept {
+				t.Errorf("%d kept, %v, want %d and %v", kept, err, tt.kept, ErrBadResponse)
+			}
+		})
+	}
+}
+
+func TestInvalidRequests(t *testing.T) {
+	node := newTestNode(t, testConfig(t))
+	client, h := connect(t, node)
+	u64 := func(values ...uint64) (encoded []byte) {
+		for _, v := range values {
+			encoded = binary.LittleEndian.AppendUint64(encoded, v)
+		}
+		return encoded
+	}
+	tests := []struct {
+		name     string
+		protocol *protocol
+		request  []byte
+	}{
+		{"no blocks", &blocksByRange, u64(1, 0, 1)},
+		{"step", &blocksByRange, u64(1, 2, 2)},
+		{"cut short", &blocksByRange, u64(1, 2)},
+		{"too long", &blocksByRange, u64(1, 2, 1, 1)},
+		{"part of a root", &blocksByRoot, make([]byte, 33)},
+		{"too many roots", &blocksByRoot, make([]byte, 32*129)},
+		{"no such column", &columnsByRange, append(u64(1, 2), append([]byte{20, 0, 0, 0}, u64(128)...)...)},
+		{"no status", &statusProtocol, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := client.request(t.Context(), h.PeerID(), tt.protocol, tt.request, 1, func(types.ForkDigest, []byte) error { return nil })
+			var refused *ResponseError
+			if !errors.As(err, &refused) || refused.Code != reqresp.RespInvalidRequest {
+				t.Errorf("err = %v, want an invalid request", err)
+			}
+		})
+	}
+}
+
+// What a request names twice is sent once.
+func TestRepeatedRequest(t *testing.T) {
+	roots, err := decodeRoots(encodeRoots([]types.Root{{2}, {1}, {2}}))
+	if err != nil || !slices.Equal(roots, []types.Root{{2}, {1}}) {
+		t.Errorf("roots %x, %v", roots, err)
+	}
+	node := newTestNode(t, testConfig(t))
+	s := &Service{config: node.config, node: node}
+	request, err := node.config.SSZ().MarshalSSZ(&[]izar.DataColumnsByRootIdentifier{
+		{BlockRoot: node.roots[0], Columns: []types.ColumnIndex{9, 9}}, {BlockRoot: node.roots[0], Columns: []types.ColumnIndex{9, 5}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := 0
+	for _, err := range s.answerColumnsByRoot("", request) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		sent++
+	}
+	if sent != 2 {
+		t.Errorf("%d columns sent, want 2", sent)
+	}
+}
+
+// An answer stops at maxAnswerSize, and a peer that keeps asking waits instead of being refused.
+func TestAnswerSizeAndRate(t *testing.T) {
+	node := newTestNode(t, testConfig(t))
+	client, h := connect(t, node)
+	chunk := make([]byte, 6<<20)
+	node.override = func(yield func(Object, error) bool) {
+		for yield(Object{Slot: 1, SSZ: chunk}, nil) {
+		}
+	}
+	request, err := node.config.SSZ().MarshalSSZ(&blocksByRangeRequest{StartSlot: 1, Count: 100, Step: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	for range 2 {
+		chunks := 0
+		if err := client.request(t.Context(), h.PeerID(), &blocksByRange, request, 100,
+			func(types.ForkDigest, []byte) error { chunks++; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		if chunks != 3 {
+			t.Fatalf("%d chunks of 6 MiB, want 3", chunks)
+		}
+	}
+	// The burst is 32 MiB of the 36, and the rest comes at 8 a second.
+	if took := time.Since(started); took < 400*time.Millisecond {
+		t.Errorf("sent 36 MiB in %v", took)
+	}
+}
+
+func TestGate(t *testing.T) {
+	g := newGate(1)
+	p := &protocol{name: "test"}
+	ctx, cancel := context.WithCancel(t.Context())
+	for range maxConcurrentRequests {
+		if err := g.enter(ctx, "a", p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	waiting := make(chan error)
+	go func() { waiting <- g.enter(ctx, "a", p) }()
+	for {
+		g.mu.Lock()
+		users := g.lanes[laneKey{"a", "test"}].users
+		g.mu.Unlock()
+		if users == maxConcurrentRequests+1 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if err := g.enter(ctx, "a", p); !errors.Is(err, errBusy) {
+		t.Errorf("one too many: %v, want %v", err, errBusy)
+	}
+	if err := g.enter(ctx, "b", p); err != nil {
+		t.Errorf("another peer: %v", err)
+	}
+	g.leave("a", p)
+	if err := <-waiting; err != nil {
+		t.Errorf("the one that waited: %v", err)
+	}
+	go func() { waiting <- g.enter(ctx, "a", p) }()
+	cancel()
+	if err := <-waiting; err != nil && !errors.Is(err, context.Canceled) {
+		t.Errorf("canceled: %v", err)
+	}
+	for _, id := range []peer.ID{"a", "a", "b"} {
+		g.leave(id, p)
+	}
+	if len(g.lanes) != 0 {
+		t.Errorf("%d lanes left", len(g.lanes))
+	}
+}
+
+// FuzzRequests feeds arbitrary requests to every protocol, none of which may panic.
+func FuzzRequests(f *testing.F) {
+	node := newTestNode(f, testConfig(f))
+	node.heard = make(chan any, 1)
+	s := &Service{config: node.config, node: node}
+	f.Add([]byte{1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0})
+	f.Add(slices.Concat([]byte{4, 0, 0, 0}, node.roots[0][:], []byte{36, 0, 0, 0}, []byte{5, 0, 0, 0, 0, 0, 0, 0}))
+	f.Fuzz(func(t *testing.T, request []byte) {
+		for _, answer := range []func(peer.ID, []byte) Objects{
+			s.answerStatus, s.answerGoodbye, s.answerPing, s.answerMetaData, s.answerBlocksByRange, s.answerBlocksByHead, s.answerBlocksByRoot,
+			s.answerEnvelopesByRange, s.answerEnvelopesByRoot, s.answerColumnsByRange, s.answerColumnsByRoot,
+		} {
+			answer("", request)(func(Object, error) bool { return true })
+			select {
+			case <-node.heard:
+			default:
+			}
+		}
+	})
+}

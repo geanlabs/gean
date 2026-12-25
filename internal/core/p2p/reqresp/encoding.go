@@ -69,11 +69,17 @@ const (
 	RespResourceUnavailable byte = 0x03
 )
 
-func EncodeResponse(code byte, data []byte) []byte {
+// EncodeResponse encodes a response chunk. context goes between the code of a
+// success and its payload, on protocols that have one.
+func EncodeResponse(code byte, context, data []byte) []byte {
 	if code != RespSuccess && len(data) > MaxErrorMessageSize {
 		data = data[:MaxErrorMessageSize]
 	}
-	return appendPayload(append(make([]byte, 0, 1+payloadCap(len(data))), code), data)
+	encoded := append(make([]byte, 0, 1+len(context)+payloadCap(len(data))), code)
+	if code == RespSuccess {
+		encoded = append(encoded, context...)
+	}
+	return appendPayload(encoded, data)
 }
 
 type byteReader interface {
@@ -81,7 +87,9 @@ type byteReader interface {
 	io.ByteScanner
 }
 
-func DecodeResponse(r io.Reader, maxLen uint32) (byte, []byte, error) {
+// DecodeResponse reads a response chunk of at most maxLen bytes. It fills
+// context, whose length is the protocol's, when the chunk is a success.
+func DecodeResponse(r io.Reader, context []byte, maxLen uint32) (byte, []byte, error) {
 	br, ok := r.(byteReader)
 	if !ok {
 		br = bufio.NewReader(r)
@@ -90,6 +98,11 @@ func DecodeResponse(r io.Reader, maxLen uint32) (byte, []byte, error) {
 	code, err := br.ReadByte()
 	if err != nil {
 		return 0, nil, fmt.Errorf("read response code: %w", err)
+	}
+	if code == RespSuccess {
+		if _, err := io.ReadFull(br, context); err != nil {
+			return code, nil, fmt.Errorf("read context: %w", err)
+		}
 	}
 
 	decoded, err := decodeFrame(br, maxLen)
