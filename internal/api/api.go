@@ -71,6 +71,7 @@ func Handler(o Options) http.Handler {
 
 		"GET /eth/v2/debug/beacon/states/{state_id}":                  a.state,
 		"GET /eth/v2/debug/beacon/heads":                              a.heads,
+		"GET /eth/v2/debug/fork_choice":                               a.forkChoice,
 		"GET /eth/v1/beacon/states/{state_id}/root":                   a.stateRoot,
 		"GET /eth/v1/beacon/states/{state_id}/fork":                   a.stateFork,
 		"GET /eth/v1/beacon/states/{state_id}/finality_checkpoints":   a.finalityCheckpoints,

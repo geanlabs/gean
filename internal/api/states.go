@@ -11,6 +11,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common/hexutil"
 
+	"github.com/geanlabs/gean/internal/forkchoice"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
@@ -64,6 +65,52 @@ func (a *api) heads(*http.Request) (*answer, error) {
 	return &answer{data: []any{map[string]any{
 		"root": hexString(chain.Head[:]), "slot": decimal(chain.HeadSlot), "execution_optimistic": chain.Optimistic,
 	}}}, nil
+}
+
+var payloadStatuses = [...]string{forkchoice.Empty: "empty", forkchoice.Full: "full", forkchoice.Pending: "pending"}
+
+// forkChoice returns the nodes that fork choice keeps.
+func (a *api) forkChoice(r *http.Request) (*answer, error) {
+	tree, justified, finalized, err := a.Chain.ForkChoice(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	nodes := []any{}
+	for _, n := range tree {
+		var parentRoot types.Root
+		var parentStatus any
+		if n.Parent != nil {
+			parentRoot, parentStatus = n.Parent.Root, payloadStatuses[n.Parent.Status]
+		} else {
+			// The oldest block's parent is not in fork choice, but its root is in the block.
+			signed, err := a.Chain.Store.Block(n.Root)
+			if err != nil {
+				return nil, err
+			}
+			if signed != nil {
+				parentRoot = signed.Message.ParentRoot
+			}
+		}
+		validity := "valid"
+		switch {
+		case n.Invalid:
+			validity = "invalid"
+		case n.Optimistic:
+			validity = "optimistic"
+		}
+		nodes = append(nodes, map[string]any{
+			"slot": decimal(n.Slot), "block_root": hexString(n.Root[:]), "payload_status": payloadStatuses[n.Status],
+			"parent_root": hexString(parentRoot[:]), "parent_payload_status": parentStatus,
+			"justified_checkpoint": lazy{&n.Justified}, "finalized_checkpoint": lazy{&n.Finalized},
+			"weight": decimal(n.Weight), "validity": validity, "execution_block_hash": hexString(n.ExecutionHash[:]),
+			"payload_attester_count": strconv.Itoa(n.Voted), "payload_availability_yes_count": strconv.Itoa(n.Present),
+			"payload_data_availability_yes_count": strconv.Itoa(n.DataAvailable), "extra_data": map[string]any{},
+		})
+	}
+	return &answer{data: map[string]any{
+		"justified_checkpoint": lazy{&justified}, "finalized_checkpoint": lazy{&finalized}, "fork_choice_nodes": nodes,
+		"extra_data": map[string]any{},
+	}}, nil
 }
 
 func (a *api) stateRoot(r *http.Request) (*answer, error) {

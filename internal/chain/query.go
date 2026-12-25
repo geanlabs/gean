@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/geanlabs/gean/internal/forkchoice"
 	"github.com/geanlabs/gean/internal/importer"
 	"github.com/geanlabs/gean/internal/p2p"
 	"github.com/geanlabs/gean/internal/p2p/validate"
@@ -46,6 +47,15 @@ func (c *Chain) Live(ctx context.Context, epoch types.Epoch, validators []types.
 		}
 	})
 	return live, err
+}
+
+// ForkChoice returns the nodes that fork choice keeps, and its checkpoints.
+func (c *Chain) ForkChoice(ctx context.Context) (nodes []forkchoice.TreeNode, justified, finalized izar.Checkpoint, err error) {
+	err = c.Do(ctx, func(*validate.Checker) {
+		store := c.Importer.ForkChoice()
+		nodes, justified, finalized = store.Tree(), store.Justified(), store.Finalized()
+	})
+	return nodes, justified, finalized, err
 }
 
 // EngineAway reports whether the execution client failed to answer when it was last told of the head.

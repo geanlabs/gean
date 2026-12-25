@@ -3,32 +3,49 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/geanlabs/gean/internal/chain"
 	"github.com/geanlabs/gean/internal/core/logger"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/izar"
 )
 
-var eventTopics = []string{"head", "block", "chain_reorg", "finalized_checkpoint", "execution_payload", "execution_payload_available"}
+var eventTopics = []string{
+	"head", "head_v2", "block", "chain_reorg", "finalized_checkpoint", "execution_payload", "execution_payload_available",
+}
+
+// gossipTopics are of messages that passed the gossip checks.
+var gossipTopics = []string{
+	"block_gossip", "single_attestation", "execution_payload_gossip", "data_column_sidecar", "payload_attestation_message",
+	"proposer_preferences", "proposer_slashing", "attester_slashing",
+}
 
 // events streams events of the topics asked for, as server-sent events.
 func (a *api) events(w http.ResponseWriter, r *http.Request) {
-	wanted := map[string]bool{}
+	wanted, gossip := map[string]bool{}, false
 	for _, list := range r.URL.Query()["topics"] {
 		for topic := range strings.SplitSeq(list, ",") {
 			// A client may ask for topics that this node has nothing for, and still gets the others.
-			wanted[topic] = slices.Contains(eventTopics, topic)
+			isGossip := slices.Contains(gossipTopics, topic)
+			wanted[topic] = isGossip || slices.Contains(eventTopics, topic)
+			gossip = gossip || isGossip
 		}
 	}
 	if len(wanted) == 0 {
 		fail(w, badRequest("no topics"))
 		return
 	}
-	events, stop := a.Chain.Subscribe()
+	subscribe := a.Chain.Subscribe
+	if gossip {
+		subscribe = a.Chain.SubscribeGossip
+	}
+	events, stop := subscribe()
 	defer stop()
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
@@ -49,10 +66,11 @@ func (a *api) events(w http.ResponseWriter, r *http.Request) {
 				logger.Warn(logger.API, "event %T: %v", event, err)
 				continue
 			}
-			for topic, data := range messages {
+			for _, topic := range slices.Sorted(maps.Keys(messages)) {
 				if !wanted[topic] {
 					continue
 				}
+				data := messages[topic]
 				text, err := json.Marshal(data)
 				if err != nil {
 					logger.Warn(logger.API, "event %s: %v", topic, err)
@@ -74,11 +92,20 @@ func (a *api) eventMessages(event any) (map[string]any, error) {
 	switch e := event.(type) {
 	case chain.HeadEvent:
 		state, err := a.stateRootOf(e.Root)
-		return map[string]any{"head": map[string]any{
-			"slot": decimal(e.Slot), "block": hexString(e.Root[:]), "state": state, "epoch_transition": e.EpochTransition,
-			"previous_duty_dependent_root": hexString(e.PreviousDependentRoot[:]),
-			"current_duty_dependent_root":  hexString(e.CurrentDependentRoot[:]), "execution_optimistic": e.Optimistic,
-		}}, err
+		messages := map[string]any{"head_v2": map[string]any{"version": a.forkAt(e.Slot), "data": map[string]any{
+			"slot": decimal(e.Slot), "block": hexString(e.Root[:]), "state": state, "payload_status": payloadStatuses[e.Status],
+			"epoch_transition": e.EpochTransition, "current_epoch_dependent_root": hexString(e.PreviousDependentRoot[:]),
+			"next_epoch_dependent_root": hexString(e.CurrentDependentRoot[:]), "execution_optimistic": e.Optimistic,
+		}}}
+		// The first version is of blocks, not of payloads.
+		if !e.PayloadChanged {
+			messages["head"] = map[string]any{
+				"slot": decimal(e.Slot), "block": hexString(e.Root[:]), "state": state, "epoch_transition": e.EpochTransition,
+				"previous_duty_dependent_root": hexString(e.PreviousDependentRoot[:]),
+				"current_duty_dependent_root":  hexString(e.CurrentDependentRoot[:]), "execution_optimistic": e.Optimistic,
+			}
+		}
+		return messages, err
 	case chain.ReorgEvent:
 		before, err := a.stateRootOf(e.OldHead)
 		if err != nil {
@@ -103,6 +130,31 @@ func (a *api) eventMessages(event any) (map[string]any, error) {
 			},
 			"execution_payload_available": map[string]any{"slot": decimal(e.Slot), "block_root": hexString(e.Root[:])},
 		}, nil
+	case *izar.SignedBeaconBlock:
+		root, err := a.config.SSZ().HashTreeRoot(&e.Message)
+		return map[string]any{"block_gossip": map[string]any{"slot": decimal(e.Message.Slot), "block": hexString(root[:])}}, err
+	case *izar.SignedExecutionPayloadEnvelope:
+		m := &e.Message
+		// The envelope has no slot, but its payload has the slot's time.
+		slot := (m.Payload.Timestamp*1000 - min(m.Payload.Timestamp*1000, a.Chain.GenesisTimeMs)) / a.config.SlotDurationMs
+		return map[string]any{"execution_payload_gossip": map[string]any{
+			"slot": strconv.FormatUint(slot, 10), "builder_index": decimal(m.BuilderIndex),
+			"block_hash": hexString(m.Payload.BlockHash[:]), "block_root": hexString(m.BeaconBlockRoot[:]),
+		}}, nil
+	case *izar.DataColumnSidecar:
+		return map[string]any{"data_column_sidecar": map[string]any{
+			"block_root": hexString(e.BeaconBlockRoot[:]), "index": decimal(e.Index), "slot": decimal(e.Slot),
+		}}, nil
+	case *izar.SingleAttestation:
+		return map[string]any{"single_attestation": lazy{e}}, nil
+	case *izar.PayloadAttestationMessage:
+		return map[string]any{"payload_attestation_message": map[string]any{"version": a.forkAt(e.Data.Slot), "data": lazy{e}}}, nil
+	case *izar.SignedProposerPreferences:
+		return map[string]any{"proposer_preferences": map[string]any{"version": a.forkAt(e.Message.ProposalSlot), "data": lazy{e}}}, nil
+	case *izar.ProposerSlashing:
+		return map[string]any{"proposer_slashing": lazy{e}}, nil
+	case *izar.AttesterSlashing:
+		return map[string]any{"attester_slashing": lazy{e}}, nil
 	case chain.FinalizedEvent:
 		state, err := a.stateRootOf(e.Root)
 		return map[string]any{"finalized_checkpoint": map[string]any{

@@ -24,6 +24,7 @@ import (
 // Receive takes a message that passed the gossip checks. It is from no peer if this node's validators
 // made it.
 func (c *Chain) Receive(from peer.ID, message any) {
+	c.events.sendGossip(message)
 	switch m := message.(type) {
 	case *izar.SignedBeaconBlock:
 		c.seen(m.Message.ProposerIndex, m.Message.Slot)

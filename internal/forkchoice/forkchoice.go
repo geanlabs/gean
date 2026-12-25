@@ -79,6 +79,7 @@ type block struct {
 	parentHash    types.Hash32  // the payload it builds on
 	blockHash     types.Hash32
 	justified     izar.Checkpoint
+	finalized     izar.Checkpoint
 	unrealized    izar.Checkpoint        // justified, had the block's epoch ended with it
 	committee     []types.ValidatorIndex // the attesters of the block's slot
 	attestTimely  bool                   // arrived before the attestation deadline of its slot
@@ -172,6 +173,7 @@ func New(c *types.Config, anchorRoot types.Root, anchor *izar.BeaconBlock, state
 			parentHash:    anchor.Body.SignedExecutionPayloadBid.Message.ParentBlockHash,
 			blockHash:     anchor.Body.SignedExecutionPayloadBid.Message.BlockHash,
 			justified:     state.CurrentJustifiedCheckpoint,
+			finalized:     state.FinalizedCheckpoint,
 			unrealized:    checkpoint,
 			committee:     committee,
 			attestTimely:  true,
@@ -445,6 +447,7 @@ func (s *Store) AddBlock(root types.Root, b *izar.BeaconBlock, state *izar.Beaco
 		parentHash:    b.Body.SignedExecutionPayloadBid.Message.ParentBlockHash,
 		blockHash:     b.Body.SignedExecutionPayloadBid.Message.BlockHash,
 		justified:     state.CurrentJustifiedCheckpoint,
+		finalized:     state.FinalizedCheckpoint,
 		unrealized:    pulledUp.CurrentJustifiedCheckpoint,
 		committee:     committee,
 		attestTimely:  attestTimely,
@@ -1133,6 +1136,57 @@ func (s *Store) ViableLeaves() []Leaf {
 		}
 	}
 	return leaves
+}
+
+// TreeNode is a node that fork choice keeps, with what it knows of it.
+type TreeNode struct {
+	Node
+	Slot types.Slot
+	// Parent is the node that this one builds on, or nil if that is no longer kept.
+	Parent               *Node
+	Justified, Finalized izar.Checkpoint
+	Weight               types.Gwei
+	// ExecutionHash is the last payload of the node's chain.
+	ExecutionHash       types.Hash32
+	Optimistic, Invalid bool
+	// Voted, Present and DataAvailable count the payload timeliness committee seats of the block that
+	// voted, that saw the payload in time and that saw its blobs.
+	Voted, Present, DataAvailable int
+}
+
+// Tree returns every node, each after the one it builds on: a block's pending node, its empty one, and
+// its full one once its payload is here.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-get_node_children
+func (s *Store) Tree() []TreeNode {
+	w := s.attestationScores()
+	s.addProposerBoost(w)
+	var nodes []TreeNode
+	for i := range s.blocks {
+		b := &s.blocks[i]
+		statuses := []PayloadStatus{Pending, Empty}
+		if b.imported {
+			statuses = append(statuses, Full)
+		}
+		for _, status := range statuses {
+			n := TreeNode{
+				Node: Node{b.root, status}, Slot: b.slot, Justified: b.justified, Finalized: b.finalized,
+				Weight: w[i][status], ExecutionHash: s.executionHash(i, status),
+				Voted:   len(b.timeliness) - count(b.timeliness, NotVoted),
+				Present: count(b.timeliness, VotedYes), DataAvailable: count(b.dataAvailable, VotedYes),
+			}
+			switch {
+			case status != Pending:
+				n.Parent = &Node{b.root, Pending}
+			case b.parent >= 0:
+				n.Parent = &Node{s.blocks[b.parent].root, b.parentStatus}
+			}
+			state := s.payloads[n.ExecutionHash]
+			n.Optimistic, n.Invalid = state == optimistic, state == invalid
+			nodes = append(nodes, n)
+		}
+	}
+	return nodes
 }
 
 // Prune drops every block that does not descend from the finalized block, and returns their roots.
