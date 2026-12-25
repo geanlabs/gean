@@ -4,10 +4,12 @@
 package kurtosis
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,17 +17,31 @@ import (
 
 const (
 	slotsPerEpoch = 8
-	// The first nodes of BEACON_NODES have validators, and the rest follow.
-	validators     = 96
-	validatorsEach = 32
-	wantFinalized  = 5
+	// Enough slots that each node with validators proposes in them.
+	wantFinalized = 8
 )
+
+// validators has the number of validators of each of the first nodes of BEACON_NODES, in order. The rest follow.
+var validators = []int{32, 32, 32, 12, 12, 12}
+
+// node returns the index in BEACON_NODES of the node of a validator.
+func node(validator int) int {
+	i := 0
+	for ; validator >= validators[i]; i++ {
+		validator -= validators[i]
+	}
+	return i
+}
 
 var client = http.Client{Timeout: 10 * time.Second}
 
 // get reads the data of an answer. It returns false if there is none.
 func get(url string, data any) (bool, error) {
 	response, err := client.Get(url)
+	return read(url, response, err, data)
+}
+
+func read(url string, response *http.Response, err error, data any) (bool, error) {
 	if err != nil {
 		return false, err
 	}
@@ -45,6 +61,7 @@ type header struct {
 	Root   string `json:"root"`
 	Header struct {
 		Message struct {
+			Slot     int `json:"slot,string"`
 			Proposer int `json:"proposer_index,string"`
 		} `json:"message"`
 	} `json:"header"`
@@ -64,7 +81,68 @@ type block struct {
 	} `json:"message"`
 }
 
-// The nodes finalize one chain, with blocks of the validators of each that has any.
+// checkVotes checks that most validators of each node have votes in the chain.
+func checkVotes(t *testing.T, names []string, url string) {
+	t.Helper()
+	var head header
+	if _, err := get(url+"/eth/v1/beacon/headers/head", &head); err != nil {
+		t.Fatal(err)
+	}
+	total := 0
+	for _, n := range validators {
+		total += n
+	}
+	indices := make([]string, total)
+	for i := range indices {
+		indices[i] = strconv.Itoa(i)
+	}
+	body, err := json.Marshal(indices)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answers []struct {
+		Index int  `json:"index,string"`
+		Live  bool `json:"is_live"`
+	}
+	address := fmt.Sprintf("%s/eth/v1/validator/liveness/%d", url, head.Header.Message.Slot/slotsPerEpoch-1)
+	response, err := client.Post(address, "application/json", bytes.NewReader(body))
+	if ok, err := read(address, response, err, &answers); err != nil || !ok {
+		t.Fatalf("no answer to which validators voted: %v", err)
+	}
+	voted := make([]int, len(validators))
+	for _, answer := range answers {
+		if answer.Live {
+			voted[node(answer.Index)]++
+		}
+	}
+	for i, n := range voted {
+		t.Logf("%d of the %d validators of %s voted", n, validators[i], names[i])
+		if n <= validators[i]/2 {
+			t.Errorf("only %d of the %d validators of %s voted", n, validators[i], names[i])
+		}
+	}
+}
+
+// checkPeers checks that the nodes of gean are connected to all others.
+func checkPeers(t *testing.T, names, urls []string) {
+	t.Helper()
+	for i, name := range names {
+		if !strings.HasPrefix(name, "gean") {
+			continue
+		}
+		var peers struct {
+			Connected int `json:"connected,string"`
+		}
+		if _, err := get(urls[i]+"/eth/v1/node/peer_count", &peers); err != nil {
+			t.Fatal(err)
+		}
+		if want := len(names) - 1; peers.Connected != want {
+			t.Errorf("%s has %d peers, want %d", name, peers.Connected, want)
+		}
+	}
+}
+
+// The nodes finalize one chain, with blocks and votes of the validators of each that has any.
 func TestNetworkFinalizes(t *testing.T) {
 	var names, urls []string
 	for node := range strings.SplitSeq(os.Getenv("BEACON_NODES"), ",") {
@@ -90,7 +168,10 @@ func TestNetworkFinalizes(t *testing.T) {
 		time.Sleep(15 * time.Second)
 	}
 
-	proposed, withheld, empty := make([]int, validators/validatorsEach), make([]int, validators/validatorsEach), 0
+	checkVotes(t, names, urls[0])
+	checkPeers(t, names, urls)
+
+	proposed, withheld, empty := make([]int, len(validators)), make([]int, len(validators)), 0
 	var parent block
 	for slot := 1; slot <= wantFinalized*slotsPerEpoch; slot++ {
 		var first header
@@ -118,10 +199,10 @@ func TestNetworkFinalizes(t *testing.T) {
 		bid, parentBid := b.Message.Body.Bid.Message, parent.Message.Body.Bid.Message
 		if parentBid.Hash != "" && bid.ParentHash != parentBid.Hash {
 			t.Logf("slot %d: the payload of the block before it is missing", slot)
-			withheld[parent.Message.Proposer/validatorsEach]++
+			withheld[node(parent.Message.Proposer)]++
 		}
 		parent = b
-		proposed[first.Header.Message.Proposer/validatorsEach]++
+		proposed[node(first.Header.Message.Proposer)]++
 	}
 	if empty > wantFinalized*slotsPerEpoch/8 {
 		t.Errorf("%d of %d slots have no block", empty, wantFinalized*slotsPerEpoch)
