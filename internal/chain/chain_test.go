@@ -31,6 +31,8 @@ type testEngine struct {
 	down    bool
 	invalid map[types.Hash32]bool
 	head    execution.ForkchoiceState
+	// columns are what it has of public transactions.
+	columns []*izar.DataColumnSidecar
 }
 
 func (e *testEngine) set(f func()) {
@@ -70,6 +72,18 @@ func (e *testEngine) ForkchoiceUpdated(ctx context.Context, state execution.Fork
 	return status, id, err
 }
 
+func (e *testEngine) GetColumns(_ context.Context, blobs []types.VersionedHash, columns []types.ColumnIndex) ([]*izar.DataColumnSidecar, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var had []*izar.DataColumnSidecar
+	for _, column := range e.columns {
+		if len(column.Column) == len(blobs) && slices.Contains(columns, column.Index) {
+			had = append(had, &izar.DataColumnSidecar{Index: column.Index, Column: column.Column, KZGProofs: column.KZGProofs})
+		}
+	}
+	return had, nil
+}
+
 type testNode struct {
 	*Chain
 	t      *testing.T
@@ -107,6 +121,7 @@ func newNodeWith(t *testing.T, blocks *testchain.Chain, slot types.Slot, engine 
 		Config: config, Importer: i, Store: st, Engine: engine, Clock: n.clock,
 		GenesisRoot: genesis.State.GenesisValidatorsRoot, GenesisTimeMs: genesisMs, Sampled: []types.ColumnIndex{0, 1, 2, 3},
 		Wanted: func(_ peer.ID, missing validate.Missing) { n.wanted <- missing },
+		Submit: func(_ context.Context, column any) error { return n.gossip(column) },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -235,6 +250,39 @@ func TestPayloadWaitsForColumns(t *testing.T) {
 				if ssz, err := n.Store.EncodedColumn(1, b.Root, index); err != nil || ssz == nil {
 					t.Errorf("column %d is not stored: %v", index, err)
 				}
+			}
+		})
+	}
+}
+
+// A payload needs no column from peers if the execution client has the blobs, be it when the block comes or only later.
+func TestColumnsOfTheExecutionClient(t *testing.T) {
+	blocks := testchain.New(t)
+	b := blocks.Build(blocks.Genesis, 1, testchain.Options{Blobs: 2})
+	for name, late := range map[string]bool{"with the block": false, "with the payload": true} {
+		t.Run(name, func(t *testing.T) {
+			n := newNode(t, blocks, 1)
+			has := func() { n.engine.set(func() { n.engine.columns = b.Columns }) }
+			if !late {
+				has()
+			}
+			if err := n.gossip(b.Signed); err != nil {
+				t.Fatal(err)
+			}
+			n.waitForHead(b)
+			if late {
+				has()
+			} else {
+				n.eventually("columns stored", func() bool {
+					ssz, err := n.Store.EncodedColumn(1, b.Root, 3)
+					return err == nil && ssz != nil
+				})
+			}
+			if err := n.ImportPayload(t.Context(), b.Envelope); err != nil {
+				t.Fatal(err)
+			}
+			if ssz, err := n.Store.EncodedColumn(1, b.Root, 4); err != nil || ssz != nil {
+				t.Errorf("took a column that the node does not sample, %v", err)
 			}
 		})
 	}

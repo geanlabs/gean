@@ -150,6 +150,11 @@ func (c *Chain) addBlock(pending *importer.PendingBlock, err error, done []func(
 		block := &pending.Signed.Message
 		c.events.send(BlockEvent{block.Slot, pending.Root, block.Body.SignedExecutionPayloadBid.Message, c.view.Load().optimistic})
 		c.updateHead()
+		var blobs []types.VersionedHash
+		for _, commitment := range block.Body.SignedExecutionPayloadBid.Message.BlobKZGCommitments {
+			blobs = append(blobs, execution.VersionedHash(commitment))
+		}
+		c.takeColumns(block.Slot, pending.Root, blobs)
 	} else {
 		c.Telemetry.Failed(pending.Signed, pending.Root, telemetry.Import, c.Importer.Invalid(pending.Root))
 	}
@@ -209,6 +214,33 @@ func (c *Chain) importPayload(signed *izar.SignedExecutionPayloadEnvelope, done 
 		c.timely[root] = true
 	}
 	c.judge(root, p)
+	// The execution client may have got the transactions since the block came.
+	c.takeColumns(types.Slot(signed.Message.Payload.SlotNumber), root, request.VersionedHashes)
+}
+
+// takeColumns has the execution client asked for the columns that a new block lacks. It has those of transactions that
+// were public before, so the block's data can be here, and get to peers, though its builder is slow to send it.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/p2p-interface.md#distributed-blob-publishing-using-blobs-retrieved-from-local-execution-layer-client
+func (c *Chain) takeColumns(slot types.Slot, root types.Root, blobs []types.VersionedHash) {
+	missing := c.columns.Missing(root)
+	// The client drops the blobs of old blocks, and what this node made is published with its payload.
+	if len(blobs) == 0 || len(missing) == 0 || slot+1 < c.CurrentSlot() || c.proposals.made[root] != nil {
+		return
+	}
+	c.group.Go(func() {
+		columns, err := c.Engine.GetColumns(c.ctx, blobs, missing)
+		if err != nil {
+			logger.Warn(logger.Chain, "ask the execution client for the columns of block %x: %v", root, err)
+			return
+		}
+		for _, column := range columns {
+			column.Slot, column.BeaconBlockRoot = slot, root
+			if err := c.Submit(c.ctx, column); err != nil && !errors.Is(err, validate.ErrSeen) {
+				logger.Warn(logger.Chain, "column %d of block %x from the execution client: %v", column.Index, root, err)
+			}
+		}
+	})
 }
 
 // judge asks the execution client about a payload.

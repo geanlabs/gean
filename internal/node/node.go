@@ -171,6 +171,7 @@ func Run(ctx context.Context, cfg Config) (err error) {
 		GenesisRoot: genesis.GenesisValidatorsRoot, GenesisTimeMs: genesis.GenesisTime * 1000,
 		Sampled: sampled, MetaData: metaData,
 		Wanted:    func(from peer.ID, missing validate.Missing) { n.syncer.Want(from, missing) },
+		Submit:    func(ctx context.Context, column any) error { return n.gossip.Submit(ctx, column) },
 		Telemetry: recorder,
 	})
 	if err != nil {
