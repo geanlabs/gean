@@ -23,3 +23,10 @@ func CheckedMul[T ~uint64](a, b T, what string) (T, error) {
 	}
 	return T(product), nil
 }
+
+func CheckedSub[T ~uint64](a, b T, what string) (T, error) {
+	if a < b {
+		return 0, fmt.Errorf("%s is negative", what)
+	}
+	return a - b, nil
+}

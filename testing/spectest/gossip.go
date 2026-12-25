@@ -120,7 +120,7 @@ func outcome(pending *validate.Pending, err error) (string, error) {
 // chain imports the case's blocks, the first of which is the anchor.
 func (g *gossipCase) chain(t *testing.T, config *types.Config, c Case) *importer.Importer {
 	t.Helper()
-	anchor := readState(t, config, filepath.Join(c.Dir, "state.ssz_snappy"))
+	anchor := readState[izar.BeaconState](t, config, filepath.Join(c.Dir, "state.ssz_snappy"))
 	var i *importer.Importer
 	roots := map[string]types.Root{}
 	for n, b := range g.Blocks {

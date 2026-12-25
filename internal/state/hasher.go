@@ -3,6 +3,7 @@ package state
 import (
 	"encoding/binary"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -10,47 +11,75 @@ import (
 	"sync"
 
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
 )
 
-// Hasher computes state roots, and keeps the Merkle trees of the last state's large fields so the
-// next root rehashes only what differs. It finds the differences by comparing the two states, so
-// nothing that changes a state has to report it, and any state may follow any other: states of one
-// chain are only the fastest. It is safe for concurrent use.
-type Hasher struct {
+type (
+	// Hasher is for states of Izar.
+	Hasher = hasher[izar.BeaconState]
+	// HezeHasher is for states of Heze.
+	HezeHasher = hasher[heze.BeaconState]
+)
+
+// hasher computes the roots of a fork's states, and keeps the Merkle trees of the last state's large
+// fields so the next root rehashes only what differs. It finds the differences by comparing the two
+// states, so nothing that changes a state has to report it, and any state may follow any other: states
+// of one chain are only the fastest. It is safe for concurrent use.
+type hasher[S any] struct {
 	config *types.Config
 
 	mu     sync.Mutex
-	fields []fieldRoot
+	fields []fieldRoot[S]
 	active [32]byte // the container's active fields, one bit for each index it uses
 }
 
 // fieldRoot returns the root of one field of a state.
-type fieldRoot func(s *izar.BeaconState) ([32]byte, error)
+type fieldRoot[S any] func(s *S) ([32]byte, error)
 
 // NewHasher returns a hasher for the config's preset.
 func NewHasher(c *types.Config) *Hasher {
-	large := map[string]fieldRoot{
-		"BlockRoots":  vector(func(s *izar.BeaconState) []types.Root { return s.BlockRoots }, c.SlotsPerHistoricalRoot, 1, rootChunk),
-		"StateRoots":  vector(func(s *izar.BeaconState) []types.Root { return s.StateRoots }, c.SlotsPerHistoricalRoot, 1, rootChunk),
-		"RandaoMixes": vector(func(s *izar.BeaconState) [][32]byte { return s.RandaoMixes }, c.EpochsPerHistoricalVector, 1, mixChunk),
-		"Slashings":   vector(func(s *izar.BeaconState) []types.Gwei { return s.Slashings }, c.EpochsPerSlashingsVector, 4, uint64Chunk),
+	return newHasher(c, map[string]fieldRoot[izar.BeaconState]{
+		"Validators": list(get[izar.BeaconState, izar.Validator]("Validators"), 1, elementRoot[izar.Validator](c)),
+		"Builders":   list(get[izar.BeaconState, izar.Builder]("Builders"), 1, elementRoot[izar.Builder](c)),
+	})
+}
 
-		"Balances":         list(func(s *izar.BeaconState) []types.Gwei { return s.Balances }, 4, uint64Chunk),
-		"InactivityScores": list(func(s *izar.BeaconState) []uint64 { return s.InactivityScores }, 4, uint64Chunk),
-		"PreviousEpochParticipation": list(func(s *izar.BeaconState) []types.ParticipationFlags {
-			return s.PreviousEpochParticipation
-		}, 32, byteChunk),
-		"CurrentEpochParticipation": list(func(s *izar.BeaconState) []types.ParticipationFlags {
-			return s.CurrentEpochParticipation
-		}, 32, byteChunk),
+// NewHezeHasher returns a hasher for the config's preset.
+func NewHezeHasher(c *types.Config) *HezeHasher {
+	return newHasher(c, map[string]fieldRoot[heze.BeaconState]{
+		"Validators": list(get[heze.BeaconState, heze.Validator]("Validators"), 1, elementRoot[heze.Validator](c)),
+		"Builders":   list(get[heze.BeaconState, heze.Builder]("Builders"), 1, elementRoot[heze.Builder](c)),
+		"ValidatorPQRegistrations": list(get[heze.BeaconState, heze.ValidatorPQRegistration]("ValidatorPQRegistrations"), 1,
+			elementRoot[heze.ValidatorPQRegistration](c)),
+	})
+}
 
-		"Validators":      list(func(s *izar.BeaconState) []izar.Validator { return s.Validators }, 1, elementRoot[izar.Validator](c)),
-		"Builders":        list(func(s *izar.BeaconState) []izar.Builder { return s.Builders }, 1, elementRoot[izar.Builder](c)),
-		"PendingDeposits": list(func(s *izar.BeaconState) []izar.PendingDeposit { return s.PendingDeposits }, 1, elementRoot[izar.PendingDeposit](c)),
+// get returns the function that reads a state's field, by its name.
+func get[S, T any](name string) func(*S) []T {
+	field, ok := reflect.TypeFor[S]().FieldByName(name)
+	if !ok {
+		panic("BeaconState has no " + name)
 	}
-	h := &Hasher{config: c}
-	state := reflect.TypeFor[izar.BeaconState]()
+	return func(s *S) []T { return *reflect.ValueOf(s).Elem().FieldByIndex(field.Index).Addr().Interface().(*[]T) }
+}
+
+// newHasher takes the large fields whose type depends on the fork.
+func newHasher[S any](c *types.Config, large map[string]fieldRoot[S]) *hasher[S] {
+	maps.Copy(large, map[string]fieldRoot[S]{
+		"BlockRoots":  vector(get[S, types.Root]("BlockRoots"), c.SlotsPerHistoricalRoot, 1, rootChunk),
+		"StateRoots":  vector(get[S, types.Root]("StateRoots"), c.SlotsPerHistoricalRoot, 1, rootChunk),
+		"RandaoMixes": vector(get[S, [32]byte]("RandaoMixes"), c.EpochsPerHistoricalVector, 1, mixChunk),
+		"Slashings":   vector(get[S, types.Gwei]("Slashings"), c.EpochsPerSlashingsVector, 4, uint64Chunk),
+
+		"Balances":                   list(get[S, types.Gwei]("Balances"), 4, uint64Chunk),
+		"InactivityScores":           list(get[S, uint64]("InactivityScores"), 4, uint64Chunk),
+		"PreviousEpochParticipation": list(get[S, types.ParticipationFlags]("PreviousEpochParticipation"), 32, byteChunk),
+		"CurrentEpochParticipation":  list(get[S, types.ParticipationFlags]("CurrentEpochParticipation"), 32, byteChunk),
+		"PendingDeposits":            list(get[S, izar.PendingDeposit]("PendingDeposits"), 1, elementRoot[izar.PendingDeposit](c)),
+	})
+	h := &hasher[S]{config: c}
+	state := reflect.TypeFor[S]()
 	for i := range state.NumField() {
 		field := state.Field(i)
 		index, err := strconv.Atoi(field.Tag.Get("ssz-index"))
@@ -63,7 +92,7 @@ func NewHasher(c *types.Config) *Hasher {
 		}
 		root, ok := large[field.Name]
 		if !ok {
-			root = whole(c, field, i)
+			root = whole[S](c, field, i)
 		}
 		h.fields = append(h.fields, root)
 		delete(large, field.Name)
@@ -75,7 +104,7 @@ func NewHasher(c *types.Config) *Hasher {
 }
 
 // Root returns the state's hash tree root.
-func (h *Hasher) Root(s *izar.BeaconState) (types.Root, error) {
+func (h *hasher[S]) Root(s *S) (types.Root, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	roots := make([][32]byte, len(h.fields))
@@ -167,9 +196,9 @@ func (d *differ[T]) root(elements []T, perChunk int, chunk chunkFunc[T]) ([32]by
 }
 
 // vector returns the root of a field of fixed length.
-func vector[T comparable](get func(*izar.BeaconState) []T, length uint64, perChunk uint8, chunk chunkFunc[T]) fieldRoot {
+func vector[S any, T comparable](get func(*S) []T, length uint64, perChunk uint8, chunk chunkFunc[T]) fieldRoot[S] {
 	d := differ[T]{tree: newTree(depthFor((length + uint64(perChunk) - 1) / uint64(perChunk)))}
-	return func(s *izar.BeaconState) ([32]byte, error) {
+	return func(s *S) ([32]byte, error) {
 		elements := get(s)
 		if uint64(len(elements)) != length {
 			return [32]byte{}, fmt.Errorf("state vector of %d elements, want %d", len(elements), length)
@@ -179,9 +208,9 @@ func vector[T comparable](get func(*izar.BeaconState) []T, length uint64, perChu
 }
 
 // list returns the root of a progressive list, which mixes in its length.
-func list[T comparable](get func(*izar.BeaconState) []T, perChunk int, chunk chunkFunc[T]) fieldRoot {
+func list[S any, T comparable](get func(*S) []T, perChunk int, chunk chunkFunc[T]) fieldRoot[S] {
 	d := differ[T]{tree: &progressiveTree{}}
-	return func(s *izar.BeaconState) ([32]byte, error) {
+	return func(s *S) ([32]byte, error) {
 		root, err := d.root(get(s), perChunk, chunk)
 		if err != nil {
 			return root, err
@@ -194,12 +223,12 @@ func list[T comparable](get func(*izar.BeaconState) []T, perChunk int, chunk chu
 
 // whole returns the root of a field that is hashed afresh each time. The field's own tags say how, in
 // a container of that field alone: a container of one field has its field's root.
-func whole(c *types.Config, field reflect.StructField, index int) fieldRoot {
+func whole[S any](c *types.Config, field reflect.StructField, index int) fieldRoot[S] {
 	field.Tag = reflect.StructTag(strings.Replace(string(field.Tag),
 		`ssz-index:"`+field.Tag.Get("ssz-index")+`"`, "", 1))
 	field.Offset, field.Index = 0, nil
 	container := reflect.StructOf([]reflect.StructField{field})
-	return func(s *izar.BeaconState) ([32]byte, error) {
+	return func(s *S) ([32]byte, error) {
 		v := reflect.New(container)
 		v.Elem().Field(0).Set(reflect.ValueOf(s).Elem().Field(index))
 		return c.SSZ().HashTreeRoot(v.Interface())

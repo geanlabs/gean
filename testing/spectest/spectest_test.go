@@ -60,11 +60,13 @@ func TestCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := registry{
-		forks: []string{"gloas", "izar"},
-		handlers: map[string]func(*testing.T, Case){
-			"operations/randao":  func(*testing.T, Case) {},
-			"operations/deposit": func(*testing.T, Case) {},
-			"ssz_static":         func(*testing.T, Case) {},
+		forks: map[string]handlers{
+			"gloas": {"ssz_static": func(*testing.T, Case) {}},
+			"izar": {
+				"operations/randao":  func(*testing.T, Case) {},
+				"operations/deposit": func(*testing.T, Case) {},
+				"ssz_static":         func(*testing.T, Case) {},
+			},
 		},
 		excluded: map[string]string{"sanity": "later", "light_client": "not in Izar"},
 	}
@@ -77,7 +79,7 @@ func TestCheck(t *testing.T) {
 			`exclusion light_client matches no case`,
 			`fork directory "heze" is not one gean runs`,
 			`fork gloas matches no case: delete spectests/ if it is from before gean ran it`,
-			`handler operations/deposit matches no case`,
+			`handler operations/deposit of izar matches no case`,
 		}},
 		{"empty", nil, []string{"no case found"}},
 	}
@@ -95,12 +97,11 @@ func TestCheck(t *testing.T) {
 func TestRun(t *testing.T) {
 	root := writeTree(t, tree...)
 	r := registry{
-		forks: []string{"izar"},
-		handlers: map[string]func(*testing.T, Case){
+		forks: map[string]handlers{"izar": {
 			"operations/randao": func(*testing.T, Case) {},
 			"ssz_static":        func(t *testing.T, _ Case) { t.Skip("type not modelled") },
 			"sanity":            func(t *testing.T, _ Case) { t.Error("sanity ran though excluded") },
-		},
+		}},
 		excluded: map[string]string{"sanity/blocks": "not yet"},
 	}
 	var out strings.Builder

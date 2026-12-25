@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
 )
 
@@ -109,10 +110,21 @@ func edit[T any](rng *rand.Rand, list *[]T, lengths []int, change func(*T)) {
 // field in turn.
 func TestHasherReadsEveryField(t *testing.T) {
 	c := minimalConfig(t)
-	h := NewHasher(c)
-	state := reflect.TypeFor[izar.BeaconState]()
+	t.Run("izar", func(t *testing.T) {
+		readsEveryField(t, c, NewHasher(c), func() *izar.BeaconState { return emptyState(c) })
+	})
+	t.Run("heze", func(t *testing.T) {
+		readsEveryField(t, c, NewHezeHasher(c), func() *heze.BeaconState {
+			s := emptyState(c)
+			return &heze.BeaconState{BlockRoots: s.BlockRoots, StateRoots: s.StateRoots, RandaoMixes: s.RandaoMixes, Slashings: s.Slashings}
+		})
+	})
+}
+
+func readsEveryField[S any](t *testing.T, c *types.Config, h *hasher[S], empty func() *S) {
+	state := reflect.TypeFor[S]()
 	for i := range state.NumField() {
-		s := emptyState(c)
+		s := empty()
 		fill(reflect.ValueOf(s).Elem().Field(i))
 		want, err := c.SSZ().HashTreeRoot(s)
 		if err != nil {

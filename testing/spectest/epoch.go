@@ -27,10 +27,10 @@ import (
 // processing returns the handler that runs step on a case's pre and checks the result against
 // post, or that step fails where the case has no post. An epoch_processing case's pre_epoch and
 // post_epoch belong to the whole epoch transition, which these handlers do not run.
-func processing(step func(*types.Config, *izar.BeaconState) error) func(*testing.T, Case) {
+func processing[S any](step func(*types.Config, *S) error) func(*testing.T, Case) {
 	return func(t *testing.T, c Case) {
 		config := caseConfig(t, c)
-		s := readState(t, config, filepath.Join(c.Dir, "pre.ssz_snappy"))
+		s := readState[S](t, config, filepath.Join(c.Dir, "pre.ssz_snappy"))
 		post := filepath.Join(c.Dir, "post.ssz_snappy")
 		err := step(config, s)
 		if _, statErr := os.Stat(post); errors.Is(statErr, fs.ErrNotExist) {
@@ -48,9 +48,9 @@ func processing(step func(*types.Config, *izar.BeaconState) error) func(*testing
 
 // operation returns the handler that decodes a case's operation from file and runs step with it,
 // as processing does.
-func operation[T any](file string, step func(*types.Config, *izar.BeaconState, *T) error) func(*testing.T, Case) {
+func operation[S, T any](file string, step func(*types.Config, *S, *T) error) func(*testing.T, Case) {
 	return func(t *testing.T, c Case) {
-		processing(func(config *types.Config, s *izar.BeaconState) error {
+		processing(func(config *types.Config, s *S) error {
 			var op T
 			if err := config.SSZ().UnmarshalSSZ(&op, readSnappy(t, filepath.Join(c.Dir, file))); err != nil {
 				t.Fatalf("%s: %v", file, err)
@@ -105,19 +105,19 @@ func blocks(t *testing.T, c Case) {
 	})(t, c)
 }
 
-// slots advances the state by the number of slots in the case's slots.yaml.
-func slots(t *testing.T, c Case) {
-	data, err := os.ReadFile(filepath.Join(c.Dir, "slots.yaml"))
-	if err != nil {
-		t.Fatal(err)
+// slots returns the handler that advances the state by the number of slots in the case's slots.yaml.
+func slots[S any](advance func(*types.Config, *S, types.Slot) error) func(*testing.T, Case) {
+	return func(t *testing.T, c Case) {
+		data, err := os.ReadFile(filepath.Join(c.Dir, "slots.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var count types.Slot
+		if err := yaml.Unmarshal(data, &count); err != nil {
+			t.Fatalf("slots.yaml: %v", err)
+		}
+		processing(func(config *types.Config, s *S) error { return advance(config, s, count) })(t, c)
 	}
-	var count types.Slot
-	if err := yaml.Unmarshal(data, &count); err != nil {
-		t.Fatalf("slots.yaml: %v", err)
-	}
-	processing(func(config *types.Config, s *izar.BeaconState) error {
-		return transition.ProcessSlots(config, state.NewHasher(config), s, s.Slot+count)
-	})(t, c)
 }
 
 // meta is what gean reads of a case's meta.yaml.
@@ -154,30 +154,33 @@ func (m meta) verifier() transition.SignatureVerifier {
 	return xmss.Verify
 }
 
-// rewards checks the deltas of each participation flag and of the inactivity penalty against the
-// case's.
-func rewards(t *testing.T, c Case) {
-	config := caseConfig(t, c)
-	s := readState(t, config, filepath.Join(c.Dir, "pre.ssz_snappy"))
-	for _, flag := range []struct {
-		file  string
-		index int
-	}{
-		{"source_deltas.ssz_snappy", transition.TimelySourceFlagIndex},
-		{"target_deltas.ssz_snappy", transition.TimelyTargetFlagIndex},
-		{"head_deltas.ssz_snappy", transition.TimelyHeadFlagIndex},
-	} {
-		r, p, err := transition.GetFlagIndexDeltas(config, s, flag.index)
-		if err != nil {
-			t.Fatalf("%s: %v", flag.file, err)
+// rewards returns the handler that checks the deltas of each participation flag and of the inactivity
+// penalty against the case's.
+func rewards[S any](flagDeltas func(*types.Config, *S, int) (rewards, penalties []types.Gwei, err error),
+	inactivityDeltas func(*types.Config, *S) (rewards, penalties []types.Gwei, err error)) func(*testing.T, Case) {
+	return func(t *testing.T, c Case) {
+		config := caseConfig(t, c)
+		s := readState[S](t, config, filepath.Join(c.Dir, "pre.ssz_snappy"))
+		for _, flag := range []struct {
+			file  string
+			index int
+		}{
+			{"source_deltas.ssz_snappy", transition.TimelySourceFlagIndex},
+			{"target_deltas.ssz_snappy", transition.TimelyTargetFlagIndex},
+			{"head_deltas.ssz_snappy", transition.TimelyHeadFlagIndex},
+		} {
+			r, p, err := flagDeltas(config, s, flag.index)
+			if err != nil {
+				t.Fatalf("%s: %v", flag.file, err)
+			}
+			checkDeltas(t, config, filepath.Join(c.Dir, flag.file), r, p)
 		}
-		checkDeltas(t, config, filepath.Join(c.Dir, flag.file), r, p)
+		r, p, err := inactivityDeltas(config, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkDeltas(t, config, filepath.Join(c.Dir, "inactivity_penalty_deltas.ssz_snappy"), r, p)
 	}
-	r, p, err := transition.GetInactivityPenaltyDeltas(config, s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	checkDeltas(t, config, filepath.Join(c.Dir, "inactivity_penalty_deltas.ssz_snappy"), r, p)
 }
 
 // deltas is the Deltas container of the spec's test helpers, which holds progressive lists.
@@ -198,15 +201,39 @@ func checkDeltas(t *testing.T, config *types.Config, path string, rewards, penal
 	}
 }
 
-// caseConfig reads the case's config.yaml, or its preset's default config when it has none.
+// izarValues are what gean requires of a config but only Izar has.
+var izarValues = []string{
+	"IZAR_FORK_VERSION", "IZAR_FORK_EPOCH", "CORE_SIZE", "ORBIT_SIZE", "ATTESTATION_SUBNET_COUNT_IZAR",
+	"UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY",
+}
+
+// caseConfig reads the case's config.yaml, or its preset's default config when it has none. A case of an
+// earlier fork takes Izar's values from the default, as its own config leaves them out.
 func caseConfig(t *testing.T, c Case) *types.Config {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(c.Dir, "config.yaml"))
-	if errors.Is(err, fs.ErrNotExist) {
-		data, err = os.ReadFile(filepath.Join("configs", c.Preset+".yaml"))
-	}
+	data, err := os.ReadFile(filepath.Join("configs", c.Preset+".yaml"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	own, err := os.ReadFile(filepath.Join(c.Dir, "config.yaml"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if err == nil && c.Fork == "izar" {
+		data = own
+	} else if err == nil {
+		var values, defaults map[string]yaml.Node
+		if err := errors.Join(yaml.Unmarshal(own, &values), yaml.Unmarshal(data, &defaults)); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range izarValues {
+			if _, ok := values[name]; !ok {
+				values[name] = defaults[name]
+			}
+		}
+		if data, err = yaml.Marshal(values); err != nil {
+			t.Fatal(err)
+		}
 	}
 	config, err := types.ParseConfig(data)
 	if err != nil {
@@ -229,9 +256,9 @@ func readSnappy(t *testing.T, path string) []byte {
 }
 
 // readState decodes a state directly, as some cases set a fork version state.Decode refuses.
-func readState(t *testing.T, config *types.Config, path string) *izar.BeaconState {
+func readState[S any](t *testing.T, config *types.Config, path string) *S {
 	t.Helper()
-	s := &izar.BeaconState{}
+	s := new(S)
 	if err := config.SSZ().UnmarshalSSZ(s, readSnappy(t, path)); err != nil {
 		t.Fatalf("%s: %v", path, err)
 	}
@@ -240,7 +267,7 @@ func readState(t *testing.T, config *types.Config, path string) *izar.BeaconStat
 
 // checkState compares s's encoding with the encoded post state, and on a mismatch decodes the post
 // state to name the fields that differ.
-func checkState(t *testing.T, config *types.Config, s *izar.BeaconState, want []byte) {
+func checkState[S any](t *testing.T, config *types.Config, s *S, want []byte) {
 	t.Helper()
 	got, err := config.SSZ().MarshalSSZ(s)
 	if err != nil {
@@ -249,7 +276,7 @@ func checkState(t *testing.T, config *types.Config, s *izar.BeaconState, want []
 	if bytes.Equal(got, want) {
 		return
 	}
-	var w izar.BeaconState
+	var w S
 	if err := config.SSZ().UnmarshalSSZ(&w, want); err != nil {
 		t.Fatalf("post state differs, and does not decode: %v", err)
 	}

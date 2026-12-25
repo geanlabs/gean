@@ -69,7 +69,7 @@ type votes struct {
 // forkChoice feeds the case's events to an importer and compares its fork choice at each check.
 func forkChoice(t *testing.T, c Case) {
 	config := caseConfig(t, c)
-	anchor := readState(t, config, filepath.Join(c.Dir, "anchor_state.ssz_snappy"))
+	anchor := readState[izar.BeaconState](t, config, filepath.Join(c.Dir, "anchor_state.ssz_snappy"))
 	var block izar.SignedBeaconBlock
 	readSSZ(t, config, c, "anchor_block", &block.Message)
 	st := store.New(config, storage.NewInMemoryBackend())

@@ -37,23 +37,13 @@ func computeExitEpochAndUpdateChurn(c *types.Config, s *izar.BeaconState, exitBa
 	return s.EarliestExitEpoch, err
 }
 
-const (
-	builderPaymentThresholdNumerator   = 6
-	builderPaymentThresholdDenominator = 10
-)
-
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-get_builder_payment_quorum_threshold
 func getBuilderPaymentQuorumThreshold(c *types.Config, s *izar.BeaconState) (types.Gwei, error) {
 	total, err := getTotalActiveBalance(c, s)
 	if err != nil {
 		return 0, err
 	}
-	return builderPaymentQuorum(c, total), nil
-}
-
-func builderPaymentQuorum(c *types.Config, totalActiveBalance types.Gwei) types.Gwei {
-	perSlotBalance := totalActiveBalance / types.Gwei(c.SlotsPerEpoch)
-	return perSlotBalance * builderPaymentThresholdNumerator / builderPaymentThresholdDenominator
+	return transition.BuilderPaymentQuorum(c, total), nil
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-process_builder_pending_payments
