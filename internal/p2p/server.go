@@ -68,13 +68,12 @@ type Node interface {
 	ColumnsByRange(start types.Slot, count uint64, columns []types.ColumnIndex) Objects
 	ColumnsByRoot(ids []izar.DataColumnsByRootIdentifier) Objects
 
-	// PeerStatus, PeerSeqNumber and PeerGoodbye tell what a peer said of itself in a request.
-	PeerStatus(id peer.ID, status Status)
-	PeerSeqNumber(id peer.ID, seqNumber uint64)
-	PeerGoodbye(id peer.ID, reason GoodbyeReason)
+	// Conflicts reports whether the chain is known to have finalized another block than root at epoch.
+	Conflicts(epoch types.Epoch, root types.Root) bool
 }
 
-// Service answers and makes requests. Its methods may be called from any goroutine.
+// Service answers and makes requests, and keeps track of the connected peers. Its methods may be called
+// from any goroutine.
 type Service struct {
 	config      *types.Config
 	host        *host.Host
@@ -85,15 +84,18 @@ type Service struct {
 
 	mu       sync.Mutex
 	limiters map[peer.ID]*rate.Limiter
+	remotes  map[peer.ID]*remote
+
+	timing timing
 }
 
 // New returns a service of the chain whose genesis validators root is genesisRoot, and starts to answer
-// requests.
+// requests and to check on peers.
 func New(ctx context.Context, c *types.Config, h *host.Host, genesisRoot types.Root, node Node) *Service {
 	s := &Service{
 		config: c, host: h, genesisRoot: genesisRoot, node: node,
 		inbound: newGate(maxWaitingInbound), outbound: newGate(maxWaitingOutbound),
-		limiters: map[peer.ID]*rate.Limiter{},
+		limiters: map[peer.ID]*rate.Limiter{}, remotes: map[peer.ID]*remote{}, timing: defaultTiming(c),
 	}
 	for p, answer := range map[*protocol]func(peer.ID, []byte) Objects{
 		&statusProtocol:   s.answerStatus,
@@ -115,6 +117,7 @@ func New(ctx context.Context, c *types.Config, h *host.Host, genesisRoot types.R
 			}
 		})
 	}
+	h.SetPeerHandler(s.keep)
 	return s
 }
 
@@ -245,7 +248,7 @@ func (s *Service) answerStatus(id peer.ID, request []byte) Objects {
 	if err := s.config.SSZ().UnmarshalSSZ(&status, request); err != nil {
 		return fail("malformed status")
 	}
-	s.node.PeerStatus(id, status)
+	s.told(id, status)
 	ours := s.node.Status()
 	return one(s.config.SSZ().MarshalSSZ(&ours))
 }
@@ -254,15 +257,17 @@ func (s *Service) answerGoodbye(id peer.ID, request []byte) Objects {
 	if len(request) != 8 {
 		return fail("malformed goodbye")
 	}
-	s.node.PeerGoodbye(id, GoodbyeReason(binary.LittleEndian.Uint64(request)))
-	return one(request, nil)
+	logger.Info(logger.Network, "%s says goodbye: %d", id, binary.LittleEndian.Uint64(request))
+	return func(yield func(Object, error) bool) {
+		yield(Object{SSZ: request}, nil)
+		_ = s.host.Disconnect(id)
+	}
 }
 
-func (s *Service) answerPing(id peer.ID, request []byte) Objects {
+func (s *Service) answerPing(_ peer.ID, request []byte) Objects {
 	if len(request) != 8 {
 		return fail("malformed ping")
 	}
-	s.node.PeerSeqNumber(id, binary.LittleEndian.Uint64(request))
 	return one(binary.LittleEndian.AppendUint64(nil, s.node.MetaData().SeqNumber), nil)
 }
 

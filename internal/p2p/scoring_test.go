@@ -6,8 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/libp2p/go-libp2p/core/peer"
-
 	"github.com/geanlabs/gean/internal/core/clock"
 	"github.com/geanlabs/gean/internal/core/p2p/gossip"
 	"github.com/geanlabs/gean/internal/types"
@@ -65,9 +63,7 @@ func TestInvalidMessagesSilencePeer(t *testing.T) {
 	if err := errors.Join(sender.Update(0, nil), receiver.Update(0, nil)); err != nil {
 		t.Fatal(err)
 	}
-	if err := hosts[0].ConnectPeer(t.Context(), peer.AddrInfo{ID: hosts[1].PeerID(), Addrs: hosts[1].Addrs()}); err != nil {
-		t.Fatal(err)
-	}
+	mesh(t, hosts)
 	next := types.ValidatorIndex(0)
 	// heard reports whether one of some valid messages gets to the receiver.
 	heard := func(tries int) bool {
@@ -84,7 +80,7 @@ func TestInvalidMessagesSilencePeer(t *testing.T) {
 		}
 		return false
 	}
-	if !heard(500) {
+	if !heard(10) {
 		t.Fatal("no message arrived")
 	}
 	topic := sender.topicName(attestationTopic(0), 0)

@@ -9,6 +9,7 @@ import (
 	"github.com/libp2p/go-libp2p"
 	mplex "github.com/libp2p/go-libp2p-mplex"
 	libp2pcrypto "github.com/libp2p/go-libp2p/core/crypto"
+	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/p2p/muxer/yamux"
 	"github.com/multiformats/go-multiaddr"
@@ -53,5 +54,37 @@ func TestTransports(t *testing.T) {
 				t.Errorf("multiplexer %q, want %q", state.StreamMultiplexer, tt.muxer)
 			}
 		})
+	}
+}
+
+// A request that is about to open a stream to a peer when the host disconnects
+// it does not connect it again. The in-memory network dials regardless.
+func TestStreamDoesNotDial(t *testing.T) {
+	var hosts [2]*Host
+	for i := range hosts {
+		key, _, err := libp2pcrypto.GenerateSecp256k1Key(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err := newLibP2PHost(key, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Close()
+		hosts[i] = &Host{host: h}
+	}
+	other := hosts[1].host
+	other.SetStreamHandler("/test", func(s network.Stream) { _ = s.Close() })
+	if err := hosts[0].ConnectPeer(t.Context(), peer.AddrInfo{ID: other.ID(), Addrs: other.Addrs()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hosts[0].NewStream(t.Context(), other.ID(), "/test"); err != nil {
+		t.Fatalf("stream to a connected peer: %v", err)
+	}
+	if err := hosts[0].Disconnect(other.ID()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hosts[0].NewStream(t.Context(), other.ID(), "/test"); err == nil {
+		t.Error("a stream connected the peer again")
 	}
 }

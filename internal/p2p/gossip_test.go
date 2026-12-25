@@ -14,6 +14,7 @@ import (
 
 	"github.com/geanlabs/gean/internal/core/clock"
 	"github.com/geanlabs/gean/internal/core/p2p/gossip"
+	"github.com/geanlabs/gean/internal/core/p2p/host"
 	"github.com/geanlabs/gean/internal/p2p/validate"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
@@ -129,6 +130,16 @@ func TestUpdateTopics(t *testing.T) {
 	}
 }
 
+// mesh connects two hosts, and waits for the heartbeat that puts them in each other's meshes. Until then
+// what one publishes is lost.
+func mesh(t *testing.T, hosts [2]*host.Host) {
+	t.Helper()
+	if err := hosts[0].ConnectPeer(t.Context(), peer.AddrInfo{ID: hosts[1].PeerID(), Addrs: hosts[1].Addrs()}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * gossip.HeartbeatInterval)
+}
+
 // Every message that a node publishes gets to its check on another node, and not to its own.
 func TestPublish(t *testing.T) {
 	config := testConfig(t)
@@ -139,19 +150,7 @@ func TestPublish(t *testing.T) {
 	if err := errors.Join(sender.Update(0, nil), receiver.Update(0, []uint64{9})); err != nil {
 		t.Fatal(err)
 	}
-	// Connected only now, the hosts tell each other all of their topics at once.
-	if err := hosts[0].ConnectPeer(t.Context(), peer.AddrInfo{ID: hosts[1].PeerID(), Addrs: hosts[1].Addrs()}); err != nil {
-		t.Fatal(err)
-	}
-	for try := types.ValidatorIndex(0); len(theirs.asked) == 0; try++ {
-		if err := sender.Publish(t.Context(), &izar.SingleAttestation{AttesterIndex: try}); err != nil {
-			t.Fatal(err)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	for len(theirs.asked) > 0 {
-		<-theirs.asked
-	}
+	mesh(t, hosts)
 
 	envelope, preferences := &izar.SignedExecutionPayloadEnvelope{}, &izar.SignedProposerPreferences{}
 	envelope.Message.Payload.SlotNumber = 1

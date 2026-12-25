@@ -55,6 +55,16 @@ func TestAddrInfo(t *testing.T) {
 	}
 }
 
+func TestNodeID(t *testing.T) {
+	node, id := testNode(t)
+	if got, err := NodeID(id); err != nil || got != node.ID() {
+		t.Errorf("node ID %s, %v, want %s", got, err, node.ID())
+	}
+	if _, err := NodeID("junk"); err == nil {
+		t.Error("an ID without a key has a node ID")
+	}
+}
+
 // testENR is a record with an ip4 address and a quic port.
 const testENR = "enr:-IW4QGGifTt9ypyMtChDISUNX3z4z5iPdiEPOmBoILvnDuWIKbWVmKXxZERPnw0piQyaBNCENFEPoIi-vxsnsrBig9MBgmlkgnY0gmlwhH8AAAGEcXVpY4IjKYlzZWNwMjU2azGhAhMMnGF1rmIPQ9tWgqfkNmvsG-aIyc9EJU5JFo3Tegys"
 

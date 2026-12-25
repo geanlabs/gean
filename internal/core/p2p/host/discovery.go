@@ -18,8 +18,8 @@ import (
 
 // StartDiscovery runs discv5 on udpPort with the host's key, advertising its
 // QUIC and TCP addresses (at advertiseIP, when set) and the entries set so far,
-// and dials the peers it finds until Close.
-func (h *Host) StartDiscovery(udpPort int, advertiseIP net.IP, bootnodes []*enode.Node) error {
+// and dials the peers it finds that admit accepts until Close.
+func (h *Host) StartDiscovery(udpPort int, advertiseIP net.IP, bootnodes []*enode.Node, admit func(*enode.Node) bool) error {
 	raw, err := h.host.Peerstore().PrivKey(h.host.ID()).Raw()
 	if err != nil {
 		return fmt.Errorf("discv5 key: %w", err)
@@ -52,7 +52,7 @@ func (h *Host) StartDiscovery(udpPort int, advertiseIP net.IP, bootnodes []*enod
 		return err
 	}
 	h.discovery, h.enrEntries = svc, nil
-	h.tasks.Go(func() { svc.Dial(h.ctx, h.discoveryAdmit, h.ConnectedPeers, h.ConnectPeer) })
+	h.tasks.Go(func() { svc.Dial(h.ctx, admit, h.ConnectedPeers, h.ConnectPeer) })
 	logger.Info(logger.Network, "discv5 started bootnodes=%d enr=%s", len(bootnodes), svc.Self())
 	return nil
 }
@@ -80,17 +80,6 @@ func (h *Host) SetENREntry(entry enr.Entry) {
 		h.enrEntries = make(map[string]enr.Entry)
 	}
 	h.enrEntries[entry.ENRKey()] = entry
-}
-
-// DeleteENREntry is the inverse of SetENREntry.
-func (h *Host) DeleteENREntry(entry enr.Entry) {
-	h.enrMu.Lock()
-	defer h.enrMu.Unlock()
-	if h.discovery != nil {
-		h.discovery.Delete(entry)
-		return
-	}
-	delete(h.enrEntries, entry.ENRKey())
 }
 
 // listenPort returns the port that the host listens on for transport, under the
