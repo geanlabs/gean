@@ -27,6 +27,7 @@ type Importer struct {
 	config   *types.Config
 	payloads Payloads
 	verify   transition.SignatureVerifier
+	hasher   *state.Hasher
 
 	forkChoice *forkchoice.Store
 	// states holds the post state of every block fork choice holds.
@@ -55,6 +56,7 @@ func New(c *types.Config, block *izar.BeaconBlock, anchor *izar.BeaconState, pay
 		config:           c,
 		payloads:         payloads,
 		verify:           verify,
+		hasher:           state.NewHasher(c),
 		states:           map[types.Root]*izar.BeaconState{root: anchor},
 		checkpointStates: map[izar.Checkpoint]*izar.BeaconState{},
 	}
@@ -81,7 +83,7 @@ func (i *Importer) checkpointState(checkpoint izar.Checkpoint) (*izar.BeaconStat
 	}
 	if start := transition.ComputeStartSlotAtEpoch(i.config, checkpoint.Epoch); s.Slot < start {
 		s = state.Copy(s)
-		if err := transition.ProcessSlots(i.config, s, start); err != nil {
+		if err := transition.ProcessSlots(i.config, i.hasher, s, start); err != nil {
 			return nil, err
 		}
 	}
@@ -122,7 +124,7 @@ func (i *Importer) OnBlock(signed *izar.SignedBeaconBlock) error {
 		return err
 	}
 	post := state.Copy(parent)
-	if err := transition.StateTransition(i.config, post, signed, i.verify); err != nil {
+	if err := transition.StateTransition(i.config, i.hasher, post, signed, i.verify); err != nil {
 		return err
 	}
 	i.states[root] = post

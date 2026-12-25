@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/geanlabs/gean/internal/state"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
 )
@@ -429,9 +430,9 @@ func slashValidator(c *types.Config, s *izar.BeaconState, slashed types.Validato
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-process_slot
-func processSlot(c *types.Config, s *izar.BeaconState) error {
+func processSlot(c *types.Config, h *state.Hasher, s *izar.BeaconState) error {
 	index := uint64(s.Slot) % c.SlotsPerHistoricalRoot
-	stateRoot, err := c.SSZ().HashTreeRoot(s)
+	stateRoot, err := h.Root(s)
 	if err != nil {
 		return err
 	}
