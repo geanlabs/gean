@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 
 	"github.com/geanlabs/gean/internal/core/p2p/host"
@@ -523,6 +524,33 @@ func TestGate(t *testing.T) {
 	}
 }
 
+// Some clients do not have the metadata of Izar yet, only the one with the sync subnets.
+func TestMetaDataBeforeIzar(t *testing.T) {
+	node := newTestNode(t, testConfig(t))
+	want := []byte{
+		3, 0, 0, 0, 0, 0, 0, 0, // the sequence number
+		1, 0, 0, 0, 0, 0, 0, 0, // the attestation subnets
+		0,                      // the sync subnets
+		4, 0, 0, 0, 0, 0, 0, 0, // the custody groups
+	}
+	client, h := connect(t, node)
+	if got, err := client.requestOne(t.Context(), h.PeerID(), &metaDataV3Protocol, nil); err != nil || !bytes.Equal(got, want) {
+		t.Errorf("answered %x, %v, want %x", got, err, want)
+	}
+
+	hosts := newHosts(t, node.config)
+	client = New(t.Context(), node.config, hosts[0], genesisRoot, newTestNode(t, node.config))
+	hosts[1].HandleStream("/eth2/beacon_chain/req/metadata/3/ssz_snappy", func(stream network.Stream) {
+		reqresp.WriteResponse(stream, "metadata", reqresp.RespSuccess, nil, want)
+	})
+	if err := hosts[0].ConnectPeer(t.Context(), peer.AddrInfo{ID: hosts[1].PeerID(), Addrs: hosts[1].Addrs()}); err != nil {
+		t.Fatal(err)
+	}
+	if metaData, err := client.MetaData(t.Context(), hosts[1].PeerID()); err != nil || metaData != node.MetaData() {
+		t.Errorf("metadata %+v, %v, want %+v", metaData, err, node.MetaData())
+	}
+}
+
 // FuzzRequests feeds arbitrary requests to every protocol, none of which may panic.
 func FuzzRequests(f *testing.F) {
 	node := newTestNode(f, testConfig(f))
@@ -531,7 +559,8 @@ func FuzzRequests(f *testing.F) {
 	f.Add(slices.Concat([]byte{4, 0, 0, 0}, node.roots[0][:], []byte{36, 0, 0, 0}, []byte{5, 0, 0, 0, 0, 0, 0, 0}))
 	f.Fuzz(func(t *testing.T, request []byte) {
 		for _, answer := range []func(peer.ID, []byte) Objects{
-			s.answerStatus, s.answerGoodbye, s.answerPing, s.answerMetaData, s.answerBlocksByRange, s.answerBlocksByHead, s.answerBlocksByRoot,
+			s.answerStatus, s.answerGoodbye, s.answerPing, s.answerMetaData, s.answerMetaDataV3,
+			s.answerBlocksByRange, s.answerBlocksByHead, s.answerBlocksByRoot,
 			s.answerEnvelopesByRange, s.answerEnvelopesByRoot, s.answerColumnsByRange, s.answerColumnsByRoot,
 		} {
 			answer("", request)(func(Object, error) bool { return true })

@@ -98,17 +98,18 @@ func New(ctx context.Context, c *types.Config, h *host.Host, genesisRoot types.R
 		limiters: map[peer.ID]*rate.Limiter{}, remotes: map[peer.ID]*remote{}, timing: defaultTiming(c),
 	}
 	for p, answer := range map[*protocol]func(peer.ID, []byte) Objects{
-		&statusProtocol:   s.answerStatus,
-		&goodbyeProtocol:  s.answerGoodbye,
-		&pingProtocol:     s.answerPing,
-		&metaDataProtocol: s.answerMetaData,
-		&blocksByRange:    s.answerBlocksByRange,
-		&blocksByHead:     s.answerBlocksByHead,
-		&blocksByRoot:     s.answerBlocksByRoot,
-		&envelopesByRange: s.answerEnvelopesByRange,
-		&envelopesByRoot:  s.answerEnvelopesByRoot,
-		&columnsByRange:   s.answerColumnsByRange,
-		&columnsByRoot:    s.answerColumnsByRoot,
+		&statusProtocol:     s.answerStatus,
+		&goodbyeProtocol:    s.answerGoodbye,
+		&pingProtocol:       s.answerPing,
+		&metaDataProtocol:   s.answerMetaData,
+		&metaDataV3Protocol: s.answerMetaDataV3,
+		&blocksByRange:      s.answerBlocksByRange,
+		&blocksByHead:       s.answerBlocksByHead,
+		&blocksByRoot:       s.answerBlocksByRoot,
+		&envelopesByRange:   s.answerEnvelopesByRange,
+		&envelopesByRoot:    s.answerEnvelopesByRoot,
+		&columnsByRange:     s.answerColumnsByRange,
+		&columnsByRoot:      s.answerColumnsByRoot,
 	} {
 		h.HandleStream(p.id(), func(stream network.Stream) {
 			if err := s.serve(ctx, stream, p, answer); err != nil {
@@ -274,6 +275,13 @@ func (s *Service) answerPing(_ peer.ID, request []byte) Objects {
 func (s *Service) answerMetaData(peer.ID, []byte) Objects {
 	metaData := s.node.MetaData()
 	return one(s.config.SSZ().MarshalSSZ(&metaData))
+}
+
+func (s *Service) answerMetaDataV3(peer.ID, []byte) Objects {
+	metaData := s.node.MetaData()
+	return one(s.config.SSZ().MarshalSSZ(&metaDataV3{
+		SeqNumber: metaData.SeqNumber, Attnets: metaData.Attnets, CustodyGroupCount: metaData.CustodyGroupCount,
+	}))
 }
 
 func (s *Service) answerBlocksByRange(_ peer.ID, request []byte) Objects {
