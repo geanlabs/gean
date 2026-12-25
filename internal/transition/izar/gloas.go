@@ -485,7 +485,7 @@ func getPendingBalanceToWithdrawForBuilder(s *izar.BeaconState, index types.Buil
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-can_builder_cover_bid
-func canBuilderCoverBid(c *types.Config, s *izar.BeaconState, index types.BuilderIndex, amount types.Gwei) (bool, error) {
+func CanBuilderCoverBid(c *types.Config, s *izar.BeaconState, index types.BuilderIndex, amount types.Gwei) (bool, error) {
 	pending, err := getPendingBalanceToWithdrawForBuilder(s, index)
 	if err != nil {
 		return false, err
@@ -496,6 +496,36 @@ func canBuilderCoverBid(c *types.Config, s *izar.BeaconState, index types.Builde
 	}
 	balance := s.Builders[index].Balance
 	return balance >= minBalance && balance-minBalance >= amount, nil
+}
+
+// BuilderBidLimit returns the number of bids that a builder may submit for each slot and parent.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#new-get_builder_bid_limit
+func BuilderBidLimit(s *izar.BeaconState, index types.BuilderIndex) (uint64, error) {
+	pending, err := getPendingBalanceToWithdrawForBuilder(s, index)
+	if err != nil {
+		return 0, err
+	}
+	const ethToGwei = 1_000_000_000
+	balance := s.Builders[index].Balance
+	return uint64(balance-min(balance, pending)) / ethToGwei, nil
+}
+
+var domainProposerPreferences = [4]byte{0x0d, 0x00, 0x00, 0x00}
+
+// VerifyProposerPreferencesSignature verifies the signature of preferences for a slot of epoch. The
+// proposer signs them ahead, so the fork is that epoch's, not the state's.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/p2p-interface.md#modified-proposer_preferences
+func VerifyProposerPreferencesSignature(c *types.Config, s *izar.BeaconState, signed *izar.SignedProposerPreferences,
+	verify SignatureVerifier) error {
+	root, err := c.SSZ().HashTreeRoot(&signed.Message)
+	if err != nil {
+		return err
+	}
+	version := c.ComputeForkVersion(ComputeEpochAtSlot(c, signed.Message.ProposalSlot))
+	domain := computeDomain(domainProposerPreferences, version, s.GenesisValidatorsRoot)
+	return verify(s.Validators[signed.Message.ValidatorIndex].Pubkey, computeSigningRoot(root, domain), signed.Signature)
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-get_index_for_new_builder

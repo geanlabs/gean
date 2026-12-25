@@ -226,12 +226,12 @@ func ProcessSlashingsReset(c *types.Config, s *izar.BeaconState) error {
 func ProcessRandaoMixesReset(c *types.Config, s *izar.BeaconState) error {
 	currentEpoch := getCurrentEpoch(c, s)
 	nextEpoch := uint64(currentEpoch) + 1
-	s.RandaoMixes[nextEpoch%c.EpochsPerHistoricalVector] = getRandaoMix(c, s, currentEpoch)
+	s.RandaoMixes[nextEpoch%c.EpochsPerHistoricalVector] = GetRandaoMix(c, s, currentEpoch)
 	return nil
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#get_randao_mix
-func getRandaoMix(c *types.Config, s *izar.BeaconState, epoch types.Epoch) [32]byte {
+func GetRandaoMix(c *types.Config, s *izar.BeaconState, epoch types.Epoch) [32]byte {
 	return s.RandaoMixes[uint64(epoch)%c.EpochsPerHistoricalVector]
 }
 
@@ -243,7 +243,7 @@ var (
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#get_seed
 func getSeed(c *types.Config, s *izar.BeaconState, epoch types.Epoch, domain [4]byte) [32]byte {
 	// Adding EPOCHS_PER_HISTORICAL_VECTOR keeps the subtraction from underflowing near genesis.
-	mix := getRandaoMix(c, s, epoch+types.Epoch(c.EpochsPerHistoricalVector-c.MinSeedLookahead-1))
+	mix := GetRandaoMix(c, s, epoch+types.Epoch(c.EpochsPerHistoricalVector-c.MinSeedLookahead-1))
 	var input [4 + 8 + 32]byte
 	copy(input[:4], domain[:])
 	binary.LittleEndian.PutUint64(input[4:12], uint64(epoch))
@@ -369,7 +369,12 @@ func getDomain(s *izar.BeaconState, domainType [4]byte, epoch types.Epoch) types
 	if epoch < s.Fork.Epoch {
 		version = s.Fork.PreviousVersion
 	}
-	root := types.ComputeForkDataRoot(version, s.GenesisValidatorsRoot)
+	return computeDomain(domainType, version, s.GenesisValidatorsRoot)
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#compute_domain
+func computeDomain(domainType [4]byte, version types.Version, genesisValidatorsRoot types.Root) types.Domain {
+	root := types.ComputeForkDataRoot(version, genesisValidatorsRoot)
 	var domain types.Domain
 	copy(domain[:4], domainType[:])
 	copy(domain[4:], root[:28])
@@ -439,13 +444,33 @@ func IsSlashableAttestationData(data1, data2 *izar.AttestationData) bool {
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#attester-slashings
 func ProcessAttesterSlashing(c *types.Config, s *izar.BeaconState, slashing *izar.AttesterSlashing, verify SignatureVerifier) error {
+	slashable, err := CheckAttesterSlashing(c, s, slashing)
+	if err != nil {
+		return err
+	}
+	if err := VerifyAttesterSlashingSignatures(c, s, slashing, verify); err != nil {
+		return err
+	}
+	for _, index := range slashable {
+		if err := slashValidator(c, s, index); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// CheckAttesterSlashing makes process_attester_slashing's checks that need no signature, and returns
+// the validators it slashes.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#attester-slashings
+func CheckAttesterSlashing(c *types.Config, s *izar.BeaconState, slashing *izar.AttesterSlashing) ([]types.ValidatorIndex, error) {
 	attestation1, attestation2 := &slashing.Attestation1, &slashing.Attestation2
 	if !IsSlashableAttestationData(&attestation1.Data, &attestation2.Data) {
-		return errors.New("attester slashing's votes do not conflict")
+		return nil, errors.New("attester slashing's votes do not conflict")
 	}
 	for _, attestation := range []*izar.IndexedAttestation{attestation1, attestation2} {
 		if err := CheckIndexedAttestation(s, attestation); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	epoch := getCurrentEpoch(c, s)
@@ -457,16 +482,19 @@ func ProcessAttesterSlashing(c *types.Config, s *izar.BeaconState, slashing *iza
 		}
 	}
 	if len(slashable) == 0 {
-		return errors.New("attester slashing slashes no validator")
+		return nil, errors.New("attester slashing slashes no validator")
 	}
-	// The signatures cost the most, so they come last.
-	for _, attestation := range []*izar.IndexedAttestation{attestation1, attestation2} {
+	return slashable, nil
+}
+
+// VerifyAttesterSlashingSignatures verifies the signatures of a slashing that CheckAttesterSlashing
+// accepted.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#attester-slashings
+func VerifyAttesterSlashingSignatures(c *types.Config, s *izar.BeaconState, slashing *izar.AttesterSlashing,
+	verify SignatureVerifier) error {
+	for _, attestation := range []*izar.IndexedAttestation{&slashing.Attestation1, &slashing.Attestation2} {
 		if err := VerifyAttestationSignatures(c, s, attestation, verify); err != nil {
-			return err
-		}
-	}
-	for _, index := range slashable {
-		if err := slashValidator(c, s, index); err != nil {
 			return err
 		}
 	}
@@ -478,6 +506,13 @@ func ProcessAttesterSlashing(c *types.Config, s *izar.BeaconState, slashing *iza
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fork-choice.md#compute_shuffling_dependent_slot
 func ComputeShufflingDependentSlot(c *types.Config, epoch types.Epoch) types.Slot {
-	start := ComputeStartSlotAtEpoch(c, epoch-min(epoch, types.Epoch(c.MinSeedLookahead)))
+	start := ComputeShufflingLookaheadStartSlot(c, epoch)
 	return start - min(start, 1)
+}
+
+// ComputeShufflingLookaheadStartSlot returns the slot from which the shuffling of epoch is known.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fork-choice.md#compute_shuffling_lookahead_start_slot
+func ComputeShufflingLookaheadStartSlot(c *types.Config, epoch types.Epoch) types.Slot {
+	return ComputeStartSlotAtEpoch(c, epoch-min(epoch, types.Epoch(c.MinSeedLookahead)))
 }

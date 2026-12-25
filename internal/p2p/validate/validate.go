@@ -1,0 +1,204 @@
+// Package validate decides which gossip messages gean passes on: the validate_*_gossip functions of
+// the p2p specification.
+//
+// Each topic has a method that makes the cheap checks, on the goroutine that owns the chain, and
+// returns the expensive ones for another goroutine to make.
+package validate
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+
+	"github.com/geanlabs/gean/internal/forkchoice"
+	"github.com/geanlabs/gean/internal/importer"
+	transition "github.com/geanlabs/gean/internal/transition/izar"
+	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/izar"
+)
+
+// Pending is a message that passed the cheap checks.
+type Pending struct {
+	// Verify makes the checks that are left: signatures, proofs and hashes. It reads nothing that
+	// changes, so any goroutine may call it. A message it fails is rejected.
+	Verify func() error
+	// Accept records a message that passed Verify, on the goroutine that owns the chain. It returns an
+	// error, for which the message is ignored, if another took its place meanwhile.
+	Accept func() error
+}
+
+// rejection is the error of a message that no honest peer passes on. Any other error is of one that is
+// only to be ignored.
+type rejection struct{ error }
+
+func (r rejection) Unwrap() error { return r.error }
+
+func reject(format string, args ...any) error { return rejection{fmt.Errorf(format, args...)} }
+
+// Rejected reports whether an error from this package is the fault of the peer that sent the message.
+func Rejected(err error) bool {
+	var r rejection
+	return errors.As(err, &r)
+}
+
+var errSeen = errors.New("not the first of its kind")
+
+type (
+	proposal struct {
+		slot     types.Slot
+		proposer types.ValidatorIndex
+	}
+	epochVote struct {
+		epoch types.Epoch
+		voter types.ValidatorIndex
+	}
+	slotVote struct {
+		slot  types.Slot
+		voter types.ValidatorIndex
+	}
+	blockColumn struct {
+		block  types.Root
+		column types.ColumnIndex
+	}
+	bidParent struct {
+		slot  types.Slot
+		hash  types.Hash32
+		block types.Root
+	}
+	builderBids struct {
+		bidParent
+		builder types.BuilderIndex
+	}
+	knownPayload struct {
+		slot     types.Slot
+		gasLimit uint64
+	}
+	slotCommittees struct {
+		state   *izar.BeaconState
+		slot    types.Slot
+		members [][]types.ValidatorIndex
+	}
+	preferencesKey struct {
+		slot      types.Slot
+		dependent types.Root
+	}
+)
+
+// Checker checks gossip against the chain, and remembers what it accepted. It is not safe for
+// concurrent use.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#modified-seen
+type Checker struct {
+	config *types.Config
+	chain  *importer.Importer
+	verify transition.SignatureVerifier
+	// committees is of the last attestation.
+	committees slotCommittees
+
+	blocks              map[proposal]bool
+	envelopes           map[types.Root]bool
+	payloads            map[types.Hash32]knownPayload
+	columns             map[blockColumn]bool
+	attestations        map[epochVote]bool
+	payloadAttestations map[slotVote]bool
+	bidCounts           map[builderBids]uint64
+	bestBids            map[bidParent]types.Gwei
+	preferences         map[preferencesKey]*izar.ProposerPreferences
+	slashedProposers    map[types.ValidatorIndex]bool
+	slashedAttesters    map[types.ValidatorIndex]bool
+}
+
+// New returns a checker that has seen nothing.
+func New(c *types.Config, chain *importer.Importer, verify transition.SignatureVerifier) *Checker {
+	return &Checker{
+		config:              c,
+		chain:               chain,
+		verify:              verify,
+		blocks:              map[proposal]bool{},
+		envelopes:           map[types.Root]bool{},
+		payloads:            map[types.Hash32]knownPayload{},
+		columns:             map[blockColumn]bool{},
+		attestations:        map[epochVote]bool{},
+		payloadAttestations: map[slotVote]bool{},
+		bidCounts:           map[builderBids]uint64{},
+		bestBids:            map[bidParent]types.Gwei{},
+		preferences:         map[preferencesKey]*izar.ProposerPreferences{},
+		slashedProposers:    map[types.ValidatorIndex]bool{},
+		slashedAttesters:    map[types.ValidatorIndex]bool{},
+	}
+}
+
+// Prune forgets messages that the checks now ignore for their age. It is called once a slot.
+func (c *Checker) Prune() {
+	store := c.chain.ForkChoice()
+	slot := store.CurrentSlot()
+	finalized := transition.ComputeStartSlotAtEpoch(c.config, store.Finalized().Epoch)
+	epoch := transition.ComputeEpochAtSlot(c.config, slot)
+	// The clock disparity lets a message in for one slot or epoch more than its rule names.
+	old := func(s types.Slot) bool { return s+2 < slot }
+	maps.DeleteFunc(c.blocks, func(k proposal, _ bool) bool { return k.slot <= finalized })
+	maps.DeleteFunc(c.envelopes, func(root types.Root, _ bool) bool { return !store.Contains(root) })
+	// The next bid may still build on the finalized block's payload, however old that is.
+	last, _ := store.ExecutionHash(forkchoice.Node{Root: store.Finalized().Root, Status: forkchoice.Empty})
+	maps.DeleteFunc(c.payloads, func(hash types.Hash32, p knownPayload) bool { return p.slot < finalized && hash != last })
+	maps.DeleteFunc(c.columns, func(k blockColumn, _ bool) bool { return !store.Contains(k.block) })
+	maps.DeleteFunc(c.attestations, func(k epochVote, _ bool) bool { return k.epoch+2 < epoch })
+	maps.DeleteFunc(c.payloadAttestations, func(k slotVote, _ bool) bool { return old(k.slot) })
+	maps.DeleteFunc(c.bidCounts, func(k builderBids, _ uint64) bool { return old(k.slot) })
+	maps.DeleteFunc(c.bestBids, func(k bidParent, _ types.Gwei) bool { return old(k.slot) })
+	maps.DeleteFunc(c.preferences, func(k preferencesKey, _ *izar.ProposerPreferences) bool { return old(k.slot) })
+}
+
+// mark records key in a set of what was seen, unless it is there.
+func mark[K comparable](seen map[K]bool, key K) error {
+	if seen[key] {
+		return errSeen
+	}
+	seen[key] = true
+	return nil
+}
+
+// hasStarted reports whether slot is no future slot at a Unix time in milliseconds. This and the
+// functions below allow for the clocks of two nodes to differ.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/p2p-interface.md#is_future_slot
+func (c *Checker) hasStarted(slot types.Slot, nowMs uint64) bool {
+	now, genesis := nowMs+c.config.MaximumGossipClockDisparity, c.chain.ForkChoice().SlotStartMs(0)
+	// Comparing slots, not times, keeps a slot from the network from overflowing.
+	return now >= genesis && uint64(slot) <= (now-genesis)/c.config.SlotDurationMs
+}
+
+// within reports whether the time is in one of count slots from first on.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/p2p-interface.md#is_within_slot_range
+func (c *Checker) within(first types.Slot, count, nowMs uint64) bool {
+	if !c.hasStarted(first, nowMs) {
+		return false
+	}
+	end := c.chain.ForkChoice().SlotStartMs(first + types.Slot(count))
+	return nowMs <= end+c.config.MaximumGossipClockDisparity
+}
+
+// block returns the post state of a block that a message names.
+func (c *Checker) block(root types.Root) (*izar.BeaconState, error) {
+	if c.chain.Invalid(root) {
+		return nil, reject("block %x is invalid", root)
+	}
+	s := c.chain.State(root)
+	if s == nil {
+		return nil, fmt.Errorf("block %x is not known", root)
+	}
+	return s, nil
+}
+
+// head returns the post state of the head.
+func (c *Checker) head() *izar.BeaconState {
+	return c.chain.State(c.chain.ForkChoice().Head().Root)
+}
+
+// onFinalized reports whether a block descends from the finalized one.
+func (c *Checker) onFinalized(root types.Root) bool {
+	finalized := c.chain.ForkChoice().Finalized()
+	at, err := c.chain.ForkChoice().CheckpointRoot(root, finalized.Epoch)
+	return err == nil && at == finalized.Root
+}

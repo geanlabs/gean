@@ -66,6 +66,12 @@ func TestGeth(t *testing.T) {
 		if status, err := client.NewPayload(ctx, &wrong); err != nil || status.Validity != Invalid {
 			t.Errorf("slot %d: a payload that is not its hash's: %+v, %v", slot, status, err)
 		}
+		envelope := &izar.ExecutionPayloadEnvelope{
+			Payload: *payload, ParentBeaconBlockRoot: request.ParentBeaconBlockRoot, ExecutionRequests: built.Requests,
+		}
+		if hash, err := BlockHash(client.config, envelope); err != nil || hash != payload.BlockHash {
+			t.Errorf("slot %d: block hash %x, %v, want %x", slot, hash, err, payload.BlockHash)
+		}
 		if status, err := client.NewPayload(ctx, request); err != nil || status.Validity != Valid {
 			t.Fatalf("slot %d: %+v, %v", slot, status, err)
 		}
