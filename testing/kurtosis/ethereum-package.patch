@@ -28,10 +28,10 @@ index 085b7c0..2c32d90 100644
      all_snooper_el_engine_contexts = []
 diff --git a/src/cl/gean/gean_launcher.star b/src/cl/gean/gean_launcher.star
 new file mode 100644
-index 0000000..2fcfe18
+index 0000000..6602819
 --- /dev/null
 +++ b/src/cl/gean/gean_launcher.star
-@@ -0,0 +1,266 @@
+@@ -0,0 +1,268 @@
 +shared_utils = import_module("../../shared_utils/shared_utils.star")
 +cl_context = import_module("../../cl/cl_context.star")
 +cl_node_ready_conditions = import_module("../../cl/cl_node_ready_conditions.star")
@@ -94,6 +94,7 @@ index 0000000..2fcfe18
 +            {
 +                constants.TCP_DISCOVERY_PORT_ID: public_ports_for_component[4],
 +                constants.UDP_DISCOVERY_PORT_ID: public_ports_for_component[0],
++                constants.QUIC_DISCOVERY_PORT_ID: public_ports_for_component[4],
 +                constants.HTTP_PORT_ID: public_ports_for_component[1],
 +                constants.METRICS_PORT_ID: public_ports_for_component[2],
 +            }
@@ -113,6 +114,7 @@ index 0000000..2fcfe18
 +    used_port_assignments = {
 +        constants.TCP_DISCOVERY_PORT_ID: libp2p_port,
 +        constants.UDP_DISCOVERY_PORT_ID: discovery_port,
++        constants.QUIC_DISCOVERY_PORT_ID: libp2p_port,
 +        constants.HTTP_PORT_ID: BEACON_HTTP_PORT_NUM,
 +        constants.METRICS_PORT_ID: BEACON_METRICS_PORT_NUM,
 +    }

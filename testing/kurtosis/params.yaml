@@ -1,23 +1,33 @@
-# Each client has a third of the validators, so nothing is finalized unless all of them attest.
+# gean's beacon node and validator client run together, and each with another client's counterpart.
 participants:
   - cl_type: lighthouse
     cl_image: ethpandaops/lighthouse:orb-devnet-1-fbd087d
+    vc_type: gean
+    vc_image: gean:ci
     el_type: geth
     el_image: ethpandaops/geth:hegota-devnet-1-137e737
-    validator_count: 32
+    validator_count: 24
     supernode: true
   - cl_type: gean
     cl_image: gean:ci
     el_type: geth
     el_image: ethpandaops/geth:hegota-devnet-1-137e737
-    validator_count: 32
+    validator_count: 24
     supernode: true
   - cl_type: prysm
     cl_image: ethpandaops/prysm-beacon-chain:orb-devnet-1-minimal-940976c
     vc_image: ethpandaops/prysm-validator:orb-devnet-1-minimal-940976c
     el_type: geth
     el_image: ethpandaops/geth:hegota-devnet-1-137e737
-    validator_count: 32
+    validator_count: 24
+    supernode: true
+  - cl_type: gean
+    cl_image: gean:ci
+    vc_type: prysm
+    vc_image: ethpandaops/prysm-validator:orb-devnet-1-minimal-940976c
+    el_type: geth
+    el_image: ethpandaops/geth:hegota-devnet-1-137e737
+    validator_count: 24
     supernode: true
 
 network_params:

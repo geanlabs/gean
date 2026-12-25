@@ -15,8 +15,8 @@ import (
 
 const (
 	slotsPerEpoch = 8
-	// validatorsEach is how many validators each client has, in the order of BEACON_NODES.
-	validatorsEach = 32
+	// validatorsEach is how many validators each node has, in the order of BEACON_NODES.
+	validatorsEach = 24
 	wantFinalized  = 5
 )
 
@@ -49,7 +49,7 @@ type header struct {
 	} `json:"header"`
 }
 
-// The clients finalize one chain, with blocks of each of them.
+// The nodes finalize one chain, with blocks of the validators of each.
 func TestNetworkFinalizes(t *testing.T) {
 	var names, urls []string
 	for node := range strings.SplitSeq(os.Getenv("BEACON_NODES"), ",") {
@@ -75,7 +75,7 @@ func TestNetworkFinalizes(t *testing.T) {
 		time.Sleep(15 * time.Second)
 	}
 
-	proposed := make([]int, len(urls))
+	proposed, empty := make([]int, len(urls)), 0
 	for slot := 1; slot <= wantFinalized*slotsPerEpoch; slot++ {
 		var first header
 		for i, url := range urls {
@@ -91,9 +91,13 @@ func TestNetworkFinalizes(t *testing.T) {
 		}
 		if first.Root == "" {
 			t.Logf("slot %d has no block", slot)
+			empty++
 			continue
 		}
 		proposed[first.Header.Message.Proposer/validatorsEach]++
+	}
+	if empty > wantFinalized*slotsPerEpoch/8 {
+		t.Errorf("%d of %d slots have no block", empty, wantFinalized*slotsPerEpoch)
 	}
 	for i, n := range proposed {
 		t.Logf("%s proposed %d of %d blocks", names[i], n, wantFinalized*slotsPerEpoch)
