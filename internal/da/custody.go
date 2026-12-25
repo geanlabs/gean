@@ -9,7 +9,7 @@ import (
 	"slices"
 
 	"github.com/geanlabs/gean/internal/types"
-	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 // NumberOfColumns is CELLS_PER_EXT_BLOB, which both presets share.
@@ -87,12 +87,10 @@ func SampledColumns(c *types.Config, nodeID [32]byte, custodyGroupCount uint64) 
 // to it. The state is the latest finalized one.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/validator.md#validator-custody
-func ValidatorsCustodyRequirement(c *types.Config, s *izar.BeaconState, indices []types.ValidatorIndex) uint64 {
+func ValidatorsCustodyRequirement(c *types.Config, s *versioned.State, indices []types.ValidatorIndex) uint64 {
 	total := types.Gwei(0)
 	for _, index := range indices {
-		if uint64(index) < uint64(len(s.Validators)) {
-			total += s.Validators[index].EffectiveBalance
-		}
+		total += s.EffectiveBalance(index)
 	}
 	return min(max(uint64(total/c.BalancePerAdditionalCustodyGroup), c.ValidatorCustodyRequirement), c.NumberOfCustodyGroups)
 }

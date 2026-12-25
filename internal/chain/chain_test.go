@@ -215,8 +215,8 @@ func (n *testNode) waitForHead(b *testchain.Block) {
 func (n *testNode) importAll(blocks ...*testchain.Block) {
 	n.t.Helper()
 	for _, b := range blocks {
-		if err := errors.Join(n.ImportBlock(n.t.Context(), b.Signed), n.AddColumns(n.t.Context(), b.Columns),
-			n.ImportPayload(n.t.Context(), b.Envelope)); err != nil {
+		if err := errors.Join(n.ImportBlock(n.t.Context(), &versioned.Block{Izar: b.Signed}), n.AddColumns(n.t.Context(), b.Columns),
+			n.ImportPayload(n.t.Context(), &versioned.Envelope{Izar: b.Envelope})); err != nil {
 			n.t.Fatal(err)
 		}
 	}
@@ -302,7 +302,7 @@ func TestColumnsOfTheExecutionClient(t *testing.T) {
 					return err == nil && ssz != nil
 				})
 			}
-			if err := n.ImportPayload(t.Context(), b.Envelope); err != nil {
+			if err := n.ImportPayload(t.Context(), &versioned.Envelope{Izar: b.Envelope}); err != nil {
 				t.Fatal(err)
 			}
 			if ssz, err := n.Store.EncodedColumn(1, b.Root, 4); err != nil || ssz != nil {
@@ -320,33 +320,33 @@ func TestExecutionClient(t *testing.T) {
 
 	// A payload waits while the execution client is away.
 	n.engine.set(func() { n.engine.down = true })
-	if err := n.ImportBlock(t.Context(), chain[1].Signed); err != nil {
+	if err := n.ImportBlock(t.Context(), &versioned.Block{Izar: chain[1].Signed}); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
-	if err := n.ImportPayload(ctx, chain[1].Envelope); !errors.Is(err, context.DeadlineExceeded) {
+	if err := n.ImportPayload(ctx, &versioned.Envelope{Izar: chain[1].Envelope}); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("imported a payload that nobody judged: %v", err)
 	}
 	n.engine.set(func() { n.engine.down = false })
 	n.clock.Advance(time.Duration(n.Config.SlotDurationMs) * time.Millisecond)
-	if err := n.ImportPayload(t.Context(), chain[1].Envelope); err != nil {
+	if err := n.ImportPayload(t.Context(), &versioned.Envelope{Izar: chain[1].Envelope}); err != nil {
 		t.Fatal(err)
 	}
 
 	// The chain goes on without an invalid payload.
 	bad := blocks.Build(chain[1], 3, testchain.Options{})
 	n.engine.set(func() { n.engine.invalid[bad.Envelope.Message.Payload.BlockHash] = true })
-	if err := n.ImportBlock(t.Context(), bad.Signed); err != nil {
+	if err := n.ImportBlock(t.Context(), &versioned.Block{Izar: bad.Signed}); err != nil {
 		t.Fatal(err)
 	}
-	if err := n.ImportPayload(t.Context(), bad.Envelope); err == nil {
+	if err := n.ImportPayload(t.Context(), &versioned.Envelope{Izar: bad.Envelope}); err == nil {
 		t.Fatal("imported an invalid payload")
 	}
 	forged := *bad.Envelope
 	forged.Message.Payload.StateRoot[0]++
 	n.engine.set(func() { clear(n.engine.invalid) })
-	if err := n.ImportPayload(t.Context(), &forged); err == nil {
+	if err := n.ImportPayload(t.Context(), &versioned.Envelope{Izar: &forged}); err == nil {
 		t.Fatal("imported a payload that its hash is not of")
 	}
 	n.importAll(blocks.Build(bad, 4, testchain.Options{Empty: true}))

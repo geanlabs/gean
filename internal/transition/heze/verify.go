@@ -70,7 +70,7 @@ func VerifyIndexedAttestation(c *types.Config, s *heze.BeaconState, attestation 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-get_ptc
 func PTC(c *types.Config, s *heze.BeaconState, slot types.Slot) ([]types.ValidatorIndex, bool) {
 	epoch, current := computeEpochAtSlot(c, slot), getCurrentEpoch(c, s)
-	if epoch < c.ForkEpoch(types.Gloas) || epoch+1 < current || epoch > current+1 {
+	if c.ForkAt(epoch) < types.Gloas || epoch+1 < current || epoch > current+1 {
 		return nil, false
 	}
 	return s.PTCWindow[uint64(epoch+1-current)*c.SlotsPerEpoch+uint64(slot)%c.SlotsPerEpoch], true
@@ -110,4 +110,26 @@ func VerifyExecutionPayloadEnvelope(c *types.Config, s *heze.BeaconState, envelo
 		return fmt.Errorf("unknown builder %d", index)
 	}
 	return verify([]types.BLSPubkey{key}, signingRoot(root, getDomain(s, domainBeaconBuilder, getCurrentEpoch(c, s))), signature)
+}
+
+// VerifyBackfilledEnvelope verifies the signature of the envelope of a block from before the node's first state, given its
+// root, if a later state has the signer's key.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#executionpayloadenvelopesbyrange-v1
+func VerifyBackfilledEnvelope(c *types.Config, s *heze.BeaconState, slot types.Slot, proposer types.ValidatorIndex, builder types.BuilderIndex,
+	root types.Root, signature types.BLSSignature, verify SignatureVerifier) error {
+	epoch := computeEpochAtSlot(c, slot)
+	var key types.BLSPubkey
+	switch {
+	case builder == builderIndexSelfBuild:
+		if uint64(proposer) >= uint64(len(s.Validators)) {
+			return fmt.Errorf("unknown proposer %d", proposer)
+		}
+		key = s.Validators[proposer].Pubkey
+	case uint64(builder) < uint64(len(s.Builders)) && s.Builders[builder].DepositEpoch < epoch:
+		key = s.Builders[builder].Pubkey
+	default:
+		return nil
+	}
+	return verify([]types.BLSPubkey{key}, signingRoot(root, domainAt(c, s, domainBeaconBuilder, epoch)), signature)
 }

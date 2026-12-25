@@ -6,6 +6,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/geanlabs/gean/internal/telemetry"
+	"github.com/geanlabs/gean/internal/types/versioned"
 	"github.com/geanlabs/gean/testing/testchain"
 	"github.com/geanlabs/gean/testing/testcollector"
 )
@@ -32,13 +33,13 @@ func TestRefusedObjectsAreMeasured(t *testing.T) {
 	bad := *b.Envelope
 	bad.Message.BuilderIndex++
 	refused := make(chan error, 1)
-	n.post(func() { n.importPayload(&bad, func(err error) { refused <- err }) })
+	n.post(func() { n.importPayload(&versioned.Envelope{Izar: &bad}, func(err error) { refused <- err }) })
 	if err := <-refused; err == nil {
 		t.Error("imported a payload of another builder")
 	}
 	wrong := *b.Signed
 	wrong.Message.StateRoot[0] ^= 1
-	if err := n.ImportBlock(t.Context(), &wrong); err == nil {
+	if err := n.ImportBlock(t.Context(), &versioned.Block{Izar: &wrong}); err == nil {
 		t.Error("imported a block with another state root")
 	}
 	recorder.Close()

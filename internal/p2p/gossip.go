@@ -323,7 +323,7 @@ func (g *Gossip) publish(ctx context.Context, message any, publication *telemetr
 	case *izar.SignedBeaconBlock:
 		name, slot = blockTopic, m.Message.Slot
 	case *izar.SignedExecutionPayloadEnvelope:
-		name, slot = envelopeTopic, envelopeSlot(m)
+		name, slot = envelopeTopic, types.Slot(m.Message.Payload.SlotNumber)
 	case *izar.DataColumnSidecar:
 		name, slot = columnTopic(uint64(m.Index)%g.config.DataColumnSidecarSubnetCount), m.Slot
 	case *izar.SingleAttestation:

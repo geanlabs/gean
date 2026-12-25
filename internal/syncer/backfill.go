@@ -10,8 +10,8 @@ import (
 	"github.com/geanlabs/gean/internal/p2p"
 	"github.com/geanlabs/gean/internal/store"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
+	"github.com/geanlabs/gean/internal/transition/rules"
 	"github.com/geanlabs/gean/internal/types"
-	"github.com/geanlabs/gean/internal/types/izar"
 	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
@@ -42,7 +42,13 @@ func (s *Syncer) backfill() {
 // firstServed returns the first slot that peers may ask for blocks of.
 func (s *Syncer) firstServed() types.Slot {
 	now := transition.ComputeEpochAtSlot(s.config, s.chain.CurrentSlot())
-	return transition.ComputeStartSlotAtEpoch(s.config, now-min(now, s.config.MinEpochsForBlockRequests()))
+	return max(transition.ComputeStartSlotAtEpoch(s.config, now-min(now, s.config.MinEpochsForBlockRequests())), s.firstKnown())
+}
+
+// firstKnown returns the first slot whose blocks gean can read. A network may go without Gloas.
+func (s *Syncer) firstKnown() types.Slot {
+	return transition.ComputeStartSlotAtEpoch(s.config,
+		min(s.config.ForkEpoch(types.Gloas), s.config.ForkEpoch(types.Heze), s.config.ForkEpoch(types.Izar)))
 }
 
 // backfillBefore fetches the last blocks before the oldest one.
@@ -52,13 +58,13 @@ func (s *Syncer) backfillBefore(oldest store.Entry) error {
 	// to find does.
 	first := s.firstServed()
 	for start := oldest.Slot; ; {
-		if start == 0 {
+		if start == s.firstKnown() {
 			return fmt.Errorf("%w: no block before slot %d", errNoPeer, oldest.Slot)
 		}
 		if start > first {
 			start -= min(start-first, window)
 		} else {
-			start -= min(start, window)
+			start -= min(start-s.firstKnown(), window)
 		}
 		p, ok := s.pick(func(p *p2p.Peer) bool { return p.Status.EarliestAvailableSlot <= start })
 		if !ok {
@@ -95,17 +101,17 @@ func (s *Syncer) verifyAncients(g *segment, oldest store.Entry) ([]store.Ancient
 	parentHash := oldest.ParentHash
 	for n, block := range slices.Backward(g.blocks) {
 		root := g.roots[n]
-		bid := &block.Message.Body.SignedExecutionPayloadBid.Message
-		ancient := store.Ancient{Root: root, Block: &versioned.Block{Izar: block}}
+		bid := block.Bid()
+		ancient := store.Ancient{Root: root, Block: block}
 		if parentHash == bid.BlockHash {
 			envelope := g.envelopes[root]
 			if envelope == nil {
-				return nil, fmt.Errorf("peer lacks the payload of slot %d", block.Message.Slot)
+				return nil, fmt.Errorf("peer lacks the payload of slot %d", block.Slot())
 			}
-			if err := s.verifyAncientPayload(state, &block.Message, envelope); err != nil {
-				return nil, fmt.Errorf("%w: payload of slot %d: %w", p2p.ErrBadResponse, block.Message.Slot, err)
+			if err := s.verifyAncientPayload(state, block, envelope); err != nil {
+				return nil, fmt.Errorf("%w: payload of slot %d: %w", p2p.ErrBadResponse, block.Slot(), err)
 			}
-			ancient.Envelope, ancient.Columns = &versioned.Envelope{Izar: envelope}, g.columns[root]
+			ancient.Envelope, ancient.Columns = envelope, g.columns[root]
 		}
 		ancients = append(ancients, ancient)
 		parentHash = bid.ParentBlockHash
@@ -113,16 +119,17 @@ func (s *Syncer) verifyAncients(g *segment, oldest store.Entry) ([]store.Ancient
 	return ancients, nil
 }
 
-func (s *Syncer) verifyAncientPayload(state *izar.BeaconState, block *izar.BeaconBlock, signed *izar.SignedExecutionPayloadEnvelope) error {
-	if err := transition.CheckBackfilledEnvelope(s.config, block, &signed.Message); err != nil {
+func (s *Syncer) verifyAncientPayload(state *versioned.State, block *versioned.Block, envelope *versioned.Envelope) error {
+	i := s.chain.Importer
+	if err := i.Rules().CheckBackfilledEnvelope(state, block, envelope, rules.Verifiers{BLS: i.VerifyBLS, XMSS: i.Verify}); err != nil {
 		return err
 	}
-	hash, err := execution.BlockHash(s.config, &signed.Message)
+	hash, err := execution.BlockHash(s.config, envelope.Message())
 	if err != nil {
 		return err
 	}
-	if hash != signed.Message.Payload.BlockHash {
+	if hash != envelope.Message().Payload.BlockHash {
 		return fmt.Errorf("its hash is %x", hash)
 	}
-	return transition.VerifyBackfilledEnvelopeSignature(s.config, state, block, signed, s.chain.Importer.Verify)
+	return nil
 }

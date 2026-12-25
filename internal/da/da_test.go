@@ -10,6 +10,7 @@ import (
 
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 func testConfig(t *testing.T) *types.Config {
@@ -182,7 +183,7 @@ func TestValidatorsCustodyRequirement(t *testing.T) {
 		indices []types.ValidatorIndex
 		want    uint64
 	}{{all[:1], 8}, {all[:9], 9}, {all, 128}, {[]types.ValidatorIndex{500}, 8}} {
-		if got := ValidatorsCustodyRequirement(c, s, tt.indices); got != tt.want {
+		if got := ValidatorsCustodyRequirement(c, &versioned.State{Izar: s}, tt.indices); got != tt.want {
 			t.Errorf("%d validators need %d groups, want %d", len(tt.indices), got, tt.want)
 		}
 	}

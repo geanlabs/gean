@@ -164,13 +164,26 @@ func TestValidatorsFinalize(t *testing.T) {
 	if slots := int(head.HeadSlot); len(imported) < slots*3/4 || payloads < slots*3/4 {
 		t.Errorf("%d blocks and %d payloads by slot %d", len(imported), payloads, head.HeadSlot)
 	}
-	block, err := st.Block(imported[head.HeadSlot])
-	if err != nil || block == nil {
-		t.Fatalf("head block %v, %v", block, err)
+	kept, attested := 0, 0
+	for slot, root := range imported {
+		block, err := st.Block(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if block == nil {
+			continue // Finality has dropped it, as it was off the chain.
+		}
+		kept++
+		body := &block.Izar.Message.Body
+		if body.Graffiti != cfg.Graffiti {
+			t.Errorf("slot %d has graffiti %x", slot, body.Graffiti)
+		}
+		if len(body.Attestations) > 0 {
+			attested++
+		}
 	}
-	body := &block.Izar.Message.Body
-	if body.Graffiti != cfg.Graffiti || len(body.Attestations) == 0 {
-		t.Errorf("graffiti %x and %d attestations", body.Graffiti, len(body.Attestations))
+	if kept < len(imported)*3/4 || attested < kept*3/4 {
+		t.Errorf("%d of %d blocks are kept, and %d have attestations", kept, len(imported), attested)
 	}
 	builds := engine.Builds()
 	if last := builds[len(builds)-1]; last.SuggestedFeeRecipient != cfg.FeeRecipient || last.TargetGasLimit != cfg.GasLimit {

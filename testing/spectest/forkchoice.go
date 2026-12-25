@@ -21,6 +21,7 @@ import (
 	"github.com/geanlabs/gean/internal/forkchoice"
 	"github.com/geanlabs/gean/internal/importer"
 	"github.com/geanlabs/gean/internal/store"
+	"github.com/geanlabs/gean/internal/transition/rules"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
@@ -109,9 +110,46 @@ func forkChoice(t *testing.T, c Case) {
 			t.Fatalf("step %d: err = %v, want valid %t", n, err, want)
 		}
 	}
+	checkBackfill(t, config, st, i, m)
 	// The states of the mainnet preset take long to store and compare, and show nothing more.
 	if c.Preset == "minimal" {
 		restart(t, config, st, i)
+	}
+}
+
+// checkBackfill checks the stored payloads as if the node had started at the head.
+func checkBackfill(t *testing.T, config *types.Config, st *store.Store, i *importer.Importer, m meta) {
+	t.Helper()
+	head, err := i.State(i.ForkChoice().Head().Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for root := range i.ForkChoice().Ancestors(i.ForkChoice().Head().Root) {
+		if !i.ForkChoice().PayloadVerified(root) {
+			continue
+		}
+		block, err1 := st.Block(root)
+		envelope, err2 := st.Envelope(root)
+		if err := errors.Join(err1, err2); err != nil {
+			t.Fatal(err)
+		}
+		if envelope == nil {
+			continue
+		}
+		if err := i.Rules().CheckBackfilledEnvelope(head, block, envelope, m.verifiers()); err != nil {
+			t.Errorf("backfilled payload of slot %d: %v", block.Slot(), err)
+		}
+		bad := errors.New("bad signature")
+		if err := i.Rules().CheckBackfilledEnvelope(head, block, envelope, rules.Verifiers{
+			BLS:  func([]types.BLSPubkey, types.Root, types.BLSSignature) error { return bad },
+			XMSS: func(xmss.PublicKey, xmss.Message, xmss.Signature) error { return bad },
+		}); !errors.Is(err, bad) {
+			t.Errorf("backfilled payload of slot %d with a bad signature: %v", block.Slot(), err)
+		}
+		block.Bid().ExecutionRequestsRoot[0] ^= 1
+		if err := i.Rules().CheckBackfilledEnvelope(head, block, envelope, m.verifiers()); err == nil {
+			t.Errorf("took the backfilled payload of slot %d with other requests", block.Slot())
+		}
 	}
 }
 
