@@ -29,7 +29,10 @@ import (
 type fixture struct {
 	t       *testing.T
 	config  *types.Config
+	chain   *testchain.Chain
 	blocks  []*testchain.Block
+	node    *chain.Chain
+	clock   *clock.Fake
 	handler http.Handler
 }
 
@@ -84,7 +87,8 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(h.Close)
-	return &fixture{t, c, list, Handler(Options{Chain: n, Host: h, Behind: func() bool { return false }, Version: "gean/test"})}
+	handler := Handler(Options{Chain: n, Host: h, Behind: func() bool { return false }, Version: "gean/test"})
+	return &fixture{t, c, blocks, list, n, now, handler}
 }
 
 func (f *fixture) do(method, path, accept, body string) *httptest.ResponseRecorder {

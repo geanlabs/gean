@@ -67,6 +67,16 @@ func Handler(o Options) http.Handler {
 		"GET /eth/v1/beacon/states/{state_id}/validator_balances":     a.validatorBalances,
 		"POST /eth/v1/beacon/states/{state_id}/validator_balances":    a.validatorBalances,
 		"GET /eth/v1/beacon/states/{state_id}/committees":             a.committees,
+
+		"GET /eth/v1/validator/duties/proposer/{epoch}":                         a.synced(a.proposerDuties),
+		"GET /eth/v2/validator/duties/proposer/{epoch}":                         a.synced(a.proposerDuties),
+		"POST /eth/v1/validator/duties/attester/{epoch}":                        a.synced(a.attesterDuties),
+		"POST /eth/v1/validator/duties/ptc/{epoch}":                             a.synced(a.ptcDuties),
+		"GET /eth/v1/validator/attestation_data":                                a.synced(a.attestationData),
+		"GET /eth/v1/validator/payload_attestation_data":                        a.synced(a.payloadAttestationData),
+		"POST /eth/v1/validator/prepare_beacon_proposer":                        a.prepareProposers,
+		"POST /eth/v4/validator/blocks/{slot}":                                  a.synced(a.produceBlock),
+		"GET /eth/v1/validator/execution_payload_envelopes/{slot}/{block_root}": a.madeEnvelope,
 	} {
 		mux.Handle(route, respond(handle))
 	}
@@ -84,7 +94,8 @@ type answer struct {
 	data any
 	meta map[string]any
 	// fork is set if the form of the data depends on it.
-	fork string
+	fork    string
+	headers map[string]string
 	// ssz returns the data in SSZ, for endpoints that have it.
 	ssz func() ([]byte, error)
 }
@@ -113,6 +124,9 @@ func respond(handle func(*http.Request) (*answer, error)) http.Handler {
 		if err != nil {
 			fail(w, err)
 			return
+		}
+		for name, value := range a.headers {
+			w.Header().Set(name, value)
 		}
 		if a.fork != "" {
 			w.Header().Set("Eth-Consensus-Version", a.fork)
@@ -151,6 +165,10 @@ func fail(w http.ResponseWriter, err error) {
 	case errors.As(err, &known):
 	case errors.Is(err, chain.ErrNoState):
 		known = httpError{http.StatusNotFound, err.Error()}
+	case errors.Is(err, chain.ErrCannotPropose), errors.Is(err, chain.ErrNoDuty):
+		known = httpError{http.StatusBadRequest, err.Error()}
+	case errors.Is(err, chain.ErrOptimistic):
+		known = httpError{http.StatusServiceUnavailable, err.Error()}
 	default:
 		logger.Warn(logger.API, "%v", err)
 		known = httpError{http.StatusInternalServerError, err.Error()}

@@ -72,6 +72,7 @@ type Config struct {
 	ConsolidationChurnLimitQuotient         uint64
 	SlotDurationMs                          uint64
 	AttestationDueBPSGloas                  uint64
+	PayloadDueBPS                           uint64
 	PayloadAttestationDueBPS                uint64
 	ProposerReorgCutoffBPS                  uint64
 	ProposerScoreBoost                      uint64
@@ -192,6 +193,7 @@ func ParseConfig(data []byte) (*Config, error) {
 		{"CONSOLIDATION_CHURN_LIMIT_QUOTIENT", &c.ConsolidationChurnLimitQuotient},
 		{"SLOT_DURATION_MS", &c.SlotDurationMs},
 		{"ATTESTATION_DUE_BPS_GLOAS", &c.AttestationDueBPSGloas},
+		{"PAYLOAD_DUE_BPS", &c.PayloadDueBPS},
 		{"PAYLOAD_ATTESTATION_DUE_BPS", &c.PayloadAttestationDueBPS},
 		{"PROPOSER_REORG_CUTOFF_BPS", &c.ProposerReorgCutoffBPS},
 		{"PROPOSER_SCORE_BOOST", &c.ProposerScoreBoost},

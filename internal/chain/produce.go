@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"sync"
 	"time"
@@ -28,6 +29,9 @@ const (
 // ErrCannotPropose is of a proposal that the chain, as it stands, has no place for.
 var ErrCannotPropose = errors.New("cannot propose")
 
+// ErrOptimistic is of a duty that would sign for payloads the execution client has yet to judge.
+var ErrOptimistic = errors.New("the execution client has yet to judge the chain's payloads")
+
 // PayloadPreference is what a proposer wants of its payloads.
 type PayloadPreference struct {
 	FeeRecipient types.ExecutionAddress
@@ -44,6 +48,8 @@ type proposals struct {
 	building sync.Mutex
 	// last is the payload that the execution client was last asked for.
 	last *build
+	// made has what was made for the last slots, by block. Its lock is mu.
+	made map[types.Root]*Produced
 }
 
 // build is a payload in the making.
@@ -105,7 +111,7 @@ func (c *Chain) propose(ctx context.Context, slot types.Slot) (*proposal, error)
 			return
 		}
 		if store.Optimistic(parent) {
-			refusal = fmt.Errorf("%w: the execution client has yet to judge the head's payload", ErrCannotPropose)
+			refusal = ErrOptimistic
 			return
 		}
 		p.parentRoot = parent.Root
@@ -226,12 +232,32 @@ func (c *Chain) Produce(ctx context.Context, slot types.Slot, reveal izar.VRFPro
 		return nil, err
 	}
 	produced, err := c.assemble(p, body, built)
-	if err != nil && len(body.ProposerSlashings)+len(body.AttesterSlashings)+len(body.Attestations) > 0 {
+	if err == nil {
+		c.keep(produced)
+		return produced, nil
+	}
+	if len(body.ProposerSlashings)+len(body.AttesterSlashings)+len(body.Attestations) > 0 {
 		// A block without operations is worth more than none.
 		logger.Error(logger.Chain, "a block of slot %d with its operations is invalid: %v", slot, err)
-		return c.assemble(p, izar.BeaconBlockBody{RandaoReveal: reveal, Graffiti: graffiti}, built)
+		if produced, err = c.assemble(p, izar.BeaconBlockBody{RandaoReveal: reveal, Graffiti: graffiti}, built); err == nil {
+			c.keep(produced)
+		}
 	}
 	return produced, err
+}
+
+func (c *Chain) keep(produced *Produced) {
+	c.proposals.mu.Lock()
+	defer c.proposals.mu.Unlock()
+	maps.DeleteFunc(c.proposals.made, func(_ types.Root, old *Produced) bool { return old.Block.Slot+1 < produced.Block.Slot })
+	c.proposals.made[produced.Envelope.BeaconBlockRoot] = produced
+}
+
+// Made returns what Produce returned for a block of the last slots, or nil.
+func (c *Chain) Made(block types.Root) *Produced {
+	c.proposals.mu.Lock()
+	defer c.proposals.mu.Unlock()
+	return c.proposals.made[block]
 }
 
 // assemble completes a block around a payload, and checks both as peers will.

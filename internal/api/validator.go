@@ -1,0 +1,308 @@
+package api
+
+import (
+	"encoding/hex"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/geanlabs/gean/internal/chain"
+	transition "github.com/geanlabs/gean/internal/transition/izar"
+	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/izar"
+)
+
+// synced refuses duties while the node catches up: it does not know the head.
+func (a *api) synced(handle func(*http.Request) (*answer, error)) func(*http.Request) (*answer, error) {
+	return func(r *http.Request) (*answer, error) {
+		if a.Behind() {
+			return nil, httpError{http.StatusServiceUnavailable, "the node is syncing"}
+		}
+		return handle(r)
+	}
+}
+
+// number reads an unsigned number that a request names.
+func number[T ~uint64](name, text string) (T, error) {
+	n, err := strconv.ParseUint(text, 10, 64)
+	if err != nil {
+		return 0, badRequest("invalid %s %q", name, text)
+	}
+	return T(n), nil
+}
+
+// hexBytes reads 0x and the digits of as many bytes as into has.
+func hexBytes(name, text string, into []byte) error {
+	digits, ok := strings.CutPrefix(text, "0x")
+	if ok && len(digits) == hex.EncodedLen(len(into)) {
+		if _, err := hex.Decode(into, []byte(digits)); err == nil {
+			return nil
+		}
+	}
+	return badRequest("%s is not 0x and %d bytes in hex", name, len(into))
+}
+
+// dutyEpoch returns the epoch of a duties request, a state that has them, and the answer without data.
+// The duties change if the block of the slot that dependent returns does.
+func (a *api) dutyEpoch(r *http.Request, dependent func(types.Epoch) types.Slot) (types.Epoch, *izar.BeaconState, *answer, error) {
+	epoch, err := number[types.Epoch]("epoch", r.PathValue("epoch"))
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	root, s, err := a.Chain.DutyState(r.Context(), epoch)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	if slot := dependent(epoch); slot < s.Slot {
+		root = s.BlockRoots[uint64(slot)%a.config.SlotsPerHistoricalRoot]
+	}
+	return epoch, s, &answer{meta: map[string]any{
+		"dependent_root": hexString(root[:]), "execution_optimistic": a.Chain.Summary().Optimistic,
+	}}, nil
+}
+
+func (a *api) shufflingSlot(epoch types.Epoch) types.Slot {
+	return transition.ComputeShufflingDependentSlot(a.config, epoch)
+}
+
+func duty(s *izar.BeaconState, validator types.ValidatorIndex, slot types.Slot) map[string]any {
+	return map[string]any{
+		"pubkey": hexString(s.Validators[validator].Pubkey[:]), "validator_index": decimal(validator), "slot": decimal(slot),
+	}
+}
+
+func (a *api) epochSlots(epoch types.Epoch) func(func(types.Slot) bool) {
+	return func(yield func(types.Slot) bool) {
+		start := transition.ComputeStartSlotAtEpoch(a.config, epoch)
+		for slot := start; slot < start+types.Slot(a.config.SlotsPerEpoch); slot++ {
+			if !yield(slot) {
+				return
+			}
+		}
+	}
+}
+
+func (a *api) proposerDuties(r *http.Request) (*answer, error) {
+	dependent := a.shufflingSlot
+	if strings.HasPrefix(r.URL.Path, "/eth/v1/") {
+		// The first version is from when an epoch's proposers were settled at its start.
+		dependent = func(epoch types.Epoch) types.Slot {
+			start := transition.ComputeStartSlotAtEpoch(a.config, epoch)
+			return start - min(start, 1)
+		}
+	}
+	epoch, s, out, err := a.dutyEpoch(r, dependent)
+	if err != nil {
+		return nil, err
+	}
+	list := []any{}
+	for slot := range a.epochSlots(epoch) {
+		proposer, ok := transition.ProposerAt(a.config, s, slot)
+		if !ok {
+			return nil, badRequest("the proposers of epoch %d are not known", epoch)
+		}
+		list = append(list, duty(s, proposer, slot))
+	}
+	out.data = list
+	return out, nil
+}
+
+// wantedValidators reads a body with a list of validator indices.
+func wantedValidators(r *http.Request) (map[types.ValidatorIndex]bool, error) {
+	var list []string
+	if err := body(r, &list); err != nil {
+		return nil, err
+	}
+	wanted := map[types.ValidatorIndex]bool{}
+	for _, text := range list {
+		index, err := number[types.ValidatorIndex]("validator index", text)
+		if err != nil {
+			return nil, err
+		}
+		wanted[index] = true
+	}
+	return wanted, nil
+}
+
+func (a *api) attesterDuties(r *http.Request) (*answer, error) {
+	wanted, err := wantedValidators(r)
+	if err != nil {
+		return nil, err
+	}
+	epoch, s, out, err := a.dutyEpoch(r, a.shufflingSlot)
+	if err != nil {
+		return nil, err
+	}
+	list := []any{}
+	for slot := range a.epochSlots(epoch) {
+		committees, err := transition.GetBeaconCommittees(a.config, s, slot)
+		if err != nil {
+			return nil, err
+		}
+		for index, committee := range committees {
+			for position, member := range committee {
+				if !wanted[member] {
+					continue
+				}
+				d := duty(s, member, slot)
+				d["committee_index"], d["committee_length"] = strconv.Itoa(index), strconv.Itoa(len(committee))
+				d["committees_at_slot"], d["validator_committee_index"] = strconv.Itoa(len(committees)), strconv.Itoa(position)
+				list = append(list, d)
+			}
+		}
+	}
+	out.data = list
+	return out, nil
+}
+
+func (a *api) ptcDuties(r *http.Request) (*answer, error) {
+	wanted, err := wantedValidators(r)
+	if err != nil {
+		return nil, err
+	}
+	epoch, s, out, err := a.dutyEpoch(r, a.shufflingSlot)
+	if err != nil {
+		return nil, err
+	}
+	list := []any{}
+	for slot := range a.epochSlots(epoch) {
+		committee, ok := transition.PTC(a.config, s, slot)
+		if !ok {
+			return nil, badRequest("the payload timeliness committees of epoch %d are not known", epoch)
+		}
+		members := slices.Clone(committee)
+		slices.Sort(members)
+		for _, member := range slices.Compact(members) {
+			if wanted[member] {
+				list = append(list, duty(s, member, slot))
+			}
+		}
+	}
+	out.data = list
+	return out, nil
+}
+
+func (a *api) attestationData(r *http.Request) (*answer, error) {
+	slot, err := number[types.Slot]("slot", r.URL.Query().Get("slot"))
+	if err != nil {
+		return nil, err
+	}
+	data, err := a.Chain.AttestationData(r.Context(), slot)
+	if err != nil {
+		return nil, err
+	}
+	return a.container(data, slot, nil)
+}
+
+func (a *api) payloadAttestationData(r *http.Request) (*answer, error) {
+	slot, err := number[types.Slot]("slot", r.URL.Query().Get("slot"))
+	if err != nil {
+		return nil, err
+	}
+	data, err := a.Chain.PayloadAttestationData(r.Context(), slot)
+	if err != nil {
+		return nil, err
+	}
+	if data == nil {
+		return &answer{status: http.StatusNoContent}, nil
+	}
+	return a.container(data, slot, nil)
+}
+
+// prepareProposers takes the fee recipients of the validators of a validator client.
+func (a *api) prepareProposers(r *http.Request) (*answer, error) {
+	var list []struct {
+		ValidatorIndex string `json:"validator_index"`
+		FeeRecipient   string `json:"fee_recipient"`
+	}
+	if err := body(r, &list); err != nil {
+		return nil, err
+	}
+	preferences := map[types.ValidatorIndex]chain.PayloadPreference{}
+	for _, entry := range list {
+		index, err := number[types.ValidatorIndex]("validator index", entry.ValidatorIndex)
+		if err != nil {
+			return nil, err
+		}
+		var preference chain.PayloadPreference
+		if err := hexBytes("fee_recipient", entry.FeeRecipient, preference.FeeRecipient[:]); err != nil {
+			return nil, err
+		}
+		preferences[index] = preference
+	}
+	a.Chain.Prefer(preferences)
+	return &answer{}, nil
+}
+
+// blockContents is a block with the payload that its proposer reveals after it.
+//
+// https://github.com/ethereum/beacon-APIs
+type blockContents struct {
+	Block                    *izar.BeaconBlock
+	ExecutionPayloadEnvelope *izar.ExecutionPayloadEnvelope
+	KZGProofs                []types.KZGProof `ssz-max:"524288"`
+	Blobs                    [][]byte         `ssz-size:"?,131072" ssz-max:"4096"`
+}
+
+func (a *api) produceBlock(r *http.Request) (*answer, error) {
+	slot, err := number[types.Slot]("slot", r.PathValue("slot"))
+	if err != nil {
+		return nil, err
+	}
+	query := r.URL.Query()
+	var encoded [len(izar.VRFProof{}) * len(izar.VRFProof{}[0])]byte
+	if err := hexBytes("randao_reveal", query.Get("randao_reveal"), encoded[:]); err != nil {
+		return nil, err
+	}
+	var reveal izar.VRFProof
+	for i := range reveal {
+		copy(reveal[i][:], encoded[i*len(reveal[i]):])
+	}
+	var graffiti [32]byte
+	if text := query.Get("graffiti"); text != "" {
+		if err := hexBytes("graffiti", text, graffiti[:]); err != nil {
+			return nil, err
+		}
+	}
+	withPayload, err := strconv.ParseBool(query.Get("include_payload"))
+	if err != nil {
+		return nil, badRequest("include_payload is not true or false")
+	}
+	made, err := a.Chain.Produce(r.Context(), slot, reveal, graffiti)
+	if err != nil {
+		return nil, err
+	}
+	var out *answer
+	if withPayload {
+		out, err = a.container(&blockContents{made.Block, made.Envelope, made.Blobs.Proofs, made.Blobs.Blobs}, slot, nil)
+	} else {
+		out, err = a.container(made.Block, slot, nil)
+	}
+	if err != nil {
+		return nil, err
+	}
+	out.headers = map[string]string{
+		"Eth-Execution-Payload-Included": strconv.FormatBool(withPayload),
+		// The payload is the node's own, so its value was not compared with that of any bid.
+		"Eth-Execution-Payload-Value": "0", "Eth-Consensus-Block-Value": "0",
+	}
+	return out, nil
+}
+
+// madeEnvelope returns the envelope of a block that produceBlock returned without it.
+func (a *api) madeEnvelope(r *http.Request) (*answer, error) {
+	slot, err := number[types.Slot]("slot", r.PathValue("slot"))
+	if err != nil {
+		return nil, err
+	}
+	root, ok := parseRoot(r.PathValue("block_root"))
+	if !ok {
+		return nil, badRequest("invalid block root")
+	}
+	made := a.Chain.Made(root)
+	if made == nil || made.Block.Slot != slot {
+		return nil, notFound("this node did not make block %x of slot %d", root, slot)
+	}
+	return a.container(made.Envelope, slot, nil)
+}

@@ -1,0 +1,291 @@
+package api
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	transition "github.com/geanlabs/gean/internal/transition/izar"
+	"github.com/geanlabs/gean/internal/types"
+)
+
+// get returns the JSON of an answer.
+func (f *fixture) get(method, path, body string) (int, any) {
+	f.t.Helper()
+	response := f.do(method, path, "application/json", body)
+	var got any
+	if response.Body.Len() > 0 {
+		if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	return response.Code, got
+}
+
+func hexRoot(root types.Root) string { return fmt.Sprintf("0x%x", root) }
+
+// The head is of slot 42 in epoch 5, and it is slot 43.
+func TestDuties(t *testing.T) {
+	f := newFixture(t)
+	head := f.blocks[40]
+	var all []string
+	for i := range head.State.Validators {
+		all = append(all, fmt.Sprintf("%q", fmt.Sprint(i)))
+	}
+	everyone := "[" + strings.Join(all, ",") + "]"
+
+	code, got := f.get("GET", "/eth/v2/validator/duties/proposer/6", "")
+	if code != 200 || at(t, got, "dependent_root") != hexRoot(f.blocks[38].Root) || at(t, got, "execution_optimistic") != false {
+		t.Errorf("proposers of epoch 6: status %d, dependent root %v, want block 39", code, at(t, got, "dependent_root"))
+	}
+	for i := range 8 {
+		slot := types.Slot(48 + i) //nolint:gosec // It is small.
+		want, _ := transition.ProposerAt(f.config, head.State, slot)
+		if at(t, got, fmt.Sprintf("data.%d.slot", i)) != decimal(slot) || at(t, got, fmt.Sprintf("data.%d.validator_index", i)) != decimal(want) {
+			t.Errorf("proposer of slot %d: %v, want %d", slot, at(t, got, fmt.Sprintf("data.%d", i)), want)
+		}
+	}
+	if code, got = f.get("GET", "/eth/v1/validator/duties/proposer/6", ""); code != 200 || at(t, got, "dependent_root") != hexRoot(head.Root) {
+		t.Errorf("first version: status %d, dependent root %v, want the head", code, at(t, got, "dependent_root"))
+	}
+
+	// Every validator is in one committee of an epoch, at the place that its duty says.
+	code, got = f.get("POST", "/eth/v1/validator/duties/attester/5", everyone)
+	if code != 200 {
+		t.Fatalf("attesters: status %d: %v", code, got)
+	}
+	duties := at(t, got, "data").([]any)
+	if len(duties) != len(all) {
+		t.Errorf("%d attester duties, want %d", len(duties), len(all))
+	}
+	for _, d := range duties {
+		var slot, committee, position int
+		if _, err := fmt.Sscan(at(t, d, "slot").(string)+" "+at(t, d, "committee_index").(string)+" "+at(t, d, "validator_committee_index").(string),
+			&slot, &committee, &position); err != nil {
+			t.Fatal(err)
+		}
+		committees, err := transition.GetBeaconCommittees(f.config, head.State, types.Slot(slot)) //nolint:gosec // It is small.
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := decimal(committees[committee][position]); got != at(t, d, "validator_index") {
+			t.Errorf("duty %v is of validator %s", d, got)
+		}
+	}
+	if code, got = f.get("POST", "/eth/v1/validator/duties/attester/5", `["3"]`); code != 200 || len(at(t, got, "data").([]any)) != 1 {
+		t.Errorf("one attester: status %d, %v", code, got)
+	}
+
+	// Those of the head's slot are the ones whose votes on its payload count.
+	code, got = f.get("POST", "/eth/v1/validator/duties/ptc/5", everyone)
+	if code != 200 {
+		t.Fatalf("payload timeliness committees: status %d, %v", code, got)
+	}
+	listed := map[string]bool{}
+	for _, d := range at(t, got, "data").([]any) {
+		if at(t, d, "slot") == "42" {
+			listed[at(t, d, "validator_index").(string)] = true
+		}
+	}
+	for i := range head.State.Validators {
+		index := types.ValidatorIndex(i) //nolint:gosec // It is an index.
+		if seated := len(transition.PTCSeats(f.config, head.State, index)) > 0; listed[decimal(index)] != seated {
+			t.Errorf("validator %d has a duty: %v, want %v", i, !seated, seated)
+		}
+	}
+
+	for _, tt := range []struct{ method, path, body string }{
+		{"GET", "proposer/4", ""}, {"GET", "proposer/7", ""}, {"GET", "proposer/x", ""},
+		{"POST", "attester/3", "[]"}, {"POST", "attester/7", "[]"}, {"POST", "attester/5", `["x"]`}, {"POST", "ptc/7", "[]"},
+	} {
+		if code, _ := f.get(tt.method, "/eth/v1/validator/duties/"+tt.path, tt.body); code != 400 {
+			t.Errorf("%s: status %d, want 400", tt.path, code)
+		}
+	}
+}
+
+func TestDutiesWhileSyncing(t *testing.T) {
+	a := &api{Options: Options{Behind: func() bool { return true }}}
+	response := httptest.NewRecorder()
+	respond(a.synced(a.attestationData)).ServeHTTP(response, httptest.NewRequest("GET", "/?slot=1", nil))
+	if response.Code != http.StatusServiceUnavailable {
+		t.Errorf("status %d, want 503", response.Code)
+	}
+}
+
+func TestAttestationData(t *testing.T) {
+	f := newFixture(t)
+	head := f.blocks[40]
+	for _, tt := range []struct {
+		slot, index string
+		epoch       int
+		target      types.Root
+	}{
+		{"42", "0", 5, f.blocks[39].Root},
+		{"43", "1", 5, f.blocks[39].Root},
+	} {
+		code, got := f.get("GET", "/eth/v1/validator/attestation_data?committee_index=0&slot="+tt.slot, "")
+		if code != 200 {
+			t.Fatalf("slot %s: status %d, %v", tt.slot, code, got)
+		}
+		for path, want := range map[string]any{
+			"slot": tt.slot, "index": tt.index, "beacon_block_root": hexRoot(head.Root), "target.root": hexRoot(tt.target),
+			"target.epoch": fmt.Sprint(tt.epoch), "source.root": hexRoot(head.State.CurrentJustifiedCheckpoint.Root),
+		} {
+			if value := at(t, got, "data."+path); value != want {
+				t.Errorf("slot %s: %s is %v, want %v", tt.slot, path, value, want)
+			}
+		}
+	}
+	for _, slot := range []string{"41", "45", "", "-1"} {
+		if code, _ := f.get("GET", "/eth/v1/validator/attestation_data?slot="+slot, ""); code != 400 {
+			t.Errorf("slot %q: status %d, want 400", slot, code)
+		}
+	}
+
+	// In an epoch without a block yet, the head is the target, and what is justified may be newer.
+	f.clock.Advance(time.Duration(5*f.config.SlotDurationMs) * time.Millisecond)
+	code, got := f.get("GET", "/eth/v1/validator/attestation_data?slot=48", "")
+	if code != 200 || at(t, got, "data.target.epoch") != "6" || at(t, got, "data.target.root") != hexRoot(head.Root) {
+		t.Errorf("slot 48: status %d, %v", code, got)
+	}
+	s, err := f.node.StateAt(t.Context(), 48)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := s.CurrentJustifiedCheckpoint; at(t, got, "data.source.epoch") != decimal(want.Epoch) {
+		t.Errorf("source epoch %v, want %d", at(t, got, "data.source.epoch"), want.Epoch)
+	}
+}
+
+func TestPayloadAttestationData(t *testing.T) {
+	f := newFixture(t)
+	path := "/eth/v1/validator/payload_attestation_data?slot=43"
+	if code, _ := f.get("GET", path, ""); code != 204 {
+		t.Errorf("a slot without a block: status %d, want 204", code)
+	}
+	block := f.chain.Extend(f.blocks[40], 1)[0]
+	if err := f.node.ImportBlock(t.Context(), block.Signed); err != nil {
+		t.Fatal(err)
+	}
+	if code, got := f.get("GET", path, ""); code != 200 || at(t, got, "data.payload_present") != false || at(t, got, "data.blob_data_available") != true {
+		t.Errorf("without its payload: status %d, %v", code, got)
+	}
+	if err := f.node.ImportPayload(t.Context(), block.Envelope); err != nil {
+		t.Fatal(err)
+	}
+	if code, got := f.get("GET", path, ""); code != 200 || at(t, got, "data.payload_present") != true ||
+		at(t, got, "data.beacon_block_root") != hexRoot(block.Root) || at(t, got, "data.slot") != "43" {
+		t.Errorf("with its payload: status %d, %v", code, got)
+	}
+	if code, _ := f.get("GET", "/eth/v1/validator/payload_attestation_data?slot=42", ""); code != 400 {
+		t.Errorf("another slot: status %d, want 400", code)
+	}
+}
+
+// A payload that comes after its deadline is imported, but is not voted for.
+func TestLatePayloadIsNotPresent(t *testing.T) {
+	f := newFixture(t)
+	block := f.chain.Extend(f.blocks[40], 1)[0]
+	if err := f.node.ImportBlock(t.Context(), block.Signed); err != nil {
+		t.Fatal(err)
+	}
+	f.clock.Advance(time.Duration(f.config.SlotDurationMs*f.config.PayloadDueBPS/10_000) * time.Millisecond)
+	if err := f.node.ImportPayload(t.Context(), block.Envelope); err != nil {
+		t.Fatal(err)
+	}
+	if code, got := f.get("GET", "/eth/v1/validator/payload_attestation_data?slot=43", ""); code != 200 || at(t, got, "data.payload_present") != false {
+		t.Errorf("status %d, %v", code, got)
+	}
+}
+
+// post makes a request that takes the time of the fake clock.
+func (f *fixture) post(path string) *httptest.ResponseRecorder {
+	f.t.Helper()
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		response := httptest.NewRecorder()
+		f.handler.ServeHTTP(response, httptest.NewRequest("POST", path, nil))
+		done <- response
+	}()
+	for {
+		select {
+		case response := <-done:
+			return response
+		case <-time.After(time.Millisecond):
+			f.clock.Advance(10 * time.Millisecond)
+		}
+	}
+}
+
+func TestProduceBlock(t *testing.T) {
+	f := newFixture(t)
+	if code, got := f.get("POST", "/eth/v1/validator/prepare_beacon_proposer", `[{"validator_index":"x","fee_recipient":"0x"}]`); code != 400 {
+		t.Errorf("a bad preference: status %d, %v", code, got)
+	}
+	var preferences []string
+	recipient := "0x" + strings.Repeat("ab", 20)
+	for i := range f.blocks[0].State.Validators {
+		preferences = append(preferences, fmt.Sprintf(`{"validator_index":"%d","fee_recipient":%q}`, i, recipient))
+	}
+	if code, got := f.get("POST", "/eth/v1/validator/prepare_beacon_proposer", "["+strings.Join(preferences, ",")+"]"); code != 200 {
+		t.Fatalf("preferences: status %d, %v", code, got)
+	}
+
+	reveal := "0x"
+	for _, part := range f.chain.Reveal(43) {
+		reveal += fmt.Sprintf("%x", part)
+	}
+	path := "/eth/v4/validator/blocks/43?include_payload=%v&graffiti=0x" + strings.Repeat("67", 32) + "&randao_reveal=" + reveal
+	response := f.post(fmt.Sprintf(path, false))
+	var got any
+	if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil || response.Code != 200 {
+		t.Fatalf("status %d, %.300s", response.Code, response.Body)
+	}
+	if at(t, got, "version") != "izar" || at(t, got, "data.slot") != "43" || at(t, got, "data.parent_root") != hexRoot(f.blocks[40].Root) ||
+		at(t, got, "data.body.graffiti") != "0x"+strings.Repeat("67", 32) ||
+		response.Header().Get("Eth-Execution-Payload-Included") != "false" {
+		t.Errorf("block %.500s", response.Body)
+	}
+
+	response = f.post(fmt.Sprintf(path, true))
+	if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil || response.Code != 200 {
+		t.Fatalf("with its payload: status %d, %.300s", response.Code, response.Body)
+	}
+	envelope := at(t, got, "data.execution_payload_envelope")
+	root := at(t, envelope, "beacon_block_root")
+	if at(t, envelope, "payload.fee_recipient") != recipient || len(at(t, got, "data.blobs").([]any)) != 0 {
+		t.Errorf("envelope %v", envelope)
+	}
+	code, kept := f.get("GET", fmt.Sprintf("/eth/v1/validator/execution_payload_envelopes/43/%s", root), "")
+	if code != 200 || at(t, kept, "data.beacon_block_root") != root {
+		t.Errorf("the envelope kept: status %d, %v", code, kept)
+	}
+	if code, _ := f.get("GET", "/eth/v1/validator/execution_payload_envelopes/43/"+hexRoot(types.Root{1}), ""); code != 404 {
+		t.Errorf("an unknown envelope: status %d, want 404", code)
+	}
+	for _, bad := range []string{"43?include_payload=false&randao_reveal=0x12", "43?randao_reveal=" + reveal, "42?include_payload=false&randao_reveal=" + reveal} {
+		if response := f.post("/eth/v4/validator/blocks/" + bad); response.Code != 400 {
+			t.Errorf("%.40s: status %d, want 400: %.200s", bad, response.Code, response.Body)
+		}
+	}
+}
+
+// Block contents have an SSZ form too.
+func TestBlockContentsSSZ(t *testing.T) {
+	f := newFixture(t)
+	block := f.blocks[0]
+	contents := &blockContents{&block.Signed.Message, &block.Envelope.Message, make([]types.KZGProof, 128), [][]byte{make([]byte, 131072)}}
+	encoded, err := f.config.SSZ().MarshalSSZ(contents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded blockContents
+	if err := f.config.SSZ().UnmarshalSSZ(&decoded, encoded); err != nil || len(decoded.Blobs) != 1 || len(decoded.KZGProofs) != 128 || decoded.Block.Slot != 1 {
+		t.Errorf("%d blobs, %d proofs, %v", len(decoded.Blobs), len(decoded.KZGProofs), err)
+	}
+}

@@ -1418,13 +1418,25 @@ func ProcessParentExecutionPayload(c *types.Config, s *izar.BeaconState, block *
 	return applyParentExecutionPayload(c, s, requests)
 }
 
-// PTCSeats returns the seats a validator holds in the payload timeliness committee of the state's
-// own slot. The selection draws with replacement, so there may be several.
+// PTC returns the payload timeliness committee of a slot in the epoch of the state, the one before or
+// the next, or false for another slot. The selection draws with replacement, so a validator may be in it
+// more than once.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-get_ptc
+func PTC(c *types.Config, s *izar.BeaconState, slot types.Slot) ([]types.ValidatorIndex, bool) {
+	epoch, current := ComputeEpochAtSlot(c, slot), getCurrentEpoch(c, s)
+	if epoch+1 < current || epoch > current+1 {
+		return nil, false
+	}
+	return s.PTCWindow[uint64(epoch+1-current)*c.SlotsPerEpoch+uint64(slot)%c.SlotsPerEpoch], true
+}
+
+// PTCSeats returns the seats a validator holds in the payload timeliness committee of the state's
+// own slot.
 func PTCSeats(c *types.Config, s *izar.BeaconState, index types.ValidatorIndex) []int {
 	var seats []int
-	for seat, member := range s.PTCWindow[c.SlotsPerEpoch+uint64(s.Slot)%c.SlotsPerEpoch] {
+	committee, _ := PTC(c, s, s.Slot)
+	for seat, member := range committee {
 		if member == index {
 			seats = append(seats, seat)
 		}
