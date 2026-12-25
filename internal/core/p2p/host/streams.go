@@ -31,9 +31,9 @@ func (h *Host) tracked(handle network.StreamHandler) network.StreamHandler {
 	}
 }
 
-// NewStream opens a stream to id for protocolID.
+// NewStream opens a stream to id, which has to be connected, for protocolID.
 func (h *Host) NewStream(ctx context.Context, id peer.ID, protocolID string) (network.Stream, error) {
-	return h.host.NewStream(ctx, id, protocol.ID(protocolID))
+	return h.host.NewStream(network.WithNoDial(ctx, "peers are dialed elsewhere"), id, protocol.ID(protocolID))
 }
 
 // PeerStore returns the host's tracked peers.

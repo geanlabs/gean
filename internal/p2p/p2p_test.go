@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -58,17 +59,19 @@ type testNode struct {
 	envelopes []*izar.SignedExecutionPayloadEnvelope
 	columns   []*izar.DataColumnSidecar
 
-	status   Status
-	metaData MetaData
+	mu        sync.Mutex
+	status    Status
+	metaData  MetaData
+	conflicts bool
+
 	// override, when set, is the answer to every request for objects.
 	override Objects
-	heard    chan any
 }
 
 func newTestNode(t testing.TB, c *types.Config) *testNode {
 	n := &testNode{
 		t: t, config: c, status: Status{HeadSlot: 6, HeadRoot: types.Root{1}},
-		metaData: MetaData{SeqNumber: 3, Attnets: [8]byte{1}, CustodyGroupCount: 4}, heard: make(chan any, 8),
+		metaData: MetaData{SeqNumber: 3, Attnets: [8]byte{1}, CustodyGroupCount: 4},
 	}
 	var parent types.Root
 	for _, slot := range []types.Slot{1, 2, 3, 4, 6} {
@@ -138,8 +141,29 @@ func (n *testNode) inSlots(start types.Slot, count uint64) func(int, types.Colum
 	}
 }
 
-func (n *testNode) Status() Status     { return n.status }
-func (n *testNode) MetaData() MetaData { return n.metaData }
+func (n *testNode) Status() Status {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.status
+}
+
+func (n *testNode) MetaData() MetaData {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.metaData
+}
+
+func (n *testNode) Conflicts(types.Epoch, types.Root) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.conflicts
+}
+
+func (n *testNode) set(change func(*testNode)) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	change(n)
+}
 
 func (n *testNode) BlocksByRange(start types.Slot, count uint64) Objects {
 	if start == 0 {
@@ -183,10 +207,6 @@ func (n *testNode) ColumnsByRoot(ids []izar.DataColumnsByRootIdentifier) Objects
 	}, "columns")
 }
 
-func (n *testNode) PeerStatus(_ peer.ID, status Status)         { n.heard <- status }
-func (n *testNode) PeerSeqNumber(_ peer.ID, seqNumber uint64)   { n.heard <- seqNumber }
-func (n *testNode) PeerGoodbye(_ peer.ID, reason GoodbyeReason) { n.heard <- reason }
-
 // newHosts returns two hosts that are not connected yet.
 func newHosts(t testing.TB, config *types.Config) (hosts [2]*host.Host) {
 	t.Helper()
@@ -224,28 +244,29 @@ func TestHandshake(t *testing.T) {
 	client, h := connect(t, node)
 	ctx, id := t.Context(), h.PeerID()
 
-	client.node.(*testNode).status = Status{HeadSlot: 5}
-	if status, err := client.Status(ctx, id); err != nil || status != node.status {
-		t.Errorf("status %+v, %v, want %+v", status, err, node.status)
+	if status, err := client.Status(ctx, id); err != nil || status != node.Status() {
+		t.Errorf("status %+v, %v, want %+v", status, err, node.Status())
 	}
-	if heard := <-node.heard; heard != (Status{HeadSlot: 5}) {
-		t.Errorf("peer heard %+v", heard)
+	if metaData, err := client.MetaData(ctx, id); err != nil || metaData != node.MetaData() {
+		t.Errorf("metadata %+v, %v, want %+v", metaData, err, node.MetaData())
 	}
-	if metaData, err := client.MetaData(ctx, id); err != nil || metaData != node.metaData {
-		t.Errorf("metadata %+v, %v, want %+v", metaData, err, node.metaData)
-	}
-	client.node.(*testNode).metaData.SeqNumber = 8
 	if seqNumber, err := client.Ping(ctx, id); err != nil || seqNumber != 3 {
 		t.Errorf("ping: %d, %v, want 3", seqNumber, err)
 	}
-	if heard := <-node.heard; heard != uint64(8) {
-		t.Errorf("peer heard sequence number %v, want 8", heard)
-	}
-	if err := client.Goodbye(ctx, id, GoodbyeFault); err != nil {
-		t.Errorf("goodbye: %v", err)
-	}
-	if heard := <-node.heard; heard != GoodbyeFault {
-		t.Errorf("peer heard goodbye %v", heard)
+
+	gone := make(chan struct{}, 1)
+	h.SetPeerHandler(func(ctx context.Context, _ peer.ID, _ bool) {
+		<-ctx.Done()
+		select {
+		case gone <- struct{}{}:
+		default:
+		}
+	})
+	_ = client.Goodbye(ctx, id, GoodbyeFault) // The peer may be gone before its answer is here.
+	select {
+	case <-gone:
+	case <-time.After(10 * time.Second):
+		t.Error("the peer did not disconnect after a goodbye")
 	}
 }
 
@@ -505,8 +526,7 @@ func TestGate(t *testing.T) {
 // FuzzRequests feeds arbitrary requests to every protocol, none of which may panic.
 func FuzzRequests(f *testing.F) {
 	node := newTestNode(f, testConfig(f))
-	node.heard = make(chan any, 1)
-	s := &Service{config: node.config, node: node}
+	s := New(f.Context(), node.config, newHosts(f, node.config)[0], genesisRoot, node)
 	f.Add([]byte{1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0})
 	f.Add(slices.Concat([]byte{4, 0, 0, 0}, node.roots[0][:], []byte{36, 0, 0, 0}, []byte{5, 0, 0, 0, 0, 0, 0, 0}))
 	f.Fuzz(func(t *testing.T, request []byte) {
@@ -515,10 +535,6 @@ func FuzzRequests(f *testing.F) {
 			s.answerEnvelopesByRange, s.answerEnvelopesByRoot, s.answerColumnsByRange, s.answerColumnsByRoot,
 		} {
 			answer("", request)(func(Object, error) bool { return true })
-			select {
-			case <-node.heard:
-			default:
-			}
 		}
 	})
 }
