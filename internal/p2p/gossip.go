@@ -17,6 +17,7 @@ import (
 	"github.com/geanlabs/gean/internal/core/p2p/gossip"
 	"github.com/geanlabs/gean/internal/core/p2p/host"
 	"github.com/geanlabs/gean/internal/p2p/validate"
+	"github.com/geanlabs/gean/internal/telemetry"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
 )
@@ -43,6 +44,7 @@ type Gossip struct {
 	genesisRoot types.Root
 	chain       Chain
 	clock       clock.Clock
+	telemetry   *telemetry.Recorder
 	// joined has the names of the topics it is in.
 	joined map[string]bool
 	epoch  atomic.Uint64
@@ -51,10 +53,10 @@ type Gossip struct {
 }
 
 // NewGossip returns the gossip of the chain whose genesis validators root is genesisRoot. It joins no
-// topic before Update.
-func NewGossip(c *types.Config, h *host.Host, genesisRoot types.Root, chain Chain, clk clock.Clock) *Gossip {
+// topic before Update. The recorder may be nil.
+func NewGossip(c *types.Config, h *host.Host, genesisRoot types.Root, chain Chain, clk clock.Clock, recorder *telemetry.Recorder) *Gossip {
 	return &Gossip{
-		config: c, host: h, genesisRoot: genesisRoot, chain: chain, clock: clk,
+		config: c, host: h, genesisRoot: genesisRoot, chain: chain, clock: clk, telemetry: recorder,
 		joined: map[string]bool{}, verifying: make(chan struct{}, runtime.GOMAXPROCS(0)),
 	}
 }
@@ -158,7 +160,8 @@ func onSubnet[T any](check func(c *validate.Checker, message *T, subnet, nowMs u
 // validator returns the validator of a topic whose messages are of T.
 func validator[T any](g *Gossip, check check[T]) pubsub.ValidatorEx {
 	return func(ctx context.Context, from peer.ID, raw *pubsub.Message) pubsub.ValidationResult {
-		result, err := judge(ctx, g, from, raw.Data, check)
+		message := new(T)
+		result, err := judge(ctx, g, from, raw.Data, message, check, g.telemetry.Received(message, raw.GetTopic(), raw.ID))
 		if result == pubsub.ValidationReject {
 			logger.Warn(logger.Gossip, "rejected a message on %s from %s: %v", raw.GetTopic(), from, err)
 		}
@@ -166,17 +169,22 @@ func validator[T any](g *Gossip, check check[T]) pubsub.ValidatorEx {
 	}
 }
 
-func judge[T any](ctx context.Context, g *Gossip, from peer.ID, data []byte, check check[T]) (pubsub.ValidationResult, error) {
+// judge decodes a message and checks it.
+func judge[T any](ctx context.Context, g *Gossip, from peer.ID, data []byte, message *T, check check[T], attempt *telemetry.Attempt) (
+	pubsub.ValidationResult, error,
+) {
 	nowMs := clock.UnixMilli(g.clock)
 	encoded, err := gossip.Decompress(data)
+	if err == nil {
+		err = g.config.SSZ().UnmarshalSSZ(message, encoded)
+	}
+	attempt.Decoded(message, err)
 	if err != nil {
 		return pubsub.ValidationReject, err
 	}
-	message := new(T)
-	if err := g.config.SSZ().UnmarshalSSZ(message, encoded); err != nil {
-		return pubsub.ValidationReject, err
-	}
-	return receive(ctx, g, from, message, nowMs, check)
+	result, err := receive(ctx, g, from, message, nowMs, check)
+	attempt.Judged(result == pubsub.ValidationReject, err)
+	return result, err
 }
 
 // receive checks a message, and has the chain take it if it is good. The message is from no peer if this
@@ -228,6 +236,7 @@ func receive[T any](ctx context.Context, g *Gossip, from peer.ID, message *T, no
 // Submit takes a message of this node's validators, given as a pointer to its container. It is checked
 // like one from a peer, taken by the chain, and gossiped.
 func (g *Gossip) Submit(ctx context.Context, message any) error {
+	publication := g.telemetry.Publishing(message)
 	nowMs := clock.UnixMilli(g.clock)
 	var result pubsub.ValidationResult
 	var err error
@@ -253,15 +262,20 @@ func (g *Gossip) Submit(ctx context.Context, message any) error {
 		return fmt.Errorf("%T is not for validators to send", message)
 	}
 	if result != pubsub.ValidationAccept {
+		publication.Refused(result == pubsub.ValidationReject, err)
 		return err
 	}
-	return g.Publish(ctx, message)
+	return g.publish(ctx, message, publication)
 }
 
 // Publish gossips a message that this node made, given as a pointer to its container. It is not checked
 // or received here. It goes out under the fork digest of its slot, which for the preferences of a later
 // epoch may not be today's, and a slashing under that of the epoch last given to Update.
 func (g *Gossip) Publish(ctx context.Context, message any) error {
+	return g.publish(ctx, message, nil)
+}
+
+func (g *Gossip) publish(ctx context.Context, message any, publication *telemetry.Publication) error {
 	epoch := types.Epoch(g.epoch.Load())
 	var name string
 	var slot types.Slot
@@ -292,5 +306,9 @@ func (g *Gossip) Publish(ctx context.Context, message any) error {
 		return err
 	}
 	epoch = types.Epoch(uint64(slot) / g.config.SlotsPerEpoch)
-	return g.host.Publish(ctx, g.topicName(name, epoch), gossip.Compress(encoded))
+	topic, data := g.topicName(name, epoch), gossip.Compress(encoded)
+	publication.Sending(topic, data)
+	err = g.host.Publish(ctx, topic, data)
+	publication.Sent(err)
+	return err
 }

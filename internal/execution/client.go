@@ -146,6 +146,8 @@ const (
 //
 // https://github.com/ethereum/execution-apis/blob/main/src/engine/paris.md#payloadstatusv1
 type PayloadStatus struct {
+	// Status is the client's own word, if it was asked.
+	Status   string
 	Validity Validity
 	// LatestValidHash is, for an invalid payload, its last valid ancestor if the client knows it.
 	LatestValidHash *types.Hash32
@@ -160,7 +162,7 @@ type payloadStatusJSON struct {
 }
 
 func (j *payloadStatusJSON) status() (PayloadStatus, error) {
-	var s PayloadStatus
+	s := PayloadStatus{Status: j.Status}
 	switch j.Status {
 	case "VALID":
 		s.Validity = Valid

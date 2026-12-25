@@ -15,6 +15,7 @@ import (
 	"github.com/geanlabs/gean/internal/importer"
 	"github.com/geanlabs/gean/internal/p2p/validate"
 	"github.com/geanlabs/gean/internal/store"
+	"github.com/geanlabs/gean/internal/telemetry"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
@@ -72,27 +73,33 @@ func (c *Chain) Missing(from peer.ID, message any, missing *validate.Missing, ch
 		large = false
 	}
 	c.parked.add(*missing, c.Importer.ForkChoice().CurrentSlot(), large, func() {
+		attempt := c.Telemetry.Again(message)
 		pending, err := check()
 		var missing *validate.Missing
 		if errors.As(err, &missing) {
 			c.Missing(from, message, missing, check)
 		}
 		if err != nil {
+			attempt.Judged(validate.Rejected(err), err)
 			return
 		}
 		c.group.Go(func() {
 			select {
 			case c.verifying <- struct{}{}:
 			case <-c.ctx.Done():
+				attempt.Judged(false, c.ctx.Err())
 				return
 			}
 			err := pending.Verify()
 			<-c.verifying
 			if err != nil {
+				attempt.Judged(true, err)
 				return
 			}
 			c.post(func() {
-				if pending.Accept() == nil {
+				err := pending.Accept()
+				attempt.Judged(false, err)
+				if err == nil {
 					c.Receive(from, message)
 				}
 			})
@@ -111,6 +118,9 @@ func (c *Chain) importBlock(signed *izar.SignedBeaconBlock, done func(error)) {
 		// The sender's clock is ahead of ours by less than gossip allows for.
 		c.after(c.untilNextSlot(), func() { c.importBlock(signed, done) })
 		return
+	}
+	if err != nil {
+		c.Telemetry.Failed(signed, types.Root{}, telemetry.Import, false)
 	}
 	if err != nil || pending == nil {
 		done(err)
@@ -134,9 +144,12 @@ func (c *Chain) importBlock(signed *izar.SignedBeaconBlock, done func(error)) {
 func (c *Chain) addBlock(pending *importer.PendingBlock, err error, done []func(error)) {
 	c.advance()
 	if err = c.Importer.AddBlock(pending, err); err == nil {
+		c.Telemetry.Reached(pending.Signed, pending.Root, telemetry.Import)
 		block := &pending.Signed.Message
 		c.events.send(BlockEvent{block.Slot, pending.Root, block.Body.SignedExecutionPayloadBid.Message, c.view.Load().optimistic})
 		c.updateHead()
+	} else {
+		c.Telemetry.Failed(pending.Signed, pending.Root, telemetry.Import, c.Importer.Invalid(pending.Root))
 	}
 	for _, f := range done {
 		f(err)
@@ -169,7 +182,9 @@ type payloadImport struct {
 	// failed is set if the execution client gave no answer.
 	failed     bool
 	recovering bool
-	done       []func(error)
+	// available is set once the blob data is known to be here.
+	available bool
+	done      []func(error)
 }
 
 // importPayload imports the payload of an imported block, and then calls done.
@@ -186,6 +201,7 @@ func (c *Chain) importPayload(signed *izar.SignedExecutionPayloadEnvelope, done 
 	}
 	p := &payloadImport{signed: signed, request: request, done: []func(error){done}}
 	c.payloads[root] = p
+	c.noteData(root, p)
 	store := c.Importer.ForkChoice()
 	if slot, _ := store.Slot(root); c.nowMs() < store.SlotStartMs(slot)+store.DueMs(c.Config.PayloadDueBPS) {
 		c.timely[root] = true
@@ -203,6 +219,7 @@ func (c *Chain) judge(root types.Root, p *payloadImport) {
 			status = execution.PayloadStatus{Validity: execution.Invalid, Reason: fmt.Sprintf("its hash is %x", hash)}
 		} else if err == nil {
 			status, err = c.Engine.NewPayload(c.ctx, p.request)
+			c.Telemetry.Executed(p.signed, status.Status, err)
 		}
 		return func() {
 			if err != nil {
@@ -227,7 +244,10 @@ func (c *Chain) finishPayload(root types.Root) {
 		return
 	}
 	err := c.Importer.OnPayloadStatus(p.signed, *p.status)
-	if err == nil {
+	if err != nil {
+		c.Telemetry.Failed(p.signed, root, telemetry.Import, p.status.Validity == execution.Invalid)
+	} else {
+		c.Telemetry.Reached(p.signed, root, telemetry.Import)
 		payload := &p.signed.Message.Payload
 		c.events.send(PayloadEvent{
 			types.Slot(payload.SlotNumber), root, p.signed.Message.BuilderIndex, payload.BlockHash, p.status.Validity != execution.Valid,
@@ -256,6 +276,15 @@ func (c *Chain) missingColumns(root types.Root, p *payloadImport) []types.Column
 		return nil
 	}
 	return c.columns.Missing(root)
+}
+
+// noteData records when the blob data of a payload is found to be here.
+func (c *Chain) noteData(root types.Root, p *payloadImport) {
+	if p.available || c.ColumnsExpired(types.Slot(p.signed.Message.Payload.SlotNumber)) || len(c.missingColumns(root, p)) > 0 {
+		return
+	}
+	p.available = true
+	c.Telemetry.Reached(p.signed, root, telemetry.DataAvailability)
 }
 
 // recover computes the columns that a payload lacks from the others, if there are enough.
@@ -291,7 +320,11 @@ func (c *Chain) addColumns(sidecars ...*izar.DataColumnSidecar) {
 	if err := c.Store.PutColumns(fresh); err != nil {
 		logger.Error(logger.Chain, "store columns of block %x: %v", fresh[0].BeaconBlockRoot, err)
 	}
-	c.finishPayload(fresh[0].BeaconBlockRoot)
+	root := fresh[0].BeaconBlockRoot
+	if p := c.payloads[root]; p != nil {
+		c.noteData(root, p)
+	}
+	c.finishPayload(root)
 }
 
 // wait has the chain's goroutine start something, and returns the error that it is done with.

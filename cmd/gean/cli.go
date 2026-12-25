@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/geanlabs/gean/internal/node"
+	"github.com/geanlabs/gean/internal/telemetry"
 )
 
 const usage = `Usage: gean <command> [flags]
@@ -80,6 +81,15 @@ func parseBeacon(args []string, stderr io.Writer) (*node.Config, error) {
 		return nil
 	})
 	flags.Uint64Var(&cfg.CustodyGroups, "custody-group-count", 0, "how many groups of data columns to keep, if more than nodes have to")
+	flags.Func("telemetry-events", "comma-separated `list` of the events to send to the OpenTelemetry collector that OTEL_EXPORTER_OTLP_LOGS_ENDPOINT names: "+
+		"cl is of when blocks and payloads are published, received and imported. OTEL_RESOURCE_ATTRIBUTES has to have eth.node.id=<name>",
+		func(value string) (err error) {
+			if cfg.Telemetry != (telemetry.Events{}) {
+				return errors.New("given twice")
+			}
+			cfg.Telemetry, err = telemetry.ParseEvents(value)
+			return err
+		})
 	apiAddress := flags.String("http-address", "127.0.0.1", "`IP` to serve the Beacon API at")
 	apiPort := flags.Int("http-port", 5052, "port to serve the Beacon API at, or 0 for none")
 	metricsAddress := flags.String("metrics-address", "127.0.0.1", "`IP` to serve metrics and profiles at")

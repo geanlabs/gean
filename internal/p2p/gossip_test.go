@@ -78,8 +78,8 @@ func TestJudge(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			chain := &testChain{}
-			g := NewGossip(config, nil, genesisRoot, chain, clock.Real{})
-			got, err := judge(t.Context(), g, "peer", tt.data, tt.check)
+			g := NewGossip(config, nil, genesisRoot, chain, clock.Real{}, nil)
+			got, err := judge(t.Context(), g, "peer", tt.data, new(izar.SingleAttestation), tt.check, nil)
 			if got != tt.want || (err == nil) != (tt.want == pubsub.ValidationAccept) {
 				t.Errorf("result %d, %v, want %d", got, err, tt.want)
 			}
@@ -89,8 +89,8 @@ func TestJudge(t *testing.T) {
 		})
 	}
 
-	g := NewGossip(config, nil, genesisRoot, &testChain{asked: make(chan struct{}, 1)}, clock.Real{})
-	if got, err := judge[izar.SingleAttestation](t.Context(), g, "peer", message, nil); got != pubsub.ValidationIgnore || !errors.Is(err, errStopped) {
+	g := NewGossip(config, nil, genesisRoot, &testChain{asked: make(chan struct{}, 1)}, clock.Real{}, nil)
+	if got, err := judge(t.Context(), g, "peer", message, new(izar.SingleAttestation), nil, nil); got != pubsub.ValidationIgnore || !errors.Is(err, errStopped) {
 		t.Errorf("chain stopped: result %d, %v, want it ignored", got, err)
 	}
 }
@@ -100,7 +100,7 @@ func TestJudge(t *testing.T) {
 func TestUpdateTopics(t *testing.T) {
 	config := testConfig(t)
 	_, h := connect(t, newTestNode(t, config))
-	g := NewGossip(config, h, genesisRoot, &testChain{}, clock.Real{})
+	g := NewGossip(config, h, genesisRoot, &testChain{}, clock.Real{}, nil)
 	names := func(epoch types.Epoch, columns ...uint64) (names []string) {
 		for name := range g.topics(columns) {
 			names = append(names, g.topicName(name, epoch))
@@ -145,8 +145,8 @@ func TestPublish(t *testing.T) {
 	config := testConfig(t)
 	hosts := newHosts(t, config)
 	ours, theirs := &testChain{asked: make(chan struct{}, 100)}, &testChain{asked: make(chan struct{}, 100)}
-	sender := NewGossip(config, hosts[0], genesisRoot, ours, clock.Real{})
-	receiver := NewGossip(config, hosts[1], genesisRoot, theirs, clock.Real{})
+	sender := NewGossip(config, hosts[0], genesisRoot, ours, clock.Real{}, nil)
+	receiver := NewGossip(config, hosts[1], genesisRoot, theirs, clock.Real{}, nil)
 	if err := errors.Join(sender.Update(0, nil), receiver.Update(0, []uint64{9})); err != nil {
 		t.Fatal(err)
 	}

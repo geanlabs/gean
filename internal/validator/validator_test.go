@@ -100,7 +100,7 @@ func TestValidatorsFinalize(t *testing.T) {
 	}
 	defer h.Close()
 	handler := api.Handler(api.Options{
-		Chain: n, Host: h, Gossip: p2p.NewGossip(c, h, genesis.State.GenesisValidatorsRoot, n, cfg.Clock), Behind: func() bool { return false },
+		Chain: n, Host: h, Gossip: p2p.NewGossip(c, h, genesis.State.GenesisValidatorsRoot, n, cfg.Clock, nil), Behind: func() bool { return false },
 	})
 	// Other nodes do not hand out a payload apart from its block, and some answer in JSON only.
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

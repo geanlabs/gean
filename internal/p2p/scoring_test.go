@@ -58,8 +58,8 @@ func TestInvalidMessagesSilencePeer(t *testing.T) {
 	config := testConfig(t)
 	hosts := newHosts(t, config)
 	chain := &testChain{asked: make(chan struct{}, 1000)}
-	sender := NewGossip(config, hosts[0], genesisRoot, &testChain{}, clock.Real{})
-	receiver := NewGossip(config, hosts[1], genesisRoot, chain, clock.Real{})
+	sender := NewGossip(config, hosts[0], genesisRoot, &testChain{}, clock.Real{}, nil)
+	receiver := NewGossip(config, hosts[1], genesisRoot, chain, clock.Real{}, nil)
 	if err := errors.Join(sender.Update(0, nil), receiver.Update(0, nil)); err != nil {
 		t.Fatal(err)
 	}
