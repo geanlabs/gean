@@ -85,6 +85,8 @@ type Config struct {
 	MaximumGossipClockDisparity             uint64
 	AttestationSubnetCountIzar              uint64
 	MinTransactionGas                       uint64
+	MaxRequestBlocksDeneb                   uint64
+	MaxRequestPayloads                      uint64
 }
 
 type scheduledFork struct {
@@ -193,6 +195,8 @@ func ParseConfig(data []byte) (*Config, error) {
 		{"MAXIMUM_GOSSIP_CLOCK_DISPARITY", &c.MaximumGossipClockDisparity},
 		{"ATTESTATION_SUBNET_COUNT_IZAR", &c.AttestationSubnetCountIzar},
 		{"MIN_TRANSACTION_GAS", &c.MinTransactionGas},
+		{"MAX_REQUEST_BLOCKS_DENEB", &c.MaxRequestBlocksDeneb},
+		{"MAX_REQUEST_PAYLOADS", &c.MaxRequestPayloads},
 	} {
 		if err := raw.decode(v.name, v.out); err != nil {
 			return nil, err

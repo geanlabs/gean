@@ -20,9 +20,9 @@ func WriteRequest(s network.Stream, label string, data []byte) error {
 
 // WriteResponse arms the idle write deadline before every response frame so a peer
 // that stops reading cannot hold an inbound handler open indefinitely.
-func WriteResponse(s network.Stream, label string, code byte, data []byte) bool {
+func WriteResponse(s network.Stream, label string, code byte, context, data []byte) bool {
 	ArmWriteDeadline(s)
-	encoded := EncodeResponse(code, data)
+	encoded := EncodeResponse(code, context, data)
 	OnResponseChunk(label, len(encoded))
 	if _, err := s.Write(encoded); err != nil {
 		if IsStreamTimeout(err) {
