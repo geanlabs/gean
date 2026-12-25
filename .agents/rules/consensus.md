@@ -6,7 +6,6 @@ paths:
   - "internal/forkchoice/**"
   - "internal/importer/**"
   - "internal/da/**"
-  - "internal/aggregation/**"
   - "internal/store/**"
   - "internal/core/protoarray/**"
 ---

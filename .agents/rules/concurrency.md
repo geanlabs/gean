@@ -2,7 +2,6 @@
 paths:
   - "internal/node/**"
   - "internal/syncer/**"
-  - "internal/aggregation/**"
   - "internal/core/lifecycle/**"
   - "internal/core/pending/**"
   - "internal/core/clock/**"

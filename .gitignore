@@ -5,9 +5,6 @@ bin/
 # Logs
 *.log
 
-# make spec-pq's reference tests and its download directory
+# make spec-tests's reference tests and its download directory
 spectests/
 spectests.download/
-
-# make devnet-pq's devnet files
-devnets/
