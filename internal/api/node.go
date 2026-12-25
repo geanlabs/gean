@@ -7,6 +7,8 @@ import (
 	"strconv"
 
 	"github.com/geanlabs/gean/internal/core/p2p/host"
+	"github.com/geanlabs/gean/internal/p2p"
+	"github.com/geanlabs/gean/internal/types"
 )
 
 func (a *api) version(*http.Request) (*answer, error) {
@@ -24,10 +26,12 @@ func (a *api) identity(*http.Request) (*answer, error) {
 		record = node.String()
 	}
 	metaData := a.Chain.MetaData()
+	syncnets := p2p.Syncnets(a.config, types.Epoch(uint64(a.Chain.CurrentSlot())/a.config.SlotsPerEpoch))
 	return &answer{data: map[string]any{
 		"peer_id": id, "enr": record, "p2p_addresses": addresses, "discovery_addresses": []string{},
 		"metadata": map[string]any{
 			"seq_number": decimal(metaData.SeqNumber), "attnets": hexString(metaData.Attnets[:]),
+			"syncnets":            hexString(syncnets[:]),
 			"custody_group_count": decimal(metaData.CustodyGroupCount),
 		},
 	}}, nil
@@ -97,7 +101,8 @@ func (a *api) peerCount(*http.Request) (*answer, error) {
 }
 
 // constants are those of the spec that the Beacon API's spec has besides the preset and the config, and
-// that clients read: the domain types of the forks up to Izar, and Gloas's builder payment threshold.
+// that clients read: the domain types of the forks up to Izar, how many validators aggregate, and Gloas's builder
+// payment threshold.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#constants
 var constants = map[string]any{
@@ -108,6 +113,7 @@ var constants = map[string]any{
 	"DOMAIN_CONTRIBUTION_AND_PROOF": "0x09000000", "DOMAIN_BLS_TO_EXECUTION_CHANGE": "0x0a000000",
 	"DOMAIN_BEACON_BUILDER": "0x0b000000", "DOMAIN_PTC_ATTESTER": "0x0c000000", "DOMAIN_PROPOSER_PREFERENCES": "0x0d000000",
 	"DOMAIN_BUILDER_DEPOSIT": "0x0e000000", "DOMAIN_ORBIT": "0x12000000",
+	"TARGET_AGGREGATORS_PER_COMMITTEE": "16", "SYNC_COMMITTEE_SUBNET_COUNT": "4", "TARGET_AGGREGATORS_PER_SYNC_SUBCOMMITTEE": "16",
 	"BUILDER_PAYMENT_THRESHOLD_NUMERATOR": "6", "BUILDER_PAYMENT_THRESHOLD_DENOMINATOR": "10",
 }
 

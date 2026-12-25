@@ -289,7 +289,7 @@ func (s *Service) answerMetaData(peer.ID, []byte) Objects {
 func (s *Service) answerMetaDataV3(peer.ID, []byte) Objects {
 	metaData := s.node.MetaData()
 	return one(s.config.SSZ().MarshalSSZ(&metaDataV3{
-		SeqNumber: metaData.SeqNumber, Attnets: metaData.Attnets, Syncnets: s.syncnets(), CustodyGroupCount: metaData.CustodyGroupCount,
+		SeqNumber: metaData.SeqNumber, Attnets: metaData.Attnets, Syncnets: Syncnets(s.config, types.Epoch(s.epoch.Load())), CustodyGroupCount: metaData.CustodyGroupCount,
 	}))
 }
 

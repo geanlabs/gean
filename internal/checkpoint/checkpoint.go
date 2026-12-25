@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strings"
 	"time"
 
 	transition "github.com/geanlabs/gean/internal/transition/izar"
@@ -148,11 +147,10 @@ func get(ctx context.Context, client *http.Client, from *url.URL) (types.Fork, [
 		return 0, nil, fmt.Errorf("the server answered %s: %q", response.Status, message)
 	}
 	name := response.Header.Get("Eth-Consensus-Version")
-	for fork := types.Gloas; fork <= types.Izar; fork++ {
-		if strings.EqualFold(name, fork.String()) {
-			encoded, err := io.ReadAll(io.LimitReader(response.Body, maxSize))
-			return fork, encoded, err
-		}
+	fork, ok := types.ForkNamed(name)
+	if !ok || fork < types.Gloas {
+		return 0, nil, fmt.Errorf("it is of fork %q, which gean does not run", name)
 	}
-	return 0, nil, fmt.Errorf("it is of fork %q, which gean does not run", name)
+	encoded, err := io.ReadAll(io.LimitReader(response.Body, maxSize))
+	return fork, encoded, err
 }
