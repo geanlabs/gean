@@ -143,6 +143,8 @@ func newChain(t testing.TB, executionGenesis types.Hash32, register func(int) (i
 		}
 		s.Balances = append(s.Balances, balance)
 	}
+	// Its bids count once an epoch is finalized.
+	s.Builders = []izar.Builder{{Pubkey: izar.XMSSPubkey{0xbb}, Balance: 100_000_000_000, WithdrawableEpoch: types.FarFutureEpoch}}
 	for epoch := range s.AttestingSets {
 		s.AttestingSets[epoch] = izar.AttestingSet{Epoch: types.Epoch(epoch), Core: core} //nolint:gosec // It is small.
 	}

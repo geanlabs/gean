@@ -214,7 +214,7 @@ func TestGetPayload(t *testing.T) {
 	}
 	commitment, proof := `"0x`+strings.Repeat("01", 48)+`"`, `"0x`+strings.Repeat("02", 48)+`"`
 	answer := func(blobs string) string {
-		return fmt.Sprintf(`"result":{"executionPayload":%s,"blockValue":"0x1","shouldOverrideBuilder":false,
+		return fmt.Sprintf(`"result":{"executionPayload":%s,"blockValue":"0x102","shouldOverrideBuilder":true,
 			"blobsBundle":{"commitments":[%s],"proofs":[%s,%s],"blobs":[%s]},"executionRequests":[]}`,
 			payload, commitment, proof, proof, blobs)
 	}
@@ -227,7 +227,7 @@ func TestGetPayload(t *testing.T) {
 		t.Errorf("payload ID %s", last.Params[0])
 	}
 	if !reflect.DeepEqual(built.Payload, want) || len(built.Blobs.Blobs) != 1 || len(built.Blobs.Proofs) != 2 ||
-		built.Blobs.Commitments[0][47] != 1 {
+		built.Blobs.Commitments[0][47] != 1 || built.Value.Int64() != 0x102 || !built.OverrideBuilder {
 		t.Errorf("built %+v", built)
 	}
 	client, _ = newTestClient(t, answer(""))

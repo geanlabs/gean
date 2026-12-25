@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"math/big"
 	"slices"
 	"sync"
 
@@ -20,8 +21,9 @@ type Engine struct {
 
 	mu     sync.Mutex
 	builds []engineBuild
-	// blobs is how many the payloads have.
+	// blobs is how many the payloads have, and value what they pay.
 	blobs int
+	value int64
 }
 
 type engineBuild struct {
@@ -37,6 +39,13 @@ func (e *Engine) SetBlobs(count int) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.blobs = count
+}
+
+// SetValue sets what the payloads pay, in wei.
+func (e *Engine) SetValue(wei int64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.value = wei
 }
 
 // Builds returns the attributes of the payloads that were started.
@@ -85,7 +94,7 @@ func (e *Engine) GetPayload(_ context.Context, id execution.PayloadID) (*executi
 	}
 	build := &e.builds[n-1]
 	a := &build.attributes
-	built := &execution.BuiltPayload{Payload: izar.ExecutionPayload{
+	built := &execution.BuiltPayload{Value: big.NewInt(e.value), Payload: izar.ExecutionPayload{
 		ParentHash: build.parent, FeeRecipient: a.SuggestedFeeRecipient, PrevRandao: a.PrevRandao, GasLimit: a.TargetGasLimit,
 		SlotNumber: uint64(a.SlotNumber), BlockNumber: uint64(a.SlotNumber), Timestamp: a.Timestamp, Withdrawals: a.Withdrawals,
 	}}

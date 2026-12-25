@@ -39,7 +39,8 @@ func TestReorgEvent(t *testing.T) {
 
 	events, stop := n.Subscribe()
 	defer stop()
-	for _, vote := range blocks.SingleVotes(other, 5) {
+	// The votes of one slot would only draw level.
+	for _, vote := range append(blocks.SingleVotes(other, 4), blocks.SingleVotes(other, 5)...) {
 		if err := n.gossip(vote); err != nil {
 			t.Fatal(err)
 		}
