@@ -64,6 +64,9 @@ type Config struct {
 	MaxAttestationSignaturesPerBlock        uint64
 	MaxAttesterSlashingSignaturesPerBlock   uint64
 	MaxOrbitAttestationSignaturesPerBlock   uint64
+	MaxAttestationsIzar                     uint64
+	MaxAttesterSlashingsIzar                uint64
+	MaxProposerSlashings                    uint64
 	ShardCommitteePeriod                    uint64
 	MinBuilderWithdrawabilityDelay          uint64
 	ConsolidationChurnLimitQuotient         uint64
@@ -163,6 +166,9 @@ func ParseConfig(data []byte) (*Config, error) {
 		{"MAX_ATTESTATION_SIGNATURES_PER_BLOCK", &c.MaxAttestationSignaturesPerBlock},
 		{"MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK", &c.MaxAttesterSlashingSignaturesPerBlock},
 		{"MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK", &c.MaxOrbitAttestationSignaturesPerBlock},
+		{"MAX_ATTESTATIONS_IZAR", &c.MaxAttestationsIzar},
+		{"MAX_ATTESTER_SLASHINGS_IZAR", &c.MaxAttesterSlashingsIzar},
+		{"MAX_PROPOSER_SLASHINGS", &c.MaxProposerSlashings},
 	} {
 		value, ok := p.values[v.name].(uint64)
 		if !ok {

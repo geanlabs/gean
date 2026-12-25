@@ -22,6 +22,7 @@ internal/da/           data availability: PeerDAS columns and sampling
 internal/importer/     block, envelope and column import
 internal/p2p/          topics, protocols and message handling
 internal/chain/        the goroutine that owns the chain, and what it answers peers
+internal/pool/         operations from gossip, kept for the blocks this node builds
 internal/syncer/       range and by-root sync
 internal/checkpoint/   the block that an empty store starts from
 internal/api/          the Beacon API

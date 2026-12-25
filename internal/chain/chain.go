@@ -20,6 +20,7 @@ import (
 	"github.com/geanlabs/gean/internal/importer"
 	"github.com/geanlabs/gean/internal/p2p"
 	"github.com/geanlabs/gean/internal/p2p/validate"
+	"github.com/geanlabs/gean/internal/pool"
 	"github.com/geanlabs/gean/internal/state"
 	"github.com/geanlabs/gean/internal/store"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
@@ -67,6 +68,7 @@ type Chain struct {
 	columns *da.Tracker
 	parked  parking
 	votes   map[izar.AttestationData][]types.ValidatorIndex
+	pool    *pool.Pool
 	// blocks and payloads are being imported.
 	blocks   map[types.Root]*blockImport
 	payloads map[types.Root]*payloadImport
@@ -91,6 +93,7 @@ func New(ctx context.Context, o Options) (*Chain, error) {
 		columns:   da.NewTracker(o.Sampled),
 		parked:    parking{},
 		votes:     map[izar.AttestationData][]types.ValidatorIndex{},
+		pool:      pool.New(o.Config),
 		blocks:    map[types.Root]*blockImport{},
 		payloads:  map[types.Root]*payloadImport{},
 		verifying: make(chan struct{}, runtime.GOMAXPROCS(0)),
@@ -197,6 +200,13 @@ func (c *Chain) onSlot() {
 		return of+types.Slot(2*c.Config.SlotsPerEpoch) >= slot || store.Contains(block) && !store.PayloadVerified(block)
 	})
 	c.parked.prune(slot)
+	if uint64(slot)%c.Config.SlotsPerEpoch == 0 {
+		if finalized, err := c.Importer.State(store.Finalized().Root); err != nil {
+			logger.Error(logger.Chain, "read the finalized state: %v", err)
+		} else {
+			c.pool.Prune(transition.ComputeEpochAtSlot(c.Config, slot), finalized)
+		}
+	}
 	for root, p := range c.payloads {
 		switch {
 		case !store.Contains(root):
