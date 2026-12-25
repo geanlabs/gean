@@ -3,10 +3,16 @@ package keys
 import (
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+
+	leanpq "leanvm.org/go"
 
 	"github.com/geanlabs/gean/internal/core/crypto/xmss"
 	"github.com/geanlabs/gean/internal/crypto/vrf"
@@ -155,5 +161,185 @@ func TestParseRange(t *testing.T) {
 		if got, err := ParseRange(text); err == nil {
 			t.Errorf("%q: %v, want an error", text, got)
 		}
+	}
+}
+
+func TestRecordSizes(t *testing.T) {
+	// eth2-val-tools' table of record sizes.
+	full := Range{0, 1<<32 - 1}
+	for _, tt := range []struct {
+		r          Range
+		xmss, vrfs int
+	}{{Range{0, 65535}, 1288, 10288}, {Range{0, 1048575}, 20488, 41008}, {full, 8 + 20<<22, 40 + 8 + 40<<16}} {
+		if got := xmssRecord(tt.r); got != tt.xmss {
+			t.Errorf("XMSS record over %v: %d bytes, want %d", tt.r, got, tt.xmss)
+		}
+		if got := vrfRecord(tt.r); got != tt.vrfs {
+			t.Errorf("VRF record over %v: %d bytes, want %d", tt.r, got, tt.vrfs)
+		}
+	}
+}
+
+func TestKeystoreAccount(t *testing.T) {
+	if n, ok := keystoreAccount([]byte(vectorScrypt)); !ok || n != 0 {
+		t.Errorf("vector: account %d, %v", n, ok)
+	}
+	if n, ok := keystoreAccount([]byte(`{"path":"m/5326/3600/708091751/0/44616"}`)); !ok || n != 44616 {
+		t.Errorf("account %d, %v, want 44616", n, ok)
+	}
+	for _, path := range []string{"", "m/5326/3600/1/1/0", "m/12381/3600/0/0/0", "m/5326/3600/1/0", "m/5326/3600/1/0/x", "m/5326/3600/1/0/4294967296"} {
+		if n, ok := keystoreAccount([]byte(`{"path":"` + path + `"}`)); ok {
+			t.Errorf("%q: account %d", path, n)
+		}
+	}
+}
+
+// writeKeystore writes the keystore of an account at the ERC-8517 path of its number, and returns the
+// account's seeds.
+func writeKeystore(t *testing.T, o Options, n uint32) (xmssSeed, vrfSeed [32]byte) {
+	t.Helper()
+	account := [32]byte{byte(n)}
+	publicKey, _ := testkeys.Write(t, o.KeysDir, o.SecretsDir, account, o.Leaves.Last, o.Slots.Last)
+	file := filepath.Join(o.KeysDir, fmt.Sprintf("0x%x", publicKey), "voting-keystore.json")
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = []byte(strings.Replace(string(data), `"version":5`, fmt.Sprintf(`"path":"m/5326/3600/1/0/%d","version":5`, n), 1))
+	if err := os.WriteFile(file, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	xmssSeed, vrfSeed, err = seeds(account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return xmssSeed, vrfSeed
+}
+
+func TestLoadNetworkCaches(t *testing.T) {
+	dir := t.TempDir()
+	o := Options{
+		KeysDir: filepath.Join(dir, "keys"), SecretsDir: filepath.Join(dir, "secrets"), CacheDir: filepath.Join(dir, "cache"),
+		Leaves: Range{0, 2047}, Slots: Range{0, 63}, XMSSCache: filepath.Join(dir, "set.xmss"), VRFCache: filepath.Join(dir, "set.vrf"),
+	}
+	// The files have a record at the offset of each account, and none before them.
+	xmssFile, err := os.Create(o.XMSSCache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vrfFile, err := os.Create(o.VRFCache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := map[xmss.PublicKey][40]byte{}
+	for _, n := range []uint32{1, 3} {
+		xmssSeed, vrfSeed := writeKeystore(t, o, n)
+		secret, err := xmss.SecretKeyFromSeed(xmssSeed, o.Leaves.First, o.Leaves.Last)
+		if err != nil {
+			t.Fatal(err)
+		}
+		publicKey, err := secret.PublicKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cache, err := secret.Cache()
+		secret.Close()
+		if err != nil || len(cache) != xmssRecord(o.Leaves) {
+			t.Fatalf("XMSS cache of %d bytes, %v", len(cache), err)
+		}
+		if _, err := xmssFile.WriteAt(cache, int64(n)*int64(len(cache))); err != nil {
+			t.Fatal(err)
+		}
+		proofs, err := leanpq.VrfKeyFromSeedPruned(vrfSeed, o.Slots.First, o.Slots.Last)
+		if err != nil {
+			t.Fatal(err)
+		}
+		root, err := proofs.Root()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cache, err = proofs.CacheBytes()
+		proofs.Close()
+		record := append(root[:], cache...)
+		if err != nil || len(record) != vrfRecord(o.Slots) {
+			t.Fatalf("VRF record of %d bytes, %v", len(record), err)
+		}
+		if _, err := vrfFile.WriteAt(record, int64(n)*int64(len(record))); err != nil {
+			t.Fatal(err)
+		}
+		roots[publicKey] = root
+	}
+	if err := errors.Join(xmssFile.Close(), vrfFile.Close()); err != nil {
+		t.Fatal(err)
+	}
+
+	check := func(when string, o Options) {
+		t.Helper()
+		keys, err := Load(t.Context(), o)
+		if err != nil || len(keys) != 2 {
+			t.Fatalf("%s: %d keys, %v", when, len(keys), err)
+		}
+		for _, key := range keys {
+			defer key.Close()
+			signature, err := key.XMSS.Sign(1500, xmss.Message{1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := xmss.Verify(key.PublicKey, xmss.Message{1}, signature); err != nil {
+				t.Errorf("%s: %v", when, err)
+			}
+			root, err := key.VRF.Root()
+			if err != nil || root != roots[key.PublicKey] {
+				t.Errorf("%s: VRF root %x, %v, want %x", when, root, err, roots[key.PublicKey])
+			}
+			proof, err := key.VRF.Proof(40)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := vrf.Verify(root, 40, &proof); err != nil {
+				t.Errorf("%s: %v", when, err)
+			}
+		}
+	}
+	check("from files", o)
+	fileURL := o
+	fileURL.CacheDir, fileURL.XMSSCache, fileURL.VRFCache = filepath.Join(dir, "cache1"), "file://"+o.XMSSCache, "file://"+o.VRFCache
+	check("by file URL", fileURL)
+	if caches, err := filepath.Glob(filepath.Join(o.CacheDir, "*.xmss")); err != nil || len(caches) != 2 {
+		t.Errorf("kept caches %v, %v", caches, err)
+	}
+
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.ServeFile(w, r, filepath.Join(dir, filepath.Base(r.URL.Path)))
+	}))
+	defer server.Close()
+	byURL := o
+	byURL.CacheDir, byURL.XMSSCache, byURL.VRFCache = filepath.Join(dir, "cache2"), server.URL+"/set.xmss", server.URL+"/set.vrf"
+	check("by URL", byURL)
+	if got := requests.Load(); got != 4 {
+		t.Errorf("%d requests, want a record of each kind for each key", got)
+	}
+
+	// A record that is damaged, or that a file does not have, is derived.
+	data, err := os.ReadFile(o.XMSSCache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data[xmssRecord(o.Leaves)+20]++
+	if err := os.WriteFile(o.XMSSCache, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(o.VRFCache, int64(3*vrfRecord(o.Slots))); err != nil {
+		t.Fatal(err)
+	}
+	o.CacheDir = filepath.Join(dir, "cache3")
+	check("with a damaged record and one missing", o)
+
+	// So is one of a file that cannot be read, so that keys sign without it.
+	for i, location := range []string{filepath.Join(dir, "none"), server.URL + "/none", "http://127.0.0.1:0/none"} {
+		o.CacheDir, o.XMSSCache, o.VRFCache = filepath.Join(dir, fmt.Sprintf("none%d", i)), location, location
+		check("without "+location, o)
 	}
 }

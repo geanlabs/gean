@@ -36,6 +36,8 @@ type Config struct {
 	// BeaconNode is the URL of the Beacon API to use.
 	BeaconNode          string
 	KeysDir, SecretsDir string
+	// XMSSCache and VRFCache are the network's caches of the keys, or empty.
+	XMSSCache, VRFCache string
 	Leaves, Slots       keys.Range
 	// NewKeys says that keys without a signing history have signed nothing but their registration.
 	NewKeys      bool
@@ -130,7 +132,8 @@ func Run(ctx context.Context, cfg Config) (err error) {
 	}
 	logger.Info(logger.Validator, "loading the keys, which takes a while the first time")
 	loaded, err := keys.Load(ctx, keys.Options{
-		KeysDir: cfg.KeysDir, SecretsDir: cfg.SecretsDir, CacheDir: filepath.Join(cfg.DataDir, "trees"), Leaves: cfg.Leaves, Slots: cfg.Slots,
+		KeysDir: cfg.KeysDir, SecretsDir: cfg.SecretsDir, CacheDir: filepath.Join(cfg.DataDir, "trees"),
+		XMSSCache: cfg.XMSSCache, VRFCache: cfg.VRFCache, Leaves: cfg.Leaves, Slots: cfg.Slots,
 	})
 	if err != nil {
 		return err
