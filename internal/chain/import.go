@@ -225,7 +225,7 @@ func (c *Chain) importPayload(signed *izar.SignedExecutionPayloadEnvelope, done 
 func (c *Chain) takeColumns(slot types.Slot, root types.Root, blobs []types.VersionedHash) {
 	missing := c.columns.Missing(root)
 	// The client drops the blobs of old blocks, and what this node made is published with its payload.
-	if len(blobs) == 0 || len(missing) == 0 || slot+1 < c.CurrentSlot() || c.proposals.made[root] != nil {
+	if len(blobs) == 0 || len(missing) == 0 || slot+1 < c.CurrentSlot() || c.Made(root) != nil {
 		return
 	}
 	c.group.Go(func() {
