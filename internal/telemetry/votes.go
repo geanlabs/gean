@@ -8,7 +8,9 @@ import (
 	"time"
 
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 const (
@@ -50,8 +52,12 @@ type ptcObject struct {
 // voteSlot returns the kind and slot of a vote. The kind is empty for other messages.
 func voteSlot(signed any) (kind string, slot types.Slot) {
 	switch m := signed.(type) {
+	case *heze.SingleAttestation:
+		return attestationKind, m.Data.Slot
 	case *izar.SingleAttestation:
 		return attestationKind, m.Data.Slot
+	case *heze.PayloadAttestationMessage:
+		return ptcKind, m.Data.Slot
 	case *izar.PayloadAttestationMessage:
 		return ptcKind, m.Data.Slot
 	}
@@ -81,20 +87,32 @@ func (r *Recorder) voteObject(signed any, topic string) (described, subnet any) 
 		root = hexString(hashed[:])
 	}
 	number := func(index uint64) string { return strconv.FormatUint(index, 10) }
-	switch m := signed.(type) {
-	case *izar.SingleAttestation:
+	attestation := func(m *versioned.SingleAttestation) (described, subnet any) {
 		if subnet = notExposed; isSubnet {
 			subnet = on
 		}
+		data := m.Data()
 		return attestationObject{
-			attestationKind, digest, m.Data.Slot, hexString(m.Data.BeaconBlockRoot[:]), root,
-			number(uint64(m.AttesterIndex)), number(uint64(m.CommitteeIndex)),
+			attestationKind, digest, data.Slot, hexString(data.BeaconBlockRoot[:]), root,
+			number(uint64(m.Attester())), number(uint64(m.Committee())),
 		}, subnet
-	case *izar.PayloadAttestationMessage:
+	}
+	ptc := func(m *versioned.PayloadAttestationMessage) (described, subnet any) {
+		data := m.Data()
 		return ptcObject{
-			ptcKind, digest, m.Data.Slot, number(uint64(m.ValidatorIndex)), hexString(m.Data.BeaconBlockRoot[:]),
-			m.Data.PayloadPresent, m.Data.BlobDataAvailable, root,
+			ptcKind, digest, data.Slot, number(uint64(m.Validator())), hexString(data.BeaconBlockRoot[:]),
+			data.PayloadPresent, data.BlobDataAvailable, root,
 		}, nil
+	}
+	switch m := signed.(type) {
+	case *heze.SingleAttestation:
+		return attestation(&versioned.SingleAttestation{BLS: m})
+	case *izar.SingleAttestation:
+		return attestation(&versioned.SingleAttestation{Izar: m})
+	case *heze.PayloadAttestationMessage:
+		return ptc(&versioned.PayloadAttestationMessage{BLS: m})
+	case *izar.PayloadAttestationMessage:
+		return ptc(&versioned.PayloadAttestationMessage{Izar: m})
 	}
 	return notExposed, nil
 }

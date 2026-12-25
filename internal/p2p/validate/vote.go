@@ -71,6 +71,22 @@ func subnetOf(c *types.Config, perSlot uint64, slot types.Slot, index types.Comm
 	return (perSlot*(uint64(slot)%c.SlotsPerEpoch) + uint64(index)) % subnets
 }
 
+// Subnets returns the subnets that a validator of this node sends a message to, which is a vote or a sync committee's
+// message from before Izar.
+func (c *Checker) Subnets(message any, nowMs uint64) ([]uint64, error) {
+	switch m := message.(type) {
+	case *hezetypes.SingleAttestation:
+		_, committees, err := c.committeesOf(&m.Data, false, nowMs)
+		if err != nil {
+			return nil, err
+		}
+		return []uint64{subnetOf(c.config, uint64(len(committees)), m.Data.Slot, m.CommitteeIndex, AttestationSubnetCount)}, nil
+	case *hezetypes.SyncCommitteeMessage:
+		return c.syncSubnets(m, nowMs)
+	}
+	return nil, fmt.Errorf("%T has no subnets to find", message)
+}
+
 // committeesOf makes the checks of a vote that need no committee. It returns the committees of the vote's slot, and a
 // state that has them and the keys of their members.
 func (c *Checker) committeesOf(data *izar.AttestationData, ofIzar bool, nowMs uint64) (*versioned.State, [][]types.ValidatorIndex, error) {
@@ -88,7 +104,10 @@ func (c *Checker) committeesOf(data *izar.AttestationData, ofIzar bool, nowMs ui
 		return nil, nil, fmt.Errorf("attestation of epoch %d is old", epoch)
 	case data.Target.Epoch != epoch:
 		return nil, nil, reject("attestation of slot %d has target epoch %d", data.Slot, data.Target.Epoch)
-	case (c.config.ForkAt(epoch) == types.Izar) != ofIzar:
+	case ofIzar && c.config.ForkAt(epoch) != types.Izar:
+		// The topics of Izar are joined before it starts.
+		return nil, nil, fmt.Errorf("attestation of slot %d is from before Izar", data.Slot)
+	case !ofIzar && c.config.ForkAt(epoch) == types.Izar:
 		return nil, nil, reject("attestation of slot %d is of another fork", data.Slot)
 	}
 	s, err := c.committeeState(epoch)

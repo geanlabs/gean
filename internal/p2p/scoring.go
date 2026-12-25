@@ -40,9 +40,9 @@ type topicTraffic struct {
 }
 
 // topicTraffics returns the traffic of the topics that have a weight. The others are left out because
-// how much they carry is up to builders, proposers and the number of blobs.
-func topicTraffics(c *types.Config) map[string]topicTraffic {
-	return map[string]topicTraffic{
+// how much they carry is up to builders, proposers and the number of blobs, and before Izar to the number of validators.
+func topicTraffics(c *types.Config, fork types.Fork) map[string]topicTraffic {
+	traffics := map[string]topicTraffic{
 		blockTopic:              {0.5, 1, 20},
 		envelopeTopic:           {0.5, 1, 20},
 		attestationTopic(0):     {1, float64(c.CoreSize+c.OrbitSize) / float64(c.SlotsPerEpoch*c.AttestationSubnetCountIzar), 4},
@@ -50,6 +50,11 @@ func topicTraffics(c *types.Config) map[string]topicTraffic {
 		proposerSlashingTopic:   {0.05, 1 / float64(5*c.SlotsPerEpoch), 100},
 		attesterSlashingTopic:   {0.05, 1 / float64(5*c.SlotsPerEpoch), 100},
 	}
+	if fork != types.Izar {
+		delete(traffics, attestationTopic(0))
+		traffics[payloadAttestationTopic] = topicTraffic{0.5, float64(c.PTCSize), 4}
+	}
+	return traffics
 }
 
 func slotDuration(c *types.Config) time.Duration {
@@ -71,16 +76,16 @@ func settled(decay, rate float64) float64 { return rate / (1 - decay) }
 // maxScore is the most that all topics together add to a score.
 func maxScore(c *types.Config) float64 {
 	weights := 0.0
-	for _, traffic := range topicTraffics(c) {
+	for _, traffic := range topicTraffics(c, types.Izar) {
 		weights += traffic.weight
 	}
 	return weights * (maxTimeInMeshScore + maxFirstDeliveryScore)
 }
 
-// topicScore returns how peers are scored on the topic of a short name. One invalid message costs as much
+// topicScore returns how peers are scored on the topic of a short name in a fork. One invalid message costs as much
 // as a peer can gain on all topics, and the cost grows with the square of their number.
-func topicScore(c *types.Config, name string) *pubsub.TopicScoreParams {
-	traffic := topicTraffics(c)[name]
+func topicScore(c *types.Config, fork types.Fork, name string) *pubsub.TopicScoreParams {
+	traffic := topicTraffics(c, fork)[name]
 	params := &pubsub.TopicScoreParams{
 		SkipAtomicValidation:           true,
 		TopicWeight:                    1,

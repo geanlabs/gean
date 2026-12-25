@@ -8,6 +8,7 @@ import (
 	"io"
 	"iter"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/network"
@@ -79,6 +80,8 @@ type Service struct {
 	host        *host.Host
 	genesisRoot types.Root
 	node        Node
+	// epoch is the one last given to UpdateRecord.
+	epoch atomic.Uint64
 	// forks has the fork of each fork digest that the config leads to.
 	forks map[types.ForkDigest]types.Fork
 
@@ -286,7 +289,7 @@ func (s *Service) answerMetaData(peer.ID, []byte) Objects {
 func (s *Service) answerMetaDataV3(peer.ID, []byte) Objects {
 	metaData := s.node.MetaData()
 	return one(s.config.SSZ().MarshalSSZ(&metaDataV3{
-		SeqNumber: metaData.SeqNumber, Attnets: metaData.Attnets, CustodyGroupCount: metaData.CustodyGroupCount,
+		SeqNumber: metaData.SeqNumber, Attnets: metaData.Attnets, Syncnets: s.syncnets(), CustodyGroupCount: metaData.CustodyGroupCount,
 	}))
 }
 
