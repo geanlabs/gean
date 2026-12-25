@@ -145,6 +145,9 @@ func Run(ctx context.Context, cfg Config) (err error) {
 		return err
 	}
 
+	if err := da.LoadSetup(); err != nil {
+		return fmt.Errorf("load the KZG trusted setup: %w", err)
+	}
 	n.chain, err = chain.New(ctx, chain.Options{
 		Config: c, Importer: i, Store: st, Clock: cfg.Clock, Verify: cfg.Verify,
 		Engine:      execution.NewClient(c, cfg.ExecutionURL, secret, cfg.Clock),
