@@ -1,6 +1,7 @@
 package keys
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/hex"
@@ -15,9 +16,11 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/geanlabs/gean/internal/core/crypto/bls"
 	"github.com/geanlabs/gean/internal/core/crypto/xmss"
 	"github.com/geanlabs/gean/internal/core/logger"
 	"github.com/geanlabs/gean/internal/crypto/vrf"
+	"github.com/geanlabs/gean/internal/types"
 )
 
 // Range is the leaves or slots that a key is made over, both ends included. It is a network's choice,
@@ -68,12 +71,9 @@ type Options struct {
 // Load reads every key. Deriving one takes a second for every 40,000 leaves, unless the network's cache or
 // that of an earlier start has it.
 func Load(ctx context.Context, o Options) (_ []*Key, err error) {
-	files, err := filepath.Glob(filepath.Join(o.KeysDir, "0x*", "voting-keystore.json"))
+	files, err := keystores(o.KeysDir)
 	if err != nil {
 		return nil, err
-	}
-	if len(files) == 0 {
-		return nil, fmt.Errorf("no keystores at %s", filepath.Join(o.KeysDir, "0x*", "voting-keystore.json"))
 	}
 	if err := os.MkdirAll(o.CacheDir, 0o700); err != nil {
 		return nil, err
@@ -88,22 +88,10 @@ func Load(ctx context.Context, o Options) (_ []*Key, err error) {
 			}
 		}
 	}()
-	g, ctx := errgroup.WithContext(ctx)
-	g.SetLimit(runtime.GOMAXPROCS(0))
-	for i, file := range files {
-		g.Go(func() error {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			key, err := o.load(ctx, file)
-			if err != nil {
-				return fmt.Errorf("%s: %w", file, err)
-			}
-			keys[i] = key
-			return nil
-		})
-	}
-	if err := g.Wait(); err != nil {
+	if err := forEach(ctx, files, func(ctx context.Context, i int) (err error) {
+		keys[i], err = o.load(ctx, files[i])
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	seen := map[xmss.PublicKey]bool{}
@@ -116,17 +104,83 @@ func Load(ctx context.Context, o Options) (_ []*Key, err error) {
 	return keys, nil
 }
 
+// BLSKey is what a validator signs with before Izar.
+type BLSKey struct {
+	PublicKey types.BLSPubkey
+	Secret    *bls.SecretKey
+}
+
+// LoadBLS reads every BLS key. The directories are laid out like those of Options.
+func LoadBLS(ctx context.Context, keysDir, secretsDir string) ([]*BLSKey, error) {
+	files, err := keystores(keysDir)
+	if err != nil {
+		return nil, err
+	}
+	keys := make([]*BLSKey, len(files))
+	if err := forEach(ctx, files, func(_ context.Context, i int) error {
+		data, password, err := readKeystore(files[i], secretsDir)
+		if err != nil {
+			return err
+		}
+		publicKey, secret, err := openBLSKeystore(data, password)
+		keys[i] = &BLSKey{publicKey, secret}
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	seen := map[types.BLSPubkey]bool{}
+	for i, key := range keys {
+		if seen[key.PublicKey] {
+			return nil, fmt.Errorf("%s has the key of another keystore", files[i])
+		}
+		seen[key.PublicKey] = true
+	}
+	return keys, nil
+}
+
+// keystores returns the files of the keystores in a directory.
+func keystores(dir string) ([]string, error) {
+	pattern := filepath.Join(dir, "0x*", "voting-keystore.json")
+	files, err := filepath.Glob(pattern)
+	if err == nil && len(files) == 0 {
+		err = fmt.Errorf("no keystores at %s", pattern)
+	}
+	return files, err
+}
+
+// forEach calls f with the index of each file, on every core. It returns the first error, with the file's name.
+func forEach(ctx context.Context, files []string, f func(ctx context.Context, i int) error) error {
+	g, ctx := errgroup.WithContext(ctx)
+	g.SetLimit(runtime.GOMAXPROCS(0))
+	for i, file := range files {
+		g.Go(func() error {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if err := f(ctx, i); err != nil {
+				return fmt.Errorf("%s: %w", file, err)
+			}
+			return nil
+		})
+	}
+	return g.Wait()
+}
+
+// readKeystore returns a keystore and its password.
+func readKeystore(file, secretsDir string) (data, password []byte, err error) {
+	if data, err = os.ReadFile(file); err != nil {
+		return nil, nil, err
+	}
+	password, err = os.ReadFile(filepath.Join(secretsDir, filepath.Base(filepath.Dir(file))))
+	return data, bytes.TrimRight(password, "\r\n"), err
+}
+
 func (o Options) load(ctx context.Context, file string) (*Key, error) {
-	data, err := os.ReadFile(file)
+	data, password, err := readKeystore(file, o.SecretsDir)
 	if err != nil {
 		return nil, err
 	}
-	name := filepath.Base(filepath.Dir(file))
-	password, err := os.ReadFile(filepath.Join(o.SecretsDir, name))
-	if err != nil {
-		return nil, err
-	}
-	publicKey, account, err := openKeystore(data, []byte(strings.TrimRight(string(password), "\r\n")))
+	publicKey, account, err := openKeystore(data, password)
 	if err != nil {
 		return nil, err
 	}

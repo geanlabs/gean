@@ -184,7 +184,7 @@ func TestSignRefusesSpentKey(t *testing.T) {
 	if err := s.Sign(Request{k.PublicKey, &izar.BeaconBlock{Slot: 9}})[0].Err; !errors.Is(err, ErrSpent) {
 		t.Errorf("block: %v, want %v", err, ErrSpent)
 	}
-	if r, err := s.history.get(k.PublicKey); err != nil || r.hasBlock {
+	if r, err := s.history.get(keyID(k.PublicKey[:])); err != nil || r.hasBlock {
 		t.Errorf("record %+v, %v", r, err)
 	}
 }
@@ -520,13 +520,13 @@ func TestInterchange(t *testing.T) {
 	mustSign(t, s, a, &izar.BeaconBlock{Slot: 70})
 	mustSign(t, s, a, vote(9))
 	var exported bytes.Buffer
-	if err := Export(from, &exported); err == nil {
+	if _, _, err := Export(from, &exported, false); err == nil {
 		t.Error("exported while a signer has it open")
 	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := Export(from, &exported); err != nil {
+	if _, _, err := Export(from, &exported, false); err != nil {
 		t.Fatal(err)
 	}
 	for _, part := range []string{`"interchange_format_version":"6"`, `"used_leaf_ranges":[{"first":"0","last":"3"}]`, `"signed_blocks":[{"slot":"70"}]`,
@@ -563,7 +563,7 @@ func TestInterchange(t *testing.T) {
 	if leaf := mustSign(t, open(t, to, false, a), a, vote(9)); leaf != 5 {
 		t.Errorf("signature at leaf %d after importing an older history, want 5", leaf)
 	}
-	if err := Export(filepath.Join(t.TempDir(), "none"), &exported); err == nil {
+	if _, _, err := Export(filepath.Join(t.TempDir(), "none"), &exported, false); err == nil {
 		t.Error("exported from a directory that is not there")
 	}
 }
@@ -609,7 +609,7 @@ func TestImportRefuses(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer h.close() //nolint:errcheck // Nothing was written.
-	if r, err := h.get(xmss.PublicKey{39: 1}); err != nil || r != (record{nextLeaf: 13}) {
+	if r, err := h.get(keyID(append(make([]byte, 39), 1))); err != nil || r != (record{nextLeaf: 13}) {
 		t.Errorf("record %+v, %v, want the next leaf 13", r, err)
 	}
 }

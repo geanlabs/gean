@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/geanlabs/gean/internal/core/crypto/bls"
 	"github.com/geanlabs/gean/internal/core/crypto/xmss"
 	"github.com/geanlabs/gean/internal/crypto/vrf"
 )
@@ -41,20 +42,45 @@ func Write(t testing.TB, keysDir, secretsDir string, account [32]byte, lastLeaf,
 	vrfRoot, err = proofs.Root()
 	check(err)
 
-	derived, err := pbkdf2.Key(sha256.New, "secret", []byte{1}, 1, 64)
+	write(t, keysDir, secretsDir, publicKey[:], account, 32, `,"scheme":"leanxmss","version":5`)
+	return publicKey, vrfRoot
+}
+
+// WriteBLS writes the keystore of a BLS secret key and its password. It returns the public key.
+func WriteBLS(t testing.TB, keysDir, secretsDir string, encoded [32]byte) (publicKey [48]byte) {
+	t.Helper()
+	secret, err := bls.ParseSecretKey(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publicKey = secret.PublicKey()
+	write(t, keysDir, secretsDir, publicKey[:], encoded, 16, `,"version":4`)
+	return publicKey
+}
+
+// write writes the keystore of a secret, encrypted with a key of a size, and its password. The rest is the keystore's
+// other fields.
+func write(t testing.TB, keysDir, secretsDir string, publicKey []byte, secret [32]byte, keySize int, rest string) {
+	t.Helper()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	derived, err := pbkdf2.Key(sha256.New, "secret", []byte{1}, 1, 2*keySize)
 	check(err)
-	block, err := aes.NewCipher(derived[:32])
+	block, err := aes.NewCipher(derived[:keySize])
 	check(err)
 	var encrypted [32]byte
-	cipher.NewCTR(block, make([]byte, aes.BlockSize)).XORKeyStream(encrypted[:], account[:])
-	checksum := sha256.Sum256(append(derived[32:64:64], encrypted[:]...))
-	keystore := fmt.Sprintf(`{"crypto":{"kdf":{"function":"pbkdf2","params":{"dklen":64,"c":1,"prf":"hmac-sha256","salt":"01"}},
-		"checksum":{"function":"sha256","message":"%x"},"cipher":{"function":"aes-256-ctr","params":{"iv":"%032x"},"message":"%x"}},
-		"scheme":"leanxmss","pubkey":"%x","version":5}`, checksum, 0, encrypted, publicKey)
+	cipher.NewCTR(block, make([]byte, aes.BlockSize)).XORKeyStream(encrypted[:], secret[:])
+	checksum := sha256.Sum256(append(derived[keySize:2*keySize:2*keySize], encrypted[:]...))
+	keystore := fmt.Sprintf(`{"crypto":{"kdf":{"function":"pbkdf2","params":{"dklen":%d,"c":1,"prf":"hmac-sha256","salt":"01"}},
+		"checksum":{"function":"sha256","message":"%x"},"cipher":{"function":"aes-%d-ctr","params":{"iv":"%032x"},"message":"%x"}},
+		"pubkey":"%x"%s}`, 2*keySize, checksum, 8*keySize, 0, encrypted, publicKey, rest)
 	name := fmt.Sprintf("0x%x", publicKey)
 	check(os.MkdirAll(filepath.Join(keysDir, name), 0o700))
 	check(os.MkdirAll(secretsDir, 0o700))
 	check(os.WriteFile(filepath.Join(keysDir, name, "voting-keystore.json"), []byte(keystore), 0o600))
 	check(os.WriteFile(filepath.Join(secretsDir, name), []byte("secret\n"), 0o600))
-	return publicKey, vrfRoot
 }

@@ -25,8 +25,8 @@ var (
 	domainProposerPreferences         = [4]byte{0x0d, 0x00, 0x00, 0x00}
 )
 
-// syncAggregatorSelectionData is what a member of the sync committee signs to show that it was chosen to aggregate.
-type syncAggregatorSelectionData struct {
+// SyncAggregatorSelection is what a member of the sync committee signs to show that it was chosen to aggregate.
+type SyncAggregatorSelection struct {
 	Slot              types.Slot
 	SubcommitteeIndex uint64
 }
@@ -97,7 +97,7 @@ func VerifyContributionAndProof(c *types.Config, s *heze.BeaconState, signed *he
 	message := &signed.Message
 	contribution, epoch := &message.Contribution, computeEpochAtSlot(c, message.Contribution.Slot)
 	key, p := s.Validators[message.AggregatorIndex].Pubkey, reader(c, s, verify)
-	selection := &syncAggregatorSelectionData{contribution.Slot, contribution.SubcommitteeIndex}
+	selection := &SyncAggregatorSelection{contribution.Slot, contribution.SubcommitteeIndex}
 	if err := p.verifyOne(key, selection, domainAt(c, s, domainSyncCommitteeSelectionProof, epoch), message.SelectionProof); err != nil {
 		return err
 	}

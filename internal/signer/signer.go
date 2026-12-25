@@ -1,5 +1,5 @@
 // Package signer signs with validators' keys. It is the only place that does, as it keeps two promises:
-// a key never signs twice at one leaf, which would let anyone forge its signatures, and never signs what
+// an XMSS key never signs twice at one leaf, which would let anyone forge its signatures, and no key signs what
 // may get its validator slashed. What a key signs is on disk before the signature exists, so a crash
 // can waste a leaf but not use it again.
 package signer
@@ -14,17 +14,20 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/geanlabs/gean/internal/core/crypto/bls"
 	"github.com/geanlabs/gean/internal/core/crypto/xmss"
 	"github.com/geanlabs/gean/internal/crypto/keys"
+	"github.com/geanlabs/gean/internal/transition/heze"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
-	"github.com/geanlabs/gean/internal/types/izar"
 )
 
 // Signer signs with a set of keys on one chain.
 type Signer struct {
 	config *types.Config
 	keys   map[xmss.PublicKey]*key
+	// blsKeys sign before Izar.
+	blsKeys map[types.BLSPubkey]*bls.SecretKey
 
 	mu      sync.Mutex
 	history *history
@@ -42,9 +45,10 @@ type Options struct {
 	Dir                   string
 	GenesisValidatorsRoot types.Root
 	Keys                  []*keys.Key
+	BLSKeys               []*keys.BLSKey
 	// NewKeys lets keys without a history start one.
 	NewKeys bool
-	// FirstUnusedLeaf is a leaf before which no key signs, whatever its history says. It is 0 if keys without
+	// FirstUnusedLeaf is a leaf before which no XMSS key signs, whatever its history says. It is 0 if keys without
 	// a history have signed nothing but their registration.
 	FirstUnusedLeaf uint64
 }
@@ -60,8 +64,8 @@ func New(o Options) (_ *Signer, err error) {
 			err = errors.Join(err, h.close())
 		}
 	}()
-	s := &Signer{config: o.Config, keys: map[xmss.PublicKey]*key{}, history: h}
-	changed := map[xmss.PublicKey]record{}
+	s := &Signer{config: o.Config, keys: map[xmss.PublicKey]*key{}, blsKeys: map[types.BLSPubkey]*bls.SecretKey{}, history: h}
+	changed := map[keyID]record{}
 	for _, k := range o.Keys {
 		first, last, err := k.XMSS.Leaves()
 		if err != nil {
@@ -72,7 +76,8 @@ func New(o Options) (_ *Signer, err error) {
 		if o.FirstUnusedLeaf != 0 && (o.FirstUnusedLeaf < firstUnused || o.FirstUnusedLeaf > uint64(last)) {
 			return nil, fmt.Errorf("the first unused leaf %d is not one of the leaves %d to %d of %x", o.FirstUnusedLeaf, firstUnused, last, k.PublicKey)
 		}
-		r, err := h.get(k.PublicKey)
+		id := keyID(k.PublicKey[:])
+		r, err := h.get(id)
 		isNew := errors.Is(err, ErrNoHistory) && o.NewKeys
 		if isNew {
 			r, err = record{nextLeaf: firstUnused}, nil
@@ -82,7 +87,16 @@ func New(o Options) (_ *Signer, err error) {
 		}
 		if isNew || r.nextLeaf < o.FirstUnusedLeaf {
 			r.nextLeaf = max(r.nextLeaf, o.FirstUnusedLeaf)
-			changed[k.PublicKey] = r
+			changed[id] = r
+		}
+	}
+	for _, k := range o.BLSKeys {
+		s.blsKeys[k.PublicKey] = k.Secret
+		id := keyID(k.PublicKey[:])
+		if _, err := h.get(id); errors.Is(err, ErrNoHistory) && o.NewKeys {
+			changed[id] = record{}
+		} else if err != nil {
+			return nil, err
 		}
 	}
 	if len(changed) > 0 {
@@ -146,47 +160,108 @@ func (s *Signer) Sign(requests ...Request) []Result {
 
 // reserve takes a leaf for each request without an error, once what it signs is on disk.
 func (s *Signer) reserve(requests []Request, results []Result) []uint32 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	leaves := make([]uint32, len(requests))
-	changed := map[xmss.PublicKey]record{}
-	for i, r := range requests {
-		if results[i].Err != nil {
-			continue
+	s.advance(len(requests), func(i int) *error { return &results[i].Err }, func(i int, before func(keyID) (record, error)) (id keyID, after record, err error) {
+		k, id := s.keys[requests[i].Key], keyID(requests[i].Key[:])
+		if k == nil {
+			return id, after, fmt.Errorf("no key %s", id)
 		}
-		before, ok := changed[r.Key]
-		if !ok {
-			before, results[i].Err = s.known(r.Key)
+		if after, err = before(id); err != nil {
+			return id, after, err
 		}
-		if results[i].Err != nil {
-			continue
-		}
-		var after record
-		if leaves[i], after, results[i].Err = s.keys[r.Key].next(before, r.Object); results[i].Err == nil {
-			changed[r.Key] = after
-		}
-	}
-	if len(changed) == 0 {
-		return leaves
-	}
-	if err := s.history.put(changed); err != nil {
-		for i := range results {
-			if results[i].Err == nil {
-				results[i].Err = err
-			}
-		}
-	}
+		leaves[i], after, err = k.next(after, requests[i].Object)
+		return id, after, err
+	})
 	return leaves
 }
 
-func (s *Signer) known(publicKey xmss.PublicKey) (record, error) {
+// BLSRequest asks for a BLS key's signature of an object, in the form that the SigningRoot of Heze's transition takes.
+// The object must not change until SignBLS returns.
+type BLSRequest struct {
+	Key    types.BLSPubkey
+	Object any
+}
+
+// BLSResult is the answer to one request.
+type BLSResult struct {
+	Signature types.BLSSignature
+	Err       error
+}
+
+// SignBLS answers requests, in their order, as Sign does.
+func (s *Signer) SignBLS(requests ...BLSRequest) []BLSResult {
+	results := make([]BLSResult, len(requests))
+	messages := make([]types.Root, len(requests))
+	for i, r := range requests {
+		messages[i], results[i].Err = heze.SigningRoot(s.config, s.history.root, r.Object)
+	}
+	s.advance(len(requests), func(i int) *error { return &results[i].Err }, func(i int, before func(keyID) (record, error)) (id keyID, after record, err error) {
+		id = keyID(requests[i].Key[:])
+		if s.blsKeys[requests[i].Key] == nil {
+			return id, after, fmt.Errorf("no key %s", id)
+		}
+		if after, err = before(id); err != nil {
+			return id, after, err
+		}
+		after, err = after.with(requests[i].Object)
+		return id, after, err
+	})
+	var g errgroup.Group
+	g.SetLimit(runtime.GOMAXPROCS(0))
+	for i, r := range requests {
+		if results[i].Err == nil {
+			g.Go(func() error {
+				results[i].Signature = s.blsKeys[r.Key].Sign(messages[i])
+				return nil
+			})
+		}
+	}
+	_ = g.Wait() // Nothing returns an error.
+	return results
+}
+
+// advance changes the records of keys for a number of requests, and returns once they are on disk. For each request
+// without an error, next returns a key and its new record, given one to look up what the record is so far.
+func (s *Signer) advance(requests int, failure func(i int) *error, next func(i int, before func(keyID) (record, error)) (keyID, record, error)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	changed := map[keyID]record{}
+	before := func(id keyID) (record, error) {
+		if r, ok := changed[id]; ok {
+			return r, nil
+		}
+		return s.known(id)
+	}
+	for i := range requests {
+		if *failure(i) != nil {
+			continue
+		}
+		id, after, err := next(i, before)
+		if err != nil {
+			*failure(i) = err
+			continue
+		}
+		if r, err := before(id); err != nil || r != after {
+			changed[id] = after
+		}
+	}
+	if len(changed) == 0 {
+		return
+	}
+	if err := s.history.put(changed); err != nil {
+		for i := range requests {
+			if *failure(i) == nil {
+				*failure(i) = err
+			}
+		}
+	}
+}
+
+func (s *Signer) known(id keyID) (record, error) {
 	if s.history.failed != nil {
 		return record{}, s.history.failed
 	}
-	if s.keys[publicKey] == nil {
-		return record{}, fmt.Errorf("no key %x", publicKey)
-	}
-	return s.history.get(publicKey)
+	return s.history.get(id)
 }
 
 // firstUnused returns the first leaf for the signer to use. The one before signed the key's registration.
@@ -194,13 +269,7 @@ func (k *key) firstUnused() uint64 { return k.first + 1 }
 
 // next returns the leaf to sign an object at, and the record after that.
 func (k *key) next(r record, object any) (leaf uint32, after record, err error) {
-	switch o := object.(type) {
-	case *izar.BeaconBlock:
-		r, err = r.block(o.Slot)
-	case *izar.AttestationData:
-		r, err = r.attestation(o.Source.Epoch, o.Target.Epoch)
-	}
-	if err != nil {
+	if r, err = r.with(object); err != nil {
 		return 0, r, err
 	}
 	next := max(r.nextLeaf, k.firstUnused())
@@ -223,13 +292,13 @@ func (k *key) sign(leaf uint32, message xmss.Message) Result {
 	return Result{Signature: signature}
 }
 
-// LeavesLeft returns how many leaves each key has left.
+// LeavesLeft returns how many leaves each XMSS key has left.
 func (s *Signer) LeavesLeft() (map[xmss.PublicKey]uint64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	left := map[xmss.PublicKey]uint64{}
 	for _, publicKey := range slices.Collect(maps.Keys(s.keys)) {
-		r, err := s.known(publicKey)
+		r, err := s.known(keyID(publicKey[:]))
 		if err != nil {
 			return nil, err
 		}

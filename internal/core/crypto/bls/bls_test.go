@@ -77,3 +77,31 @@ func TestAggregateSignatures(t *testing.T) {
 		t.Errorf("of what is no signature: %v", err)
 	}
 }
+
+func TestSecretKey(t *testing.T) {
+	secret, err := ParseSecretKey([32]byte{31: 7})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ParsePublicKey(secret.PublicKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := [32]byte{1}
+	if err := Verify([]*PublicKey{key}, message, secret.Sign(message)); err != nil {
+		t.Error(err)
+	}
+	order := [32]byte{
+		0x73, 0xed, 0xa7, 0x53, 0x29, 0x9d, 0x7d, 0x48, 0x33, 0x39, 0xd8, 0x08, 0x09, 0xa1, 0xd8, 0x05,
+		0x53, 0xbd, 0xa4, 0x02, 0xff, 0xfe, 0x5b, 0xfe, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x01,
+	}
+	for _, encoded := range [][32]byte{{}, order, {0xff}} {
+		if _, err := ParseSecretKey(encoded); !errors.Is(err, errInvalidSecretKey) {
+			t.Errorf("%x: %v, want %v", encoded, err, errInvalidSecretKey)
+		}
+	}
+	order[31] = 0
+	if _, err := ParseSecretKey(order); err != nil {
+		t.Errorf("the number below the order: %v", err)
+	}
+}

@@ -10,13 +10,13 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/geanlabs/gean/internal/core/crypto/xmss"
 	"github.com/geanlabs/gean/internal/types"
 )
 
-// interchange is a signing history in the format that clients share.
+// interchange is a signing history in the format that clients share. That of BLS keys is the same without leaves.
 //
 // https://eips.ethereum.org/EIPS/eip-8559
+// https://eips.ethereum.org/EIPS/eip-3076
 type interchange struct {
 	Metadata struct {
 		Version string `json:"interchange_format_version"`
@@ -28,7 +28,7 @@ type interchange struct {
 type interchangeKey struct {
 	Pubkey string `json:"pubkey"`
 	// A list that is missing is nil, and refused: it is not the same as an empty one.
-	UsedLeafRanges     []leafRange         `json:"used_leaf_ranges"`
+	UsedLeafRanges     []leafRange         `json:"used_leaf_ranges,omitzero"`
 	SignedBlocks       []signedBlock       `json:"signed_blocks"`
 	SignedAttestations []signedAttestation `json:"signed_attestations"`
 }
@@ -47,26 +47,41 @@ type signedAttestation struct {
 	Target string `json:"target_epoch"`
 }
 
-const interchangeVersion = "6"
+// These are the versions of the format for XMSS and for BLS keys.
+const (
+	xmssVersion = "6"
+	blsVersion  = "5"
+)
 
-// Export writes the signing history in dir. It fails while a signer has it open. The keys must not sign
-// here again if they go on to sign elsewhere.
-func Export(dir string, w io.Writer) (err error) {
+// Export writes the signing history in dir, of the XMSS or of the BLS keys, and returns how many keys that is and how many
+// are of the other kind. It fails if there are none to write, and while a signer has the history open. The keys must not
+// sign here again if they go on to sign elsewhere.
+func Export(dir string, w io.Writer, ofBLS bool) (written, left int, err error) {
 	h, err := openHistory(dir, nil)
 	if err != nil {
-		return err
+		return 0, 0, err
 	}
 	defer func() { err = errors.Join(err, h.close()) }()
 	out := interchange{Data: []interchangeKey{}}
-	out.Metadata.Version, out.Metadata.Root = interchangeVersion, "0x"+hex.EncodeToString(h.root[:])
+	size := xmssSize
+	out.Metadata.Version, out.Metadata.Root = xmssVersion, "0x"+hex.EncodeToString(h.root[:])
+	if ofBLS {
+		size, out.Metadata.Version = blsSize, blsVersion
+	}
 	for _, publicKey := range h.keys() {
+		if len(publicKey) != size {
+			left++
+			continue
+		}
 		r, err := h.get(publicKey)
 		if err != nil {
-			return err
+			return 0, 0, err
 		}
 		k := interchangeKey{
-			Pubkey:         "0x" + hex.EncodeToString(publicKey[:]),
-			UsedLeafRanges: []leafRange{}, SignedBlocks: []signedBlock{}, SignedAttestations: []signedAttestation{},
+			Pubkey: "0x" + publicKey.String(), SignedBlocks: []signedBlock{}, SignedAttestations: []signedAttestation{},
+		}
+		if !ofBLS {
+			k.UsedLeafRanges = []leafRange{}
 		}
 		if r.nextLeaf > 0 {
 			k.UsedLeafRanges = append(k.UsedLeafRanges, leafRange{"0", decimal(r.nextLeaf - 1)})
@@ -79,12 +94,15 @@ func Export(dir string, w io.Writer) (err error) {
 		}
 		out.Data = append(out.Data, k)
 	}
-	return json.NewEncoder(w).Encode(out)
+	if len(out.Data) == 0 {
+		return 0, left, fmt.Errorf("the history has none of these keys, and %d of the other kind", left)
+	}
+	return len(out.Data), left, json.NewEncoder(w).Encode(out)
 }
 
 func decimal(n uint64) string { return strconv.FormatUint(n, 10) }
 
-// Import adds a signing history to the one in dir, making that if there is none, and returns how many
+// Import adds a signing history of XMSS or BLS keys to the one in dir, making that if there is none, and returns how many
 // keys it was of. It fails while a signer has it open. A leaf below any used one counts as used.
 func Import(dir string, data []byte) (keys int, err error) {
 	var in interchange
@@ -97,8 +115,11 @@ func Import(dir string, data []byte) (keys int, err error) {
 	if err := json.Unmarshal(data, &in); err != nil {
 		return 0, err
 	}
-	if in.Metadata.Version != interchangeVersion {
-		return 0, fmt.Errorf("interchange format version %q, want %s", in.Metadata.Version, interchangeVersion)
+	size, ofBLS := xmssSize, in.Metadata.Version == blsVersion
+	if ofBLS {
+		size = blsSize
+	} else if in.Metadata.Version != xmssVersion {
+		return 0, fmt.Errorf("interchange format version %q, want %s for XMSS keys or %s for BLS keys", in.Metadata.Version, xmssVersion, blsVersion)
 	}
 	var root types.Root
 	if err := readHex(root[:], in.Metadata.Root); err != nil {
@@ -107,17 +128,18 @@ func Import(dir string, data []byte) (keys int, err error) {
 	if in.Data == nil {
 		return 0, errors.New("no data")
 	}
-	records := map[xmss.PublicKey]record{}
+	records := map[keyID]record{}
 	for i, k := range in.Data {
-		var publicKey xmss.PublicKey
-		if err := readHex(publicKey[:], k.Pubkey); err != nil {
+		publicKey := make([]byte, size)
+		if err := readHex(publicKey, k.Pubkey); err != nil {
 			return 0, fmt.Errorf("key %d: %w", i, err)
 		}
-		r, err := k.record()
+		r, err := k.record(ofBLS)
 		if err != nil {
 			return 0, fmt.Errorf("key %s: %w", k.Pubkey, err)
 		}
-		records[publicKey] = records[publicKey].merge(r)
+		id := keyID(publicKey)
+		records[id] = records[id].merge(r)
 	}
 
 	h, err := openHistory(dir, &root)
@@ -168,11 +190,16 @@ func checkNames(d *json.Decoder) error {
 }
 
 // record returns the record of what a key signed.
-func (k *interchangeKey) record() (r record, err error) {
-	if k.UsedLeafRanges == nil || k.SignedBlocks == nil || k.SignedAttestations == nil {
-		return r, errors.New("used_leaf_ranges, signed_blocks or signed_attestations is missing")
+func (k *interchangeKey) record(ofBLS bool) (r record, err error) {
+	if k.SignedBlocks == nil || k.SignedAttestations == nil {
+		return r, errors.New("signed_blocks or signed_attestations is missing")
 	}
-	if len(k.UsedLeafRanges) == 0 && len(k.SignedBlocks)+len(k.SignedAttestations) > 0 {
+	switch {
+	case ofBLS && k.UsedLeafRanges != nil:
+		return r, errors.New("a BLS key has no used_leaf_ranges")
+	case !ofBLS && k.UsedLeafRanges == nil:
+		return r, errors.New("used_leaf_ranges is missing")
+	case !ofBLS && len(k.UsedLeafRanges) == 0 && len(k.SignedBlocks)+len(k.SignedAttestations) > 0:
 		return r, errors.New("it has signed, but has no used leaves")
 	}
 	for _, leaves := range k.UsedLeafRanges {

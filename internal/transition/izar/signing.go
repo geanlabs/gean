@@ -30,6 +30,9 @@ func SigningRoot(c *types.Config, genesisValidatorsRoot types.Root, object any) 
 	default:
 		return xmss.Message{}, fmt.Errorf("validators do not sign %T", object)
 	}
+	if c.ForkAt(epoch) != types.Izar {
+		return xmss.Message{}, fmt.Errorf("epoch %d is before Izar, when validators do not sign %T with XMSS keys", epoch, object)
+	}
 	root, err := c.SSZ().HashTreeRoot(object)
 	if err != nil {
 		return xmss.Message{}, err
