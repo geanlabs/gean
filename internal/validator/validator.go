@@ -42,6 +42,7 @@ type Config struct {
 	FeeRecipient types.ExecutionAddress
 	GasLimit     uint64
 	Graffiti     [32]byte
+	Bids         BidTerms
 	// MetricsAddress is where to serve metrics, or empty.
 	MetricsAddress string
 	// Telemetry is what to send to an OpenTelemetry collector, which the environment names, and Version names this program there.
@@ -50,6 +51,14 @@ type Config struct {
 
 	// Clock is the system's unless set.
 	Clock clock.Clock
+}
+
+// BidTerms is when to take the payload of a builder instead of the node's.
+type BidTerms struct {
+	// Min is the least that a bid has to pay.
+	Min types.Gwei
+	// Boost is what percentage of a bid's value to compare with the value of the node's payload.
+	Boost uint64
 }
 
 // SigningDir returns where the signing history is in a data directory.
@@ -288,7 +297,7 @@ func (c *client) publishBlock(ctx context.Context, slot types.Slot, proposer typ
 	if err != nil {
 		return nil, none, telemetry.Construction, err
 	}
-	contents, err := c.node.produceBlock(ctx, slot, (*izar.VRFProof)(&reveal), c.Graffiti)
+	contents, err := c.node.produceBlock(ctx, slot, (*izar.VRFProof)(&reveal), c.Graffiti, c.Bids)
 	if err != nil {
 		return nil, none, telemetry.Construction, err
 	}

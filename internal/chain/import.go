@@ -46,6 +46,8 @@ func (c *Chain) Receive(from peer.ID, message any) {
 		if err := c.Importer.OnPayloadVote(m); err != nil {
 			logger.Warn(logger.Chain, "payload vote for block %x: %v", m.Data.BeaconBlockRoot, err)
 		}
+	case *izar.SignedExecutionPayloadBid:
+		c.addBid(m)
 	case *izar.ProposerSlashing:
 		c.pool.AddProposerSlashing(m)
 	case *izar.SignedProposerPreferences:

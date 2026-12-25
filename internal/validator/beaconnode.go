@@ -256,13 +256,14 @@ func (b *beaconNode) events(ctx context.Context, f func(event)) error {
 
 // produceBlock has the node make a block. It comes with its payload, unless a builder reveals that. Not every node
 // hands out the payload on its own afterwards.
-func (b *beaconNode) produceBlock(ctx context.Context, slot types.Slot, reveal *izar.VRFProof, graffiti [32]byte) (*izar.BlockContents, error) {
+func (b *beaconNode) produceBlock(ctx context.Context, slot types.Slot, reveal *izar.VRFProof, graffiti [32]byte, bids BidTerms) (*izar.BlockContents, error) {
 	var digits strings.Builder
 	for _, part := range reveal {
 		fmt.Fprintf(&digits, "%x", part)
 	}
 	path := fmt.Sprintf("/eth/v4/validator/blocks/%d?include_payload=true&graffiti=0x%x&randao_reveal=0x%s", slot, graffiti, digits.String())
-	response, data, err := b.call(ctx, "POST", path, map[string]string{"Accept": containers}, nil)
+	config := fmt.Sprintf(`{"min_bid":"%d","builder_boost_factor":"%d","builders":[]}`, bids.Min, bids.Boost)
+	response, data, err := b.call(ctx, "POST", path, map[string]string{"Accept": containers}, []byte(config))
 	if err != nil {
 		return nil, err
 	}
