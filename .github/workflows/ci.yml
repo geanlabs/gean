@@ -66,6 +66,7 @@ jobs:
       GETH_IMAGE: ethereum/client-go:v1.17.12@sha256:0574f31f1fa9b8327b59eea5ec347c4d3e9ea9ec63e958c8ed0c7a2c9d0a31e2
       GETH_JWT: /tmp/jwt.hex
       GETH_URL: http://127.0.0.1:8551
+      GETH_HTTP_URL: http://127.0.0.1:8545
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -75,11 +76,11 @@ jobs:
           go-version-file: go.mod
       - run: |
           openssl rand -hex 32 > "$GETH_JWT"
-          docker run --detach --name geth --publish 127.0.0.1:8551:8551 --volume "$GETH_JWT:/jwt.hex:ro" \
+          docker run --detach --name geth --publish 127.0.0.1:8551:8551 --publish 127.0.0.1:8545:8545 --volume "$GETH_JWT:/jwt.hex:ro" \
             --entrypoint sh "$GETH_IMAGE" -c 'geth --dev dumpgenesis > /genesis.json &&
               geth init /genesis.json &&
-              exec geth --networkid 1337 --nodiscover --syncmode full --authrpc.addr 0.0.0.0 --authrpc.vhosts "*" --authrpc.jwtsecret /jwt.hex'
-      - run: go test -tags geth ./internal/execution -run TestGeth -count=1 -v
+              exec geth --networkid 1337 --nodiscover --syncmode full --authrpc.addr 0.0.0.0 --authrpc.vhosts "*" --authrpc.jwtsecret /jwt.hex --http --http.addr 0.0.0.0 --http.vhosts "*"'
+      - run: go test -tags geth -p 1 ./internal/chain ./internal/execution -run TestGeth -count=1 -v
       - if: failure()
         run: docker logs geth
 

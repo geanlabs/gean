@@ -24,7 +24,6 @@ const (
 	validators = 64
 	// maxSlot is the last slot that the validators can propose in.
 	maxSlot     = 4095
-	selfBuild   = types.BuilderIndex(1<<64 - 1)
 	genesisTime = 1_700_000_000
 )
 
@@ -83,6 +82,12 @@ type Chain struct {
 // New returns a chain of only its genesis block.
 func New(t testing.TB) *Chain {
 	t.Helper()
+	return NewOn(t, types.Hash32{0xee})
+}
+
+// NewOn is New for a chain whose first payload is on a given execution block.
+func NewOn(t testing.TB, executionGenesis types.Hash32) *Chain {
+	t.Helper()
 	c := &Chain{Config: Config(t), t: t}
 	c.hasher = state.NewHasher(c.Config)
 	var err error
@@ -106,7 +111,7 @@ func New(t testing.TB) *Chain {
 		PreviousEpochParticipation:   make([]types.ParticipationFlags, validators),
 		CurrentEpochParticipation:    make([]types.ParticipationFlags, validators),
 		InactivityScores:             make([]uint64, validators),
-		LatestBlockHash:              types.Hash32{0xee},
+		LatestBlockHash:              executionGenesis,
 		ProposerLookahead:            make([]types.ValidatorIndex, 2*config.SlotsPerEpoch),
 		ExecutionPayloadAvailability: bytes.Repeat([]byte{0xff}, int(config.SlotsPerHistoricalRoot/8)), //nolint:gosec // It is 8.
 		BuilderPendingPayments:       make([]izar.BuilderPendingPayment, 2*config.SlotsPerEpoch),
@@ -178,6 +183,19 @@ func (c *Chain) Extend(parent *Block, count int) []*Block {
 	return blocks
 }
 
+// Reveal returns the randao reveal of a slot, which is the same for every proposer.
+func (c *Chain) Reveal(slot types.Slot) (reveal izar.VRFProof) {
+	c.t.Helper()
+	proof, err := c.vrf.Proof(uint32(slot)) //nolint:gosec // Proof refuses slots past maxSlot.
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	for i := range reveal {
+		copy(reveal[i][:], proof[i*40:])
+	}
+	return reveal
+}
+
 // Build makes a block of slot on parent.
 func (c *Chain) Build(parent *Block, slot types.Slot, o Options) *Block {
 	c.t.Helper()
@@ -192,14 +210,7 @@ func (c *Chain) Build(parent *Block, slot types.Slot, o Options) *Block {
 	}
 	block := izar.BeaconBlock{Slot: slot, ProposerIndex: proposer, ParentRoot: parent.Root}
 	block.Body.Graffiti[0] = o.Graffiti
-	proof, err := c.vrf.Proof(uint32(slot)) //nolint:gosec // Proof refuses slots past maxSlot.
-	if err != nil {
-		c.t.Fatal(err)
-	}
-	reveal := (*[33][40]byte)(&block.Body.RandaoReveal)
-	for i := range reveal {
-		copy(reveal[i][:], proof[i*40:])
-	}
+	block.Body.RandaoReveal = c.Reveal(slot)
 	if !o.NoVotes && (parent.Signed.Message.Slot > 0 || slot > 1) {
 		block.Body.Attestations = c.votes(s, parent, slot-1, !o.Empty)
 	}
@@ -213,7 +224,7 @@ func (c *Chain) Build(parent *Block, slot types.Slot, o Options) *Block {
 	*bid = izar.ExecutionPayloadBid{
 		ParentBlockHash: parentHash, ParentBlockRoot: parent.Root,
 		PrevRandao: transition.GetRandaoMix(config, s, transition.ComputeEpochAtSlot(config, slot)),
-		GasLimit:   60_000_000, BuilderIndex: selfBuild, Slot: slot,
+		GasLimit:   60_000_000, BuilderIndex: transition.BuilderIndexSelfBuild, Slot: slot,
 		ExecutionRequestsRoot: c.root(&izar.ExecutionRequests{}),
 	}
 	for range o.Blobs {
@@ -229,13 +240,14 @@ func (c *Chain) Build(parent *Block, slot types.Slot, o Options) *Block {
 		c.t.Fatal(err)
 	}
 	envelope := &izar.SignedExecutionPayloadEnvelope{Message: izar.ExecutionPayloadEnvelope{
-		BuilderIndex: selfBuild, ParentBeaconBlockRoot: parent.Root,
+		BuilderIndex: transition.BuilderIndexSelfBuild, ParentBeaconBlockRoot: parent.Root,
 		Payload: izar.ExecutionPayload{
 			ParentHash: parentHash, PrevRandao: bid.PrevRandao, GasLimit: bid.GasLimit, SlotNumber: uint64(slot),
 			BlockNumber: uint64(slot), Timestamp: s.GenesisTime + uint64(slot)*config.SlotDurationMs/1000,
 			ExtraData: []byte{o.Graffiti}, Withdrawals: due.PayloadExpectedWithdrawals,
 		},
 	}}
+	var err error
 	if bid.BlockHash, err = execution.BlockHash(config, &envelope.Message); err != nil {
 		c.t.Fatal(err)
 	}

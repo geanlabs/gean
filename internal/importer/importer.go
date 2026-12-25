@@ -343,13 +343,10 @@ func (p *PendingBlock) Transition() error {
 		return err
 	}
 	// Every signature has to be good, so they can wait for each other.
-	var signatures signatures
 	post := state.Copy(p.parent)
-	err := transition.StateTransition(p.config, p.hasher, post, p.Signed, signatures.add)
-	if err == nil {
-		err = signatures.verify(p.verify)
-	}
-	if err != nil {
+	if err := SideBySide(p.verify, func(verify transition.SignatureVerifier) error {
+		return transition.StateTransition(p.config, p.hasher, post, p.Signed, verify)
+	}); err != nil {
 		// The root does not cover the block's own signature, but that is verified above.
 		p.invalid = true
 		return err

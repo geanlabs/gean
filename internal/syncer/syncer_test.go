@@ -19,7 +19,6 @@ import (
 	"github.com/geanlabs/gean/internal/core/p2p/host"
 	"github.com/geanlabs/gean/internal/core/p2p/memnet"
 	"github.com/geanlabs/gean/internal/core/storage"
-	"github.com/geanlabs/gean/internal/execution"
 	"github.com/geanlabs/gean/internal/importer"
 	"github.com/geanlabs/gean/internal/p2p"
 	"github.com/geanlabs/gean/internal/p2p/validate"
@@ -28,18 +27,6 @@ import (
 	"github.com/geanlabs/gean/internal/types/izar"
 	"github.com/geanlabs/gean/testing/testchain"
 )
-
-// validEngine judges every payload valid.
-type validEngine struct{}
-
-func (validEngine) NewPayload(context.Context, *izar.NewPayloadRequest) (execution.PayloadStatus, error) {
-	return execution.PayloadStatus{Validity: execution.Valid}, nil
-}
-
-func (validEngine) ForkchoiceUpdated(context.Context, execution.ForkchoiceState, *execution.PayloadAttributes, *[16]byte) (
-	execution.PayloadStatus, *execution.PayloadID, error) {
-	return execution.PayloadStatus{Validity: execution.Valid}, nil, nil
-}
 
 // simulation is a network of nodes at one slot.
 type simulation struct {
@@ -109,7 +96,7 @@ func (s *simulation) newNode(o options) *node {
 	n := &node{simulation: s, host: h}
 	genesis := s.blocks.Genesis.State
 	if n.chain, err = chain.New(ctx, chain.Options{
-		Config: config, Importer: i, Store: st, Engine: validEngine{}, Clock: s.clock, Verify: testchain.AnySignature,
+		Config: config, Importer: i, Store: st, Engine: testchain.NewEngine(config), Clock: s.clock, Verify: testchain.AnySignature,
 		GenesisRoot: genesis.GenesisValidatorsRoot, GenesisTimeMs: genesis.GenesisTime * 1000,
 		Sampled: []types.ColumnIndex{0, 1, 2, 3}, MetaData: p2p.MetaData{CustodyGroupCount: config.NumberOfCustodyGroups},
 		Wanted: func(from peer.ID, missing validate.Missing) { n.syncer.Want(from, missing) },
