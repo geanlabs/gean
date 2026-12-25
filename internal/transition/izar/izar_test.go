@@ -1,7 +1,6 @@
 package izar
 
 import (
-	"os"
 	"testing"
 
 	"github.com/geanlabs/gean/internal/core/crypto/xmss"
@@ -14,14 +13,7 @@ import (
 // weight attests a block in its own slot with no flags set.
 func TestProcessAttestationBuilderPaymentWeight(t *testing.T) {
 	const balance = 32_000_000_000
-	data, err := os.ReadFile("../../../testing/spectest/configs/minimal.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	c, err := types.ParseConfig(data)
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := testConfig(t)
 	key, err := xmss.SecretKeyFromSeed([32]byte{1}, 0, 3)
 	if err != nil {
 		t.Fatal(err)

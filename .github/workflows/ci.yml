@@ -85,8 +85,8 @@ jobs:
         run: docker logs geth
 
   # The consensus-specs reference tests, downloaded from the release pins.env names, and cached per
-  # pin. The cache is saved before the tests run, so a failing run still keeps it. A pull request
-  # reads the cache its base branch saved.
+  # pin and per Makefile, which says which of them to keep. The cache is saved before the tests run, so
+  # a failing run still keeps it. A pull request reads the cache its base branch saved.
   spectest:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -100,7 +100,7 @@ jobs:
         with:
           go-version-file: go.mod
       - id: pins
-        run: echo "key=spectests-$(sha256sum < pins.env | cut -c1-16)" >> "$GITHUB_OUTPUT"
+        run: echo "key=spectests-$(cat pins.env Makefile | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
       - id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

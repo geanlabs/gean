@@ -32,7 +32,8 @@ spectest: ## Run the reference tests (make spec-tests, or GEAN_SPEC_TESTS_DIR)
 	go test -tags spectests ./testing/spectest/ -count=1 -v
 
 # The reference tests of the consensus-specs release pins.env names, one tarball per preset, each
-# checked against its pinned digest. A tarball holds every fork's tests; only Izar's are unpacked.
+# checked against its pinned digest. A tarball holds every fork's tests; only
+# those that gean runs are unpacked.
 SPEC_TESTS_STAMP := spectests/.commit-$(CONSENSUS_SPECS_COMMIT)
 SPEC_TESTS_URL := https://github.com/ethereum/consensus-specs/releases/download/$(CONSENSUS_SPECS_VERSION)
 
@@ -47,7 +48,7 @@ $(SPEC_TESTS_STAMP):
 		$(CONSENSUS_SPECS_MINIMAL_SHA256) minimal.tar.gz \
 		$(CONSENSUS_SPECS_MAINNET_SHA256) mainnet.tar.gz | sha256sum --check --quiet
 	@for preset in minimal mainnet; do \
-		tar -xzf spectests.download/$$preset.tar.gz -C spectests.download tests/$$preset/izar || exit 1; \
+		tar -xzf spectests.download/$$preset.tar.gz -C spectests.download tests/$$preset/izar tests/$$preset/heze/ssz_static || exit 1; \
 		rm spectests.download/$$preset.tar.gz; \
 	done
 	rm -rf spectests

@@ -504,7 +504,11 @@ func addValidatorToRegistry(c *types.Config, s *izar.BeaconState, pubkey izar.XM
 	s.InactivityScores = append(s.InactivityScores, 0)
 }
 
-const blsWithdrawalPrefix = 0x00
+const (
+	blsWithdrawalPrefix         = 0x00
+	eth1WithdrawalPrefix        = 0x01
+	compoundingWithdrawalPrefix = 0x02
+)
 
 // applyPendingDeposit takes the deposit's compute_deposit_pubkey and the index of the validator
 // that holds it, if one does, from the caller, which also needs them.
