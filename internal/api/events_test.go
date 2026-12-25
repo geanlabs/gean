@@ -9,14 +9,14 @@ import (
 	"testing"
 
 	"github.com/geanlabs/gean/internal/types"
-	"github.com/geanlabs/gean/testing/testchain"
 )
 
 func TestEvents(t *testing.T) {
 	f := newFixture(t)
 	server := httptest.NewServer(f.handler)
 	defer server.Close()
-	response, err := http.Get(server.URL + "/eth/v1/events?topics=head,block,unknown&topics=chain_reorg&topics=execution_payload_available")
+	response, err := http.Get(server.URL + "/eth/v1/events?topics=head,block,unknown&topics=chain_reorg&topics=execution_payload_available" +
+		"&topics=block_gossip,execution_payload_gossip,single_attestation,head_v2")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,17 +48,19 @@ func TestEvents(t *testing.T) {
 		}
 	}
 
-	head := f.blocks[len(f.blocks)-1]
-	block := f.chain.Build(head, 43, testchain.Options{})
-	if err := f.node.ImportBlock(t.Context(), block.Signed); err != nil {
-		t.Fatal(err)
+	// The node makes the block, so that its envelope may come without the blobs.
+	block, envelope := f.produced()
+	root := envelope.Message.BeaconBlockRoot
+	if code, got := f.get("POST", "/eth/v2/beacon/blocks", toJSON(t, block)); code != 200 {
+		t.Fatalf("block: status %d, %v", code, got)
 	}
+	want(next("block_gossip"), "block", hexString(root[:]))
 	event := next("block")
 	want(event, "slot", "43")
-	want(event, "block", hexString(block.Root[:]))
+	want(event, "block", hexString(root[:]))
 	event = next("head")
-	want(event, "block", hexString(block.Root[:]))
-	want(event, "state", hexString(block.Signed.Message.StateRoot[:]))
+	want(event, "block", hexString(root[:]))
+	want(event, "state", hexString(block.Message.StateRoot[:]))
 	want(event, "epoch_transition", false)
 	// Slot 43 is in epoch 5 of 8 slots, and the epochs before start at slots 32 and 40.
 	for name, slot := range map[string]uint64{"previous_duty_dependent_root": 31, "current_duty_dependent_root": 39} {
@@ -68,10 +70,25 @@ func TestEvents(t *testing.T) {
 		}
 		want(event, name, hexString(root[:]))
 	}
-	if err := f.node.ImportPayload(t.Context(), block.Envelope); err != nil {
-		t.Fatal(err)
+	event = next("head_v2")
+	want(event, "version", "izar")
+	want(event["data"].(map[string]any), "payload_status", "empty")
+	if code, got := f.get("POST", "/eth/v1/beacon/execution_payload_envelopes", toJSON(t, envelope)); code != 200 {
+		t.Fatalf("envelope: status %d, %v", code, got)
 	}
-	want(next("execution_payload_available"), "block_root", hexString(block.Root[:]))
+	event = next("execution_payload_gossip")
+	want(event, "slot", "43")
+	want(event, "block_hash", hexString(envelope.Message.Payload.BlockHash[:]))
+	want(next("execution_payload_available"), "block_root", hexString(root[:]))
+	// The head is the same block, now with its payload.
+	event = next("head_v2")
+	want(event["data"].(map[string]any), "payload_status", "full")
+	want(event["data"].(map[string]any), "block", hexString(root[:]))
+	vote := f.chain.SingleVotes(f.blocks[40], 42)[0]
+	if code, got := f.get("POST", "/eth/v2/beacon/pool/attestations", "["+toJSON(t, vote)+"]"); code != 200 {
+		t.Fatalf("vote: status %d, %v", code, got)
+	}
+	want(next("single_attestation"), "attester_index", decimal(vote.AttesterIndex))
 
 	if code, _ := f.get("GET", "/eth/v1/events", ""); code != 400 {
 		t.Errorf("without topics: status %d, want 400", code)
