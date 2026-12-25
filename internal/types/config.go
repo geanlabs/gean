@@ -82,6 +82,9 @@ type Config struct {
 	CustodyRequirement                      uint64
 	ValidatorCustodyRequirement             uint64
 	BalancePerAdditionalCustodyGroup        Gwei
+	MaximumGossipClockDisparity             uint64
+	AttestationSubnetCountIzar              uint64
+	MinTransactionGas                       uint64
 }
 
 type scheduledFork struct {
@@ -187,14 +190,18 @@ func ParseConfig(data []byte) (*Config, error) {
 		{"CUSTODY_REQUIREMENT", &c.CustodyRequirement},
 		{"VALIDATOR_CUSTODY_REQUIREMENT", &c.ValidatorCustodyRequirement},
 		{"BALANCE_PER_ADDITIONAL_CUSTODY_GROUP", &c.BalancePerAdditionalCustodyGroup},
+		{"MAXIMUM_GOSSIP_CLOCK_DISPARITY", &c.MaximumGossipClockDisparity},
+		{"ATTESTATION_SUBNET_COUNT_IZAR", &c.AttestationSubnetCountIzar},
+		{"MIN_TRANSACTION_GAS", &c.MinTransactionGas},
 	} {
 		if err := raw.decode(v.name, v.out); err != nil {
 			return nil, err
 		}
 	}
-	if c.NumberOfCustodyGroups == 0 || c.DataColumnSidecarSubnetCount == 0 || c.BalancePerAdditionalCustodyGroup == 0 {
-		return nil, errors.New("config: NUMBER_OF_CUSTODY_GROUPS, DATA_COLUMN_SIDECAR_SUBNET_COUNT and " +
-			"BALANCE_PER_ADDITIONAL_CUSTODY_GROUP cannot be 0")
+	if c.NumberOfCustodyGroups == 0 || c.DataColumnSidecarSubnetCount == 0 || c.BalancePerAdditionalCustodyGroup == 0 ||
+		c.AttestationSubnetCountIzar == 0 || c.MinTransactionGas == 0 {
+		return nil, errors.New("config: NUMBER_OF_CUSTODY_GROUPS, DATA_COLUMN_SIDECAR_SUBNET_COUNT, " +
+			"BALANCE_PER_ADDITIONAL_CUSTODY_GROUP, ATTESTATION_SUBNET_COUNT_IZAR and MIN_TRANSACTION_GAS cannot be 0")
 	}
 	// An unscheduled fork is skipped in the order check, as a devnet may leave out a fork
 	// between two it runs.

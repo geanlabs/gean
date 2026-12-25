@@ -1,0 +1,31 @@
+//go:build spectests
+
+package importer
+
+import (
+	transition "github.com/geanlabs/gean/internal/transition/izar"
+	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/izar"
+)
+
+// SetInvalid records a block as one that failed the state transition, as some reference tests ask.
+func (i *Importer) SetInvalid(root types.Root, slot types.Slot) { i.invalid[root] = slot }
+
+// SetFinalized overrides the finalized checkpoint of fork choice and of the states near the head, as
+// some reference tests ask. It may be one that a state could not have, which would fail the processing
+// of its next epoch, so that comes first.
+func (i *Importer) SetFinalized(checkpoint izar.Checkpoint) error {
+	head, _ := i.forkChoice.Slot(i.forkChoice.Head().Root)
+	for root, s := range i.states {
+		if s.Slot+2 < head {
+			continue
+		}
+		next, err := i.EpochState(root, transition.ComputeEpochAtSlot(i.config, s.Slot)+1)
+		if err != nil {
+			return err
+		}
+		s.FinalizedCheckpoint, next.FinalizedCheckpoint = checkpoint, checkpoint
+	}
+	i.forkChoice.SetFinalized(checkpoint)
+	return nil
+}
