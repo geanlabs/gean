@@ -1,4 +1,4 @@
-// Package specjson writes consensus containers as the Beacon API has them in JSON: fields by their spec
+// Package specjson writes and reads consensus containers as the Beacon API has them in JSON: fields by their spec
 // names, numbers as decimal strings, and bytes and bit fields as 0x and hex.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/ssz/simple-serialize.md#json-mapping
@@ -6,11 +6,13 @@ package specjson
 
 import (
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"math/big"
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"unicode"
 
@@ -126,4 +128,102 @@ func specName(name string) string {
 		out = append(out, unicode.ToLower(r))
 	}
 	return string(out)
+}
+
+// Unmarshal reads a container from its JSON into a pointer to one. Every field has to be there, and
+// others are ignored. It does not check the limits of lists.
+func Unmarshal(data []byte, container any) error {
+	return readValue(data, reflect.ValueOf(container).Elem())
+}
+
+func readValue(data []byte, v reflect.Value) error {
+	switch v.Kind() {
+	case reflect.Pointer:
+		v.Set(reflect.New(v.Type().Elem()))
+		return readValue(data, v.Elem())
+	case reflect.Bool:
+		var b *bool
+		if err := json.Unmarshal(data, &b); err != nil || b == nil {
+			return fmt.Errorf("%.40s is not true or false", data)
+		}
+		v.SetBool(*b)
+		return nil
+	case reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		var text string
+		if err := json.Unmarshal(data, &text); err != nil {
+			return fmt.Errorf("%.40s is not a number in a string", data)
+		}
+		n, err := strconv.ParseUint(text, 10, v.Type().Bits())
+		if err != nil {
+			return err
+		}
+		v.SetUint(n)
+		return nil
+	case reflect.Slice, reflect.Array:
+		if v.Type().Elem() == byteType {
+			return readBytes(data, v)
+		}
+		var items []json.RawMessage
+		if err := json.Unmarshal(data, &items); err != nil || items == nil {
+			return fmt.Errorf("%.40s is not a list", data)
+		}
+		if v.Kind() == reflect.Slice {
+			v.Set(reflect.MakeSlice(v.Type(), len(items), len(items)))
+		} else if len(items) != v.Len() {
+			return fmt.Errorf("a list of %d, want %d", len(items), v.Len())
+		}
+		for i, item := range items {
+			if err := readValue(item, v.Index(i)); err != nil {
+				return fmt.Errorf("%d: %w", i, err)
+			}
+		}
+		return nil
+	case reflect.Struct:
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(data, &fields); err != nil {
+			return fmt.Errorf("%.40s is not an object", data)
+		}
+		for i, name := range fieldNames(v.Type()) {
+			field, ok := fields[name]
+			if !ok {
+				return fmt.Errorf("%s is missing", name)
+			}
+			if err := readValue(field, v.Field(i)); err != nil {
+				return fmt.Errorf("%s: %w", name, err)
+			}
+		}
+		return nil
+	default:
+		return fmt.Errorf("%s has no JSON form", v.Type())
+	}
+}
+
+func readBytes(data []byte, v reflect.Value) error {
+	var text string
+	if err := json.Unmarshal(data, &text); err != nil {
+		return fmt.Errorf("%.40s is not a string", data)
+	}
+	if v.Type() == uint256Type {
+		n, ok := new(big.Int).SetString(text, 10)
+		if !ok || n.Sign() < 0 || n.BitLen() > 256 {
+			return fmt.Errorf("%.80q is not a number of 256 bits", text)
+		}
+		b := n.FillBytes(v.Bytes())
+		slices.Reverse(b)
+		return nil
+	}
+	digits, ok := strings.CutPrefix(text, "0x")
+	if !ok {
+		return fmt.Errorf("%.40q does not start with 0x", text)
+	}
+	b, err := hex.DecodeString(digits)
+	if err != nil {
+		return err
+	}
+	if v.Kind() == reflect.Slice {
+		v.SetBytes(b)
+	} else if copy(v.Bytes(), b); len(b) != v.Len() {
+		return fmt.Errorf("%d bytes, want %d", len(b), v.Len())
+	}
+	return nil
 }

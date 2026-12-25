@@ -19,7 +19,7 @@ func (c *Checker) Attestation(attestation *izar.SingleAttestation, subnet, nowMs
 	target := data.Target
 	key := epochVote{target.Epoch, attestation.AttesterIndex}
 	if c.attestations[key] {
-		return nil, errSeen
+		return nil, ErrSeen
 	}
 	if data.Index > 1 {
 		return nil, reject("attestation index %d", data.Index)
@@ -137,7 +137,7 @@ func (c *Checker) PayloadAttestationMessage(message *izar.PayloadAttestationMess
 	data := &message.Data
 	key := slotVote{data.Slot, message.ValidatorIndex}
 	if c.payloadAttestations[key] {
-		return nil, errSeen
+		return nil, ErrSeen
 	}
 	if !c.within(data.Slot, 1, nowMs) {
 		return nil, fmt.Errorf("payload attestation of slot %d is not of the current one", data.Slot)

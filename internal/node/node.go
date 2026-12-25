@@ -161,7 +161,7 @@ func Run(ctx context.Context, cfg Config) (err error) {
 
 	var servers []*httpapi.Server
 	if cfg.APIAddress != "" {
-		handler := api.Handler(api.Options{Chain: n.chain, Host: n.host, Behind: n.syncer.Behind, Version: version()})
+		handler := api.Handler(api.Options{Chain: n.chain, Host: n.host, Gossip: n.gossip, Behind: n.syncer.Behind, Version: version()})
 		servers = append(servers, httpapi.New("beacon API", cfg.APIAddress, handler, 0))
 	}
 	if cfg.MetricsAddress != "" {
