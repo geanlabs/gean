@@ -31,7 +31,9 @@ internal/validator/    the validator client, which talks to a node by the Beacon
 internal/node/         wires the node together; only cmd/gean imports it
 testing/spectest/      consensus-spec reference tests
 testing/testchain/     makes valid chains for tests
+testing/testkeys/      writes validator keys for tests
 testing/sim/           multi-node tests in one process on core/p2p/memnet
+testing/kurtosis/      a network with other clients in Docker; CI runs it every night
 ```
 
 A package appears with its first code. Where a package's rules differ by fork, each fork is a

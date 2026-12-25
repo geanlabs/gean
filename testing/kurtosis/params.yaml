@@ -1,0 +1,51 @@
+# gean's beacon node and validator client run together, and each with Prysm's counterpart. Lighthouse only follows:
+# its beacon node does not know validators by their XMSS keys yet, and its validator client takes keys in a format of
+# its own.
+participants:
+  - cl_type: prysm
+    cl_image: ethpandaops/prysm-beacon-chain:orb-devnet-1-minimal-940976c
+    vc_type: gean
+    vc_image: gean:ci
+    el_type: geth
+    el_image: ethpandaops/geth:hegota-devnet-1-137e737
+    validator_count: 32
+    supernode: true
+  - cl_type: gean
+    cl_image: gean:ci
+    el_type: geth
+    el_image: ethpandaops/geth:hegota-devnet-1-137e737
+    validator_count: 32
+    supernode: true
+  - cl_type: gean
+    cl_image: gean:ci
+    vc_type: prysm
+    vc_image: ethpandaops/prysm-validator:orb-devnet-1-minimal-940976c
+    el_type: geth
+    el_image: ethpandaops/geth:hegota-devnet-1-137e737
+    validator_count: 32
+    supernode: true
+  - cl_type: lighthouse
+    cl_image: ethpandaops/lighthouse:orb-devnet-1-fbd087d
+    el_type: geth
+    el_image: ethpandaops/geth:hegota-devnet-1-137e737
+    validator_count: 0
+    supernode: true
+
+network_params:
+  preset: minimal
+  gloas_fork_epoch: 0
+  heze_fork_epoch: 0
+  # This makes the package give clients their post-quantum flags and keys. The chain itself starts with Izar.
+  pq_fork_epoch: 0
+  # Every validator client derives its keys first, all on one machine.
+  genesis_delay: 360
+  withdrawal_type: "0x02"
+  # The keys that are published for the package's own mnemonic are of an older leanVM.
+  preregistered_validator_keys_mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+
+ethereum_genesis_generator_params:
+  image: ethpandaops/ethereum-genesis-generator:spec-v1.7.3
+  extra_env:
+    IZAR_FORK_EPOCH: "0"
+
+additional_services: []
