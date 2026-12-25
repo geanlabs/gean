@@ -5,7 +5,7 @@ Guidance for AI coding agents working in gean. `CLAUDE.md` is a symlink to this 
 ## Project
 
 gean is an Ethereum consensus client in Go, becoming a client for the post-quantum beacon chain
-(the Izar fork: XMSS signatures and an attesting set of a core and an orbit). It follows the chain but has no validators yet, and runs on devnets only.
+(the Izar fork: XMSS signatures and an attesting set of a core and an orbit). It follows the chain and runs validators, on devnets only.
 
 ```
 cmd/gean/              CLI: subcommands and flags
@@ -26,6 +26,8 @@ internal/pool/         operations from gossip, kept for the blocks this node bui
 internal/syncer/       range and by-root sync
 internal/checkpoint/   the block that an empty store starts from
 internal/api/          the Beacon API
+internal/signer/       signs with validators' keys, and keeps the history of what they signed
+internal/validator/    the validator client, which talks to a node by the Beacon API only
 internal/node/         wires the node together; only cmd/gean imports it
 testing/spectest/      consensus-spec reference tests
 testing/testchain/     makes valid chains for tests

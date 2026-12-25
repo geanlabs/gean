@@ -67,6 +67,10 @@ func (c *Chain) Prefer(preferences map[types.ValidatorIndex]PayloadPreference) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for proposer, preference := range preferences {
+		if preference.GasLimit == 0 {
+			// The message that has only the fee recipient may come after the one with both.
+			preference.GasLimit = p.preferences[proposer].GasLimit
+		}
 		p.preferences[proposer] = preference
 	}
 }

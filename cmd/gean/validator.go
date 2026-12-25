@@ -1,0 +1,143 @@
+package main
+
+import (
+	"context"
+	"encoding/hex"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+
+	"github.com/geanlabs/gean/internal/crypto/keys"
+	"github.com/geanlabs/gean/internal/signer"
+	"github.com/geanlabs/gean/internal/validator"
+)
+
+// runValidator runs gean validator and its subcommands, and returns the process exit code.
+func runValidator(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	name, run := "gean validator", func() error { return nil }
+	var err error
+	if len(args) > 0 && (args[0] == "export-history" || args[0] == "import-history") {
+		name += " " + args[0]
+		var dataDir, file string
+		if dataDir, file, err = parseHistory(name, args[1:], stderr); err == nil {
+			run = func() error { return exportHistory(dataDir, file) }
+			if args[0] == "import-history" {
+				run = func() error { return importHistory(dataDir, file, stdout) }
+			}
+		}
+	} else {
+		var cfg *validator.Config
+		if cfg, err = parseValidator(name, args, stderr); err == nil {
+			run = func() error { return validator.Run(ctx, *cfg) }
+		}
+	}
+	switch {
+	case errors.Is(err, flag.ErrHelp):
+		return 0
+	case err != nil:
+		return 2
+	}
+	if err := run(); err != nil && ctx.Err() == nil {
+		fmt.Fprintln(stderr, name+":", err)
+		return 1
+	}
+	return 0
+}
+
+// parseValidator reads the flags of gean validator. It tells the user of what is wrong with them.
+func parseValidator(name string, args []string, stderr io.Writer) (*validator.Config, error) {
+	cfg := &validator.Config{Leaves: keys.Range{Last: 1<<20 - 1}, Slots: keys.Range{Last: 1<<20 - 1}}
+	flags := flag.NewFlagSet(name, flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	flags.StringVar(&cfg.NetworkDir, "network", "", "`directory` with the network's config.yaml (required)")
+	flags.StringVar(&cfg.DataDir, "data-dir", "", "`directory` for what the keys have signed, which has to stay with them (required)")
+	flags.StringVar(&cfg.BeaconNode, "beacon-node", "http://127.0.0.1:5052", "`URL` of the beacon node's API")
+	flags.StringVar(&cfg.KeysDir, "keys-dir", "", "`directory` with a keystore per key, at 0x<public key>/voting-keystore.json (required)")
+	flags.StringVar(&cfg.SecretsDir, "secrets-dir", "", "`directory` with the keystores' passwords, in files named 0x<public key> (required)")
+	flags.BoolVar(&cfg.NewKeys, "new-keys", false, "start keys that have no signing history here. Only for keys that never signed anywhere: one that did may be slashed, and its signatures forged")
+	flags.Uint64Var(&cfg.GasLimit, "gas-limit", 60_000_000, "gas limit to ask for in payloads")
+	leaves := func(r *keys.Range) func(string) error {
+		return func(value string) (err error) {
+			*r, err = keys.ParseRange(value)
+			return err
+		}
+	}
+	flags.Func("xmss-leaves", "`first:last` leaf of the signing keys, as when they were registered (default 0:1048575)", leaves(&cfg.Leaves))
+	flags.Func("vrf-slots", "`first:last` slot of the VRF keys, as when they were registered (default 0:1048575)", leaves(&cfg.Slots))
+	flags.Func("graffiti", "`text` of up to 32 bytes to put in blocks", func(value string) error {
+		if len(value) > len(cfg.Graffiti) {
+			return fmt.Errorf("has %d bytes", len(value))
+		}
+		copy(cfg.Graffiti[:], value)
+		return nil
+	})
+	var feeRecipient string
+	flags.StringVar(&feeRecipient, "fee-recipient", "", "execution `address` for the fees of blocks (required)")
+	if err := flags.Parse(args); err != nil {
+		return nil, err
+	}
+	if err := checkFlags(flags, stderr, "network", "data-dir", "keys-dir", "secrets-dir", "fee-recipient"); err != nil {
+		return nil, err
+	}
+	address, err := hex.DecodeString(strings.TrimPrefix(feeRecipient, "0x"))
+	if err != nil || len(address) != len(cfg.FeeRecipient) {
+		fmt.Fprintf(stderr, "--fee-recipient %q is not an address\n", feeRecipient)
+		return nil, errUsage
+	}
+	copy(cfg.FeeRecipient[:], address)
+	return cfg, nil
+}
+
+// checkFlags tells the user of arguments that are no flags, and of required flags that are missing.
+func checkFlags(flags *flag.FlagSet, stderr io.Writer, required ...string) error {
+	if flags.NArg() > 0 {
+		fmt.Fprintf(stderr, "unexpected argument %q\n", flags.Arg(0))
+		return errUsage
+	}
+	for _, name := range required {
+		if flags.Lookup(name).Value.String() == "" {
+			fmt.Fprintf(stderr, "--%s is required\n", name)
+			return errUsage
+		}
+	}
+	return nil
+}
+
+func parseHistory(name string, args []string, stderr io.Writer) (dataDir, file string, err error) {
+	flags := flag.NewFlagSet(name, flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	flags.StringVar(&dataDir, "data-dir", "", "`directory` of the validator client, which must not be running (required)")
+	flags.StringVar(&file, "file", "", "`file` in the EIP-8559 interchange format (required)")
+	if err := flags.Parse(args); err != nil {
+		return "", "", err
+	}
+	return dataDir, file, checkFlags(flags, stderr, "data-dir", "file")
+}
+
+// exportHistory writes a new file. The keys must not sign here after it, unless they come back with a history.
+func exportHistory(dataDir, file string) error {
+	f, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := errors.Join(signer.Export(validator.SigningDir(dataDir), f), f.Sync(), f.Close()); err != nil {
+		return errors.Join(err, os.Remove(file))
+	}
+	return nil
+}
+
+func importHistory(dataDir, file string, stdout io.Writer) error {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	n, err := signer.Import(validator.SigningDir(dataDir), data)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "imported the signing history of %d keys\n", n)
+	return nil
+}
