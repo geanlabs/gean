@@ -14,11 +14,11 @@ import (
 	"github.com/geanlabs/gean/testing/testcollector"
 )
 
-func newTestRecorder(t *testing.T, c *testcollector.Collector) *Recorder {
+func newTestRecorder(t *testing.T, c *testcollector.Collector, events Events) *Recorder {
 	t.Helper()
 	t.Setenv("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", c.GRPC(t))
 	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "eth.node.id=node-1")
-	r, err := New(Options{Events: Events{Objects: true}, Config: testchain.Config(t), Version: "gean", Registry: prometheus.NewRegistry()})
+	r, err := New(Options{Events: events, Config: testchain.Config(t), Version: "gean", Registry: prometheus.NewRegistry()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +29,7 @@ func newTestRecorder(t *testing.T, c *testcollector.Collector) *Recorder {
 
 func TestAttempts(t *testing.T) {
 	c := &testcollector.Collector{}
-	r := newTestRecorder(t, c)
+	r := newTestRecorder(t, c, Events{Objects: true})
 	block := &izar.SignedBeaconBlock{}
 	block.Message.Slot = 5
 	if r.Received(new(izar.SingleAttestation), "votes", "1") != nil {
@@ -82,7 +82,7 @@ func TestAttempts(t *testing.T) {
 
 func TestPublications(t *testing.T) {
 	c := &testcollector.Collector{}
-	r := newTestRecorder(t, c)
+	r := newTestRecorder(t, c, Events{Objects: true})
 	block := &izar.SignedBeaconBlock{}
 	block.Message.Slot, block.Message.ProposerIndex = 5, 6
 	root, err := r.options.Config.SSZ().HashTreeRoot(&block.Message)

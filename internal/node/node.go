@@ -153,7 +153,7 @@ func Run(ctx context.Context, cfg Config) (err error) {
 	}
 	registry := n.newRegistry()
 	var recorder *telemetry.Recorder
-	if cfg.Telemetry != (telemetry.Events{}) {
+	if !cfg.Telemetry.None() {
 		recorder, err = telemetry.New(telemetry.Options{
 			Events: cfg.Telemetry, Config: c, GenesisRoot: genesis.GenesisValidatorsRoot, GenesisTime: genesis.GenesisTime,
 			Version: version(), Registry: registry,
