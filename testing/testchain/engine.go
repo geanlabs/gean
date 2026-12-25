@@ -70,6 +70,11 @@ func (e *Engine) ForkchoiceUpdated(_ context.Context, state execution.Forkchoice
 	return status, &id, nil
 }
 
+// GetColumns is engine_getBlobs. No transaction was public before its payload.
+func (*Engine) GetColumns(context.Context, []types.VersionedHash, []types.ColumnIndex) ([]*izar.DataColumnSidecar, error) {
+	return nil, nil
+}
+
 // GetPayload is engine_getPayload.
 func (e *Engine) GetPayload(_ context.Context, id execution.PayloadID) (*execution.BuiltPayload, error) {
 	e.mu.Lock()
