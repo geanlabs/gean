@@ -155,6 +155,8 @@ type Options struct {
 	Empty bool
 	// Blobs is how many blobs the payload has.
 	Blobs int
+	// NoVotes leaves out the votes for the parent.
+	NoVotes bool
 	// Graffiti makes one block differ from another.
 	Graffiti byte
 }
@@ -192,7 +194,7 @@ func (c *Chain) Build(parent *Block, slot types.Slot, o Options) *Block {
 	for i := range reveal {
 		copy(reveal[i][:], proof[i*40:])
 	}
-	if parent.Signed.Message.Slot > 0 || slot > 1 {
+	if !o.NoVotes && (parent.Signed.Message.Slot > 0 || slot > 1) {
 		block.Body.Attestations = c.votes(s, parent, slot-1)
 	}
 
