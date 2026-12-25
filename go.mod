@@ -15,6 +15,7 @@ require (
 	github.com/pk910/hashtree-bindings v0.2.6
 	github.com/prometheus/client_golang v1.24.1
 	golang.org/x/crypto v0.60.0
+	golang.org/x/sync v0.25.0
 	golang.org/x/time v0.15.0
 	gopkg.in/yaml.v3 v3.0.1
 	leanvm.org/go v0.25.0
@@ -123,7 +124,6 @@ require (
 	golang.org/x/exp v0.0.0-20260718201538-764159d718ef // indirect
 	golang.org/x/mod v0.43.0 // indirect
 	golang.org/x/net v0.64.0 // indirect
-	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/telemetry v0.0.0-20261116191925-e77a43154acb // indirect
 	golang.org/x/text v0.45.0 // indirect
