@@ -68,8 +68,12 @@ func getBuilderPaymentQuorumThreshold(c *types.Config, s *izar.BeaconState) (typ
 	if err != nil {
 		return 0, err
 	}
-	perSlotBalance := total / types.Gwei(c.SlotsPerEpoch)
-	return perSlotBalance * builderPaymentThresholdNumerator / builderPaymentThresholdDenominator, nil
+	return builderPaymentQuorum(c, total), nil
+}
+
+func builderPaymentQuorum(c *types.Config, totalActiveBalance types.Gwei) types.Gwei {
+	perSlotBalance := totalActiveBalance / types.Gwei(c.SlotsPerEpoch)
+	return perSlotBalance * builderPaymentThresholdNumerator / builderPaymentThresholdDenominator
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-process_builder_pending_payments

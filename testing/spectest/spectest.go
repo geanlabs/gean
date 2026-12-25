@@ -4,7 +4,7 @@
 // case becomes a subtest of that name. A registry maps a runner, or a runner and handler, to the
 // code that runs its cases; a case nothing runs skips with its reason, and the summary printed
 // after the run counts every handler's outcomes. The run fails when the tree holds no case, a
-// fork gean does not run, or nothing for a registered handler or exclusion: a suite that passes
+// fork gean does not run, or nothing for a registered fork, handler or exclusion: a suite that passes
 // because it found nothing to run is worse than one that fails.
 package spectest
 
@@ -90,10 +90,14 @@ func (r registry) check(cases []Case) []string {
 		return []string{"no case found"}
 	}
 	keys := map[string]bool{}
-	unknownForks := map[string]bool{}
+	unknownForks, missing := map[string]bool{}, map[string]bool{}
+	for _, fork := range r.forks {
+		missing[fork] = true
+	}
 	for _, c := range cases {
 		keys[c.Runner] = true
 		keys[c.Runner+"/"+c.Handler] = true
+		delete(missing, c.Fork)
 		if !slices.Contains(r.forks, c.Fork) {
 			unknownForks[c.Fork] = true
 		}
@@ -101,6 +105,9 @@ func (r registry) check(cases []Case) []string {
 	var problems []string
 	for fork := range unknownForks {
 		problems = append(problems, fmt.Sprintf("fork directory %q is not one gean runs", fork))
+	}
+	for fork := range missing {
+		problems = append(problems, fmt.Sprintf("fork %s matches no case: delete spectests/ if it is from before gean ran it", fork))
 	}
 	for key := range r.handlers {
 		if !keys[key] {

@@ -60,7 +60,7 @@ func TestCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := registry{
-		forks: []string{"izar"},
+		forks: []string{"gloas", "izar"},
 		handlers: map[string]func(*testing.T, Case){
 			"operations/randao":  func(*testing.T, Case) {},
 			"operations/deposit": func(*testing.T, Case) {},
@@ -76,6 +76,7 @@ func TestCheck(t *testing.T) {
 		{"tree", cases, []string{
 			`exclusion light_client matches no case`,
 			`fork directory "heze" is not one gean runs`,
+			`fork gloas matches no case: delete spectests/ if it is from before gean ran it`,
 			`handler operations/deposit matches no case`,
 		}},
 		{"empty", nil, []string{"no case found"}},
