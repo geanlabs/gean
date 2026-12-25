@@ -12,6 +12,7 @@ import (
 
 	"github.com/geanlabs/gean/internal/core/crypto/xmss"
 	"github.com/geanlabs/gean/internal/crypto/vrf"
+	"github.com/geanlabs/gean/internal/transition"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
 )
@@ -41,56 +42,22 @@ func computeSigningRoot(objectRoot types.Root, domain types.Domain) xmss.Message
 	return message
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/beacon-chain.md#modified-compute_balance_weighted_selection
-func computeBalanceWeightedSelection(c *types.Config, s *izar.BeaconState, indices []types.ValidatorIndex,
-	seed [32]byte, size uint64, shuffleIndices bool) ([]types.ValidatorIndex, error) {
-	const maxRandomValue = 1<<16 - 1
-	total := uint64(len(indices))
-	if total == 0 {
-		return nil, errors.New("balance-weighted selection from no validators")
-	}
-	var input [32 + 8]byte
-	copy(input[:32], seed[:])
-	var randomBytes [32]byte
-	var shuffle *shuffler
-	if shuffleIndices {
-		shuffle = newShuffler(c, total, seed)
-	}
-	var selected []types.ValidatorIndex
-	for i := uint64(0); uint64(len(selected)) < size; i++ {
-		offset := i % 16 * 2
-		if offset == 0 {
-			binary.LittleEndian.PutUint64(input[32:], i/16)
-			randomBytes = sha256.Sum256(input[:])
-		}
-		next := i % total
-		if shuffle != nil {
-			next = shuffle.shuffledIndex(next)
-		}
-		weight, err := checkedMul(s.Validators[indices[next]].EffectiveBalance, maxRandomValue,
-			"weighted effective balance")
-		if err != nil {
-			return nil, err
-		}
-		randomValue := types.Gwei(binary.LittleEndian.Uint16(randomBytes[offset : offset+2]))
-		if weight >= c.MaxEffectiveBalanceIzar*randomValue {
-			selected = append(selected, indices[next])
-		}
-	}
-	return selected, nil
+// effectiveBalances returns the lookup that a balance-weighted selection makes.
+func effectiveBalances(s *izar.BeaconState) func(types.ValidatorIndex) types.Gwei {
+	return func(index types.ValidatorIndex) types.Gwei { return s.Validators[index].EffectiveBalance }
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/beacon-chain.md#modified-compute_ptc
 func computePTC(c *types.Config, s *izar.BeaconState, slot types.Slot) ([]types.ValidatorIndex, error) {
 	var input [32 + 8]byte
-	seed := getSeed(c, s, ComputeEpochAtSlot(c, slot), domainPTCAttester)
+	seed := transition.GetSeed(c, s.RandaoMixes, ComputeEpochAtSlot(c, slot), domainPTCAttester)
 	copy(input[:32], seed[:])
 	binary.LittleEndian.PutUint64(input[32:], uint64(slot))
 	committees, err := GetBeaconCommittees(c, s, slot)
 	if err != nil {
 		return nil, err
 	}
-	return computeBalanceWeightedSelection(c, s, slices.Concat(committees...), sha256.Sum256(input[:]),
+	return transition.ComputeBalanceWeightedSelection(c, effectiveBalances(s), c.MaxEffectiveBalanceIzar, slices.Concat(committees...), sha256.Sum256(input[:]),
 		c.PTCSizeIzar, false)
 }
 
@@ -196,7 +163,7 @@ func getAttestingCandidates(s *izar.BeaconState, epoch types.Epoch) []types.Vali
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/beacon-chain.md#modified-get_beacon_proposer_indices
 func getBeaconProposerIndices(c *types.Config, s *izar.BeaconState, epoch types.Epoch) ([]types.ValidatorIndex, error) {
-	return computeProposerIndices(c, s, epoch, getSeed(c, s, epoch, domainBeaconProposer),
+	return transition.ComputeProposerIndices(c, effectiveBalances(s), c.MaxEffectiveBalanceIzar, ComputeStartSlotAtEpoch(c, epoch), transition.GetSeed(c, s.RandaoMixes, epoch, domainBeaconProposer),
 		getAttestingCandidates(s, epoch))
 }
 
@@ -207,7 +174,7 @@ func getTotalActiveStake(c *types.Config, s *izar.BeaconState) (types.Gwei, erro
 	for i := range s.Validators {
 		if isActiveValidator(&s.Validators[i], epoch) {
 			var err error
-			if total, err = checkedAdd(total, s.Validators[i].EffectiveBalance, "total active stake"); err != nil {
+			if total, err = transition.CheckedAdd(total, s.Validators[i].EffectiveBalance, "total active stake"); err != nil {
 				return 0, err
 			}
 		}
@@ -221,13 +188,13 @@ func getBaseRewardPerIncrement(c *types.Config, s *izar.BeaconState) (types.Gwei
 	if err != nil {
 		return 0, err
 	}
-	return c.EffectiveBalanceIncrement * types.Gwei(c.BaseRewardFactor) / types.Gwei(integerSquareroot(uint64(total))), nil
+	return c.EffectiveBalanceIncrement * types.Gwei(c.BaseRewardFactor) / types.Gwei(transition.IntegerSquareroot(uint64(total))), nil
 }
 
 // scaleOrbitReward multiplies an orbit validator's reward or penalty by how rarely its turn comes:
 // the candidates the orbit was drawn from, over the orbit's size.
 func scaleOrbitReward(set *izar.AttestingSet, amount types.Gwei) (types.Gwei, error) {
-	scaled, err := checkedMul(amount, types.Gwei(set.OrbitCandidateCount), "orbit reward")
+	scaled, err := transition.CheckedMul(amount, types.Gwei(set.OrbitCandidateCount), "orbit reward")
 	return scaled / types.Gwei(len(set.Orbit)), err
 }
 
@@ -350,7 +317,7 @@ func sortByCoreRank(c *types.Config, s *izar.BeaconState, epoch types.Epoch, ind
 		tiebreak uint64
 	}
 	var input [32 + 8]byte
-	seed := getSeed(c, s, epoch, domainOrbit)
+	seed := transition.GetSeed(c, s.RandaoMixes, epoch, domainOrbit)
 	copy(input[:32], seed[:])
 	ranks := make([]ranked, len(indices))
 	for i, index := range indices {
@@ -393,7 +360,7 @@ func computeCoreIndicesAndUpdateChurn(c *types.Config, s *izar.BeaconState, epoc
 	if err != nil {
 		return nil, err
 	}
-	budget, err := checkedAdd(s.CoreEntryBalance, churn, "core entry budget")
+	budget, err := transition.CheckedAdd(s.CoreEntryBalance, churn, "core entry budget")
 	if err != nil {
 		return nil, err
 	}
@@ -442,12 +409,12 @@ func computeCoreIndicesAndUpdateChurn(c *types.Config, s *izar.BeaconState, epoc
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/beacon-chain.md#new-compute_orbit_indices
 func computeOrbitIndices(c *types.Config, s *izar.BeaconState, epoch types.Epoch,
 	candidates []types.ValidatorIndex) []types.ValidatorIndex {
-	seed := getSeed(c, s, epoch, domainOrbit)
+	seed := transition.GetSeed(c, s.RandaoMixes, epoch, domainOrbit)
 	total := uint64(len(candidates))
-	shuffle := newShuffler(c, total, seed)
+	shuffle := transition.NewShuffler(c, total, seed)
 	orbit := make([]types.ValidatorIndex, min(c.OrbitSize, total))
 	for i := range orbit {
-		orbit[i] = candidates[shuffle.shuffledIndex(uint64(i))]
+		orbit[i] = candidates[shuffle.ShuffledIndex(uint64(i))]
 	}
 	slices.Sort(orbit)
 	return orbit
@@ -517,7 +484,7 @@ const (
 func applyPendingDeposit(c *types.Config, s *izar.BeaconState, deposit *izar.PendingDeposit,
 	pubkey izar.XMSSPubkey, index types.ValidatorIndex, exists bool) error {
 	if exists {
-		balance, err := checkedAdd(s.Balances[index], deposit.Amount, "validator balance")
+		balance, err := transition.CheckedAdd(s.Balances[index], deposit.Amount, "validator balance")
 		if err != nil {
 			return err
 		}
@@ -549,7 +516,7 @@ func ProcessPendingDeposits(c *types.Config, s *izar.BeaconState) error {
 	if err != nil {
 		return err
 	}
-	available, err := checkedAdd(s.DepositBalanceToConsume, churn, "deposit balance to consume")
+	available, err := transition.CheckedAdd(s.DepositBalanceToConsume, churn, "deposit balance to consume")
 	if err != nil {
 		return err
 	}
@@ -583,7 +550,7 @@ func ProcessPendingDeposits(c *types.Config, s *izar.BeaconState) error {
 		}
 		// A withdrawn validator's deposit never becomes active, so it consumes no churn.
 		if !withdrawn {
-			total, err := checkedAdd(processed, deposit.Amount, "processed deposits")
+			total, err := transition.CheckedAdd(processed, deposit.Amount, "processed deposits")
 			if err != nil {
 				return err
 			}
@@ -617,11 +584,11 @@ func ProcessEffectiveBalanceUpdates(c *types.Config, s *izar.BeaconState) error 
 	for i := range s.Validators {
 		v := &s.Validators[i]
 		balance := s.Balances[i]
-		lower, err := checkedAdd(balance, downwardThreshold, "balance plus downward threshold")
+		lower, err := transition.CheckedAdd(balance, downwardThreshold, "balance plus downward threshold")
 		if err != nil {
 			return err
 		}
-		upper, err := checkedAdd(v.EffectiveBalance, upwardThreshold, "effective balance plus upward threshold")
+		upper, err := transition.CheckedAdd(v.EffectiveBalance, upwardThreshold, "effective balance plus upward threshold")
 		if err != nil {
 			return err
 		}
@@ -1040,7 +1007,7 @@ func CheckSignatureCounts(c *types.Config, body *izar.BeaconBlockBody) error {
 	}
 	total := slashings
 	for i := range body.Attestations {
-		total += bitlistCount(body.Attestations[i].AggregationBits)
+		total += transition.BitlistCount(body.Attestations[i].AggregationBits)
 	}
 	if uint64(total) > c.MaxAttestationSignaturesPerBlock {
 		return fmt.Errorf("block has %d attestation signatures, the limit is %d",
@@ -1228,7 +1195,7 @@ func ProcessBuilderDepositRequest(c *types.Config, s *izar.BeaconState, request 
 	if builder.WithdrawableEpoch != types.FarFutureEpoch && builder.Balance == 0 {
 		initiateBuilderExit(c, s, builder)
 	}
-	balance, err := checkedAdd(builder.Balance, request.Amount, "builder balance")
+	balance, err := transition.CheckedAdd(builder.Balance, request.Amount, "builder balance")
 	if err != nil {
 		return err
 	}
@@ -1301,7 +1268,7 @@ func ProcessWithdrawalRequest(c *types.Config, s *izar.BeaconState, request *iza
 		}
 		return initiateValidatorExit(c, s, index)
 	}
-	kept, err := checkedAdd(c.MinActivationBalance, pending, "balance kept from withdrawal")
+	kept, err := transition.CheckedAdd(c.MinActivationBalance, pending, "balance kept from withdrawal")
 	if err != nil {
 		return err
 	}
@@ -1313,7 +1280,7 @@ func ProcessWithdrawalRequest(c *types.Config, s *izar.BeaconState, request *iza
 	if err != nil {
 		return err
 	}
-	withdrawableEpoch, err := checkedAdd(exitEpoch, types.Epoch(c.MinValidatorWithdrawabilityDelay), "withdrawable epoch")
+	withdrawableEpoch, err := transition.CheckedAdd(exitEpoch, types.Epoch(c.MinValidatorWithdrawabilityDelay), "withdrawable epoch")
 	if err != nil {
 		return err
 	}
@@ -1349,11 +1316,11 @@ func ProcessConsolidationRequest(c *types.Config, s *izar.BeaconState, request *
 		return nil
 	}
 	// The sweep would at once withdraw what goes above the target's maximum.
-	consolidated, err := checkedAdd(s.Balances[sourceIndex], s.Balances[targetIndex], "consolidated balance")
+	consolidated, err := transition.CheckedAdd(s.Balances[sourceIndex], s.Balances[targetIndex], "consolidated balance")
 	if err != nil {
 		return err
 	}
-	limit, err := checkedAdd(target.MaxEffectiveBalance, c.EffectiveBalanceIncrement, "consolidation limit")
+	limit, err := transition.CheckedAdd(target.MaxEffectiveBalance, c.EffectiveBalanceIncrement, "consolidation limit")
 	if err != nil {
 		return err
 	}
@@ -1414,7 +1381,7 @@ func applyParentExecutionPayload(c *types.Config, s *izar.BeaconState, requests 
 	if err := forEach(c, s, requests.BuilderExits, ProcessBuilderExitRequest); err != nil {
 		return err
 	}
-	setBit(s.ExecutionPayloadAvailability, uint64(parentSlot)%c.SlotsPerHistoricalRoot, true)
+	transition.SetBit(s.ExecutionPayloadAvailability, uint64(parentSlot)%c.SlotsPerHistoricalRoot, true)
 	s.LatestBlockHash = bid.BlockHash
 	return nil
 }
@@ -1581,7 +1548,7 @@ func VerifyBackfilledEnvelopeSignature(c *types.Config, s *izar.BeaconState, blo
 	if err != nil {
 		return err
 	}
-	domain := computeDomain(domainBeaconBuilder, c.ComputeForkVersion(epoch), s.GenesisValidatorsRoot)
+	domain := transition.ComputeDomain(domainBeaconBuilder, c.ComputeForkVersion(epoch), s.GenesisValidatorsRoot)
 	return verify(pubkey, computeSigningRoot(root, domain), signed.Signature)
 }
 

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/geanlabs/gean/internal/transition"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
 )
@@ -43,13 +44,13 @@ func ProcessSlashings(c *types.Config, s *izar.BeaconState) error {
 	}
 	var slashings types.Gwei
 	for _, slashing := range s.Slashings {
-		sum, err := checkedAdd(slashings, slashing, "slashings sum")
+		sum, err := transition.CheckedAdd(slashings, slashing, "slashings sum")
 		if err != nil {
 			return err
 		}
 		slashings = sum
 	}
-	scaled, err := checkedMul(slashings, types.Gwei(c.ProportionalSlashingMultiplierBellatrix),
+	scaled, err := transition.CheckedMul(slashings, types.Gwei(c.ProportionalSlashingMultiplierBellatrix),
 		"proportional slashings")
 	if err != nil {
 		return err
@@ -59,7 +60,7 @@ func ProcessSlashings(c *types.Config, s *izar.BeaconState) error {
 	for i := range s.Validators {
 		v := &s.Validators[i]
 		if v.Slashed && epoch+types.Epoch(c.EpochsPerSlashingsVector/2) == v.WithdrawableEpoch {
-			penalty, err := checkedMul(penaltyPerIncrement, v.EffectiveBalance/increment, "slashing penalty")
+			penalty, err := transition.CheckedMul(penaltyPerIncrement, v.EffectiveBalance/increment, "slashing penalty")
 			if err != nil {
 				return err
 			}
@@ -108,7 +109,7 @@ func updatePendingPartialWithdrawals(s *izar.BeaconState, processed uint64) {
 func getCommitteeIndices(committeeBits []byte) []types.CommitteeIndex {
 	var indices []types.CommitteeIndex
 	for i := range uint64(len(committeeBits)) * 8 {
-		if bit(committeeBits, i) {
+		if transition.Bit(committeeBits, i) {
 			indices = append(indices, types.CommitteeIndex(i))
 		}
 	}
@@ -125,7 +126,7 @@ func initiateValidatorExit(c *types.Config, s *izar.BeaconState, index types.Val
 	if err != nil {
 		return err
 	}
-	withdrawable, err := checkedAdd(exitQueueEpoch, types.Epoch(c.MinValidatorWithdrawabilityDelay),
+	withdrawable, err := transition.CheckedAdd(exitQueueEpoch, types.Epoch(c.MinValidatorWithdrawabilityDelay),
 		"withdrawable epoch")
 	if err != nil {
 		return err
@@ -145,7 +146,7 @@ func GetAttestingIndices(c *types.Config, s *izar.BeaconState, attestation *izar
 	if err != nil {
 		return nil, err
 	}
-	bitsLen := bitlistLen(attestation.AggregationBits)
+	bitsLen := transition.BitlistLen(attestation.AggregationBits)
 	var attesters []types.ValidatorIndex
 	offset := uint64(0)
 	for _, index := range getCommitteeIndices(attestation.CommitteeBits) {
@@ -158,7 +159,7 @@ func GetAttestingIndices(c *types.Config, s *izar.BeaconState, attestation *izar
 		}
 		found := len(attesters)
 		for i, attester := range committee {
-			if bit(attestation.AggregationBits, offset+uint64(i)) {
+			if transition.Bit(attestation.AggregationBits, offset+uint64(i)) {
 				attesters = append(attesters, attester)
 			}
 		}
@@ -180,31 +181,12 @@ func getPendingBalanceToWithdraw(s *izar.BeaconState, index types.ValidatorIndex
 	for _, withdrawal := range s.PendingPartialWithdrawals {
 		if withdrawal.ValidatorIndex == index {
 			var err error
-			if balance, err = checkedAdd(balance, withdrawal.Amount, "pending withdrawals"); err != nil {
+			if balance, err = transition.CheckedAdd(balance, withdrawal.Amount, "pending withdrawals"); err != nil {
 				return 0, err
 			}
 		}
 	}
 	return balance, nil
-}
-
-// consumeChurn spends balance from a queue whose earliest epoch has toConsume left of perEpoch,
-// moving to later epochs as each runs out.
-func consumeChurn(balance, toConsume, perEpoch types.Gwei, earliest types.Epoch) (types.Gwei, types.Epoch, error) {
-	if balance > toConsume {
-		additionalEpochs := (balance-toConsume-1)/perEpoch + 1
-		added, err := checkedMul(additionalEpochs, perEpoch, "churn")
-		if err != nil {
-			return 0, 0, err
-		}
-		if earliest, err = checkedAdd(earliest, types.Epoch(additionalEpochs), "earliest churn epoch"); err != nil {
-			return 0, 0, err
-		}
-		if toConsume, err = checkedAdd(toConsume, added, "churn to consume"); err != nil {
-			return 0, 0, err
-		}
-	}
-	return toConsume - balance, earliest, nil
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#new-compute_consolidation_epoch_and_update_churn
@@ -219,7 +201,7 @@ func computeConsolidationEpochAndUpdateChurn(c *types.Config, s *izar.BeaconStat
 	if s.EarliestConsolidationEpoch < earliest {
 		toConsume = perEpochChurn
 	}
-	s.ConsolidationBalanceToConsume, s.EarliestConsolidationEpoch, err = consumeChurn(balance, toConsume, perEpochChurn, earliest)
+	s.ConsolidationBalanceToConsume, s.EarliestConsolidationEpoch, err = transition.ConsumeChurn(balance, toConsume, perEpochChurn, earliest)
 	return s.EarliestConsolidationEpoch, err
 }
 
@@ -231,7 +213,7 @@ func initiateValidatorConsolidation(c *types.Config, s *izar.BeaconState, source
 		return err
 	}
 	v.ExitEpoch = exitEpoch
-	if v.WithdrawableEpoch, err = checkedAdd(exitEpoch, types.Epoch(c.MinValidatorWithdrawabilityDelay),
+	if v.WithdrawableEpoch, err = transition.CheckedAdd(exitEpoch, types.Epoch(c.MinValidatorWithdrawabilityDelay),
 		"withdrawable epoch"); err != nil {
 		return err
 	}

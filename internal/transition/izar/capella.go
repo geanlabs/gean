@@ -3,6 +3,7 @@ package izar
 import (
 	dynssz "github.com/pk910/dynamic-ssz"
 
+	"github.com/geanlabs/gean/internal/transition"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
 )
@@ -59,7 +60,7 @@ func updateNextWithdrawalValidatorIndex(c *types.Config, s *izar.BeaconState, wi
 		s.NextWithdrawalValidatorIndex = (withdrawals[len(withdrawals)-1].ValidatorIndex + 1) % count
 		return nil
 	}
-	next, err := checkedAdd(s.NextWithdrawalValidatorIndex,
+	next, err := transition.CheckedAdd(s.NextWithdrawalValidatorIndex,
 		types.ValidatorIndex(c.MaxValidatorsPerWithdrawalsSweep), "next withdrawal validator index")
 	if err != nil {
 		return err
