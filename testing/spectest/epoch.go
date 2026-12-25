@@ -5,7 +5,6 @@ package spectest
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -153,51 +152,6 @@ func attestation(t *testing.T, c Case) {
 	operation("attestation.ssz_snappy", func(config *types.Config, s *izar.BeaconState, a *izar.Attestation) error {
 		return transition.ProcessAttestation(config, s, a, *meta.ParentSlot, meta.verifier())
 	})(t, c)
-}
-
-// blocks returns the handler that applies the case's blocks in turn.
-func blocks[S, B any](fork func(*types.Config, meta) chain[S, B]) func(*testing.T, Case) {
-	return func(t *testing.T, c Case) {
-		meta := readMeta(t, c)
-		if meta.BlocksCount == nil {
-			t.Fatal("meta.yaml has no blocks_count")
-		}
-		processing(func(config *types.Config, s *S) error {
-			chain := fork(config, meta)
-			for i := range *meta.BlocksCount {
-				var block B
-				encoded := readSnappy(t, filepath.Join(c.Dir, fmt.Sprintf("blocks_%d.ssz_snappy", i)))
-				// A block over one of its lists' limits is invalid because it does not decode.
-				err := config.SSZ().UnmarshalSSZ(&block, encoded)
-				if err == nil {
-					err = chain.block(s, &block)
-				}
-				if err != nil && i < *meta.BlocksCount-1 {
-					// Only the last block of a case may be one to refuse.
-					t.Fatalf("block %d: %v", i, err)
-				}
-				if err != nil {
-					return fmt.Errorf("block %d: %w", i, err)
-				}
-			}
-			return nil
-		})(t, c)
-	}
-}
-
-// slots returns the handler that advances the state by the number of slots in the case's slots.yaml.
-func slots[S any](advance func(*types.Config, *S, types.Slot) error) func(*testing.T, Case) {
-	return func(t *testing.T, c Case) {
-		data, err := os.ReadFile(filepath.Join(c.Dir, "slots.yaml"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var count types.Slot
-		if err := yaml.Unmarshal(data, &count); err != nil {
-			t.Fatalf("slots.yaml: %v", err)
-		}
-		processing(func(config *types.Config, s *S) error { return advance(config, s, count) })(t, c)
-	}
 }
 
 // meta is what gean reads of a case's meta.yaml.

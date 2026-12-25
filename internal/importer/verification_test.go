@@ -9,6 +9,7 @@ import (
 	"github.com/geanlabs/gean/internal/core/storage"
 	"github.com/geanlabs/gean/internal/importer"
 	"github.com/geanlabs/gean/internal/store"
+	"github.com/geanlabs/gean/internal/types/versioned"
 	"github.com/geanlabs/gean/testing/testchain"
 )
 
@@ -27,12 +28,13 @@ func TestVerification(t *testing.T) {
 	}
 	for name, bad := range map[string]bool{"good": false, "bad vote": true} {
 		var checked atomic.Int64
-		i, err := importer.New(blocks.Config, store.New(blocks.Config, storage.NewInMemoryBackend()), blocks.Genesis.Signed, blocks.Genesis.State, testchain.AnySignature)
+		i, err := importer.New(blocks.Config, store.New(blocks.Config, storage.NewInMemoryBackend()),
+			&versioned.Block{Izar: blocks.Genesis.Signed}, &versioned.State{Izar: blocks.Genesis.State}, testchain.AnySignature)
 		if err == nil {
 			err = i.OnTick(blocks.Genesis.State.GenesisTime*1000 + 3*blocks.Config.SlotDurationMs)
 		}
 		if err == nil {
-			err = i.OnBlock(first.Signed)
+			err = i.OnBlock(&versioned.Block{Izar: first.Signed})
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -48,7 +50,7 @@ func TestVerification(t *testing.T) {
 		})
 		for _, again := range []bool{false, true} {
 			before := checked.Load()
-			pending, err := i.CheckBlock(&signed)
+			pending, err := i.CheckBlock(&versioned.Block{Izar: &signed})
 			if err != nil {
 				t.Fatal(err)
 			}

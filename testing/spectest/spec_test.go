@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/geanlabs/gean/internal/p2p/validate"
-	"github.com/geanlabs/gean/internal/state"
 	"github.com/geanlabs/gean/internal/transition/gloas"
 	"github.com/geanlabs/gean/internal/transition/heze"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
@@ -50,9 +49,7 @@ var supported = registry{
 			"epoch_processing/ptc_window": gloasProcessing(func(c *types.Config, s *hezetypes.BeaconState) error {
 				return heze.ProcessPTCWindow(c, new(heze.CommitteeCache), s)
 			}),
-			"sanity/slots": slots(func(c *types.Config, s *gloastypes.BeaconState, count types.Slot) error {
-				return gloas.ProcessSlots(c, state.NewGloasHasher(c), new(heze.CommitteeCache), s, s.Slot+count)
-			}),
+			"sanity/slots":                       slots,
 			"operations/attestation":             voteOperation(gloasOperation),
 			"operations/withdrawals":             gloasProcessing(heze.ProcessWithdrawals),
 			"operations/block_header":            blockHeader(func(b *gloastypes.BeaconBlock) (*hezetypes.BeaconBlock, any) { return b.Heze(), &b.Body }, sharedOfGloas),
@@ -72,9 +69,10 @@ var supported = registry{
 			"operations/consolidation_request":   gloasOperation("consolidation_request.ssz_snappy", (*heze.BlockProcessor).ProcessConsolidationRequest),
 			"operations/builder_deposit_request": gloasOperation("builder_deposit_request.ssz_snappy", (*heze.BlockProcessor).ProcessBuilderDepositRequest),
 			"operations/builder_exit_request":    gloasOperation("builder_exit_request.ssz_snappy", (*heze.BlockProcessor).ProcessBuilderExitRequest),
-			"sanity/blocks":                      blocks(gloasChain),
-			"finality":                           blocks(gloasChain),
-			"random":                             blocks(gloasChain),
+			"sanity/blocks":                      blocks,
+			"finality":                           blocks,
+			"random":                             blocks,
+			"fork_choice":                        forkChoice,
 			"rewards": rewards(func(c *types.Config, s *gloastypes.BeaconState, flag int) (rewards, penalties []types.Gwei, err error) {
 				return heze.GetFlagIndexDeltas(c, s.Heze(), flag)
 			}, func(c *types.Config, s *gloastypes.BeaconState) (rewards, penalties []types.Gwei, err error) {
@@ -84,7 +82,7 @@ var supported = registry{
 		"heze": {
 			"ssz_static": sszStatic,
 			"fork":       upgrade(upgradeToHeze),
-			"transition": transitionTo(types.Heze, gloasChain, upgradeToHeze, hezeChain),
+			"transition": transitionTo(types.Heze),
 			"epoch_processing/justification_and_finalization": processing(heze.ProcessJustificationAndFinalization),
 			"epoch_processing/inactivity_updates":             processing(heze.ProcessInactivityUpdates),
 			"epoch_processing/rewards_and_penalties":          processing(heze.ProcessRewardsAndPenalties),
@@ -104,9 +102,7 @@ var supported = registry{
 			"epoch_processing/ptc_window": processing(func(c *types.Config, s *hezetypes.BeaconState) error {
 				return heze.ProcessPTCWindow(c, new(heze.CommitteeCache), s)
 			}),
-			"sanity/slots": slots(func(c *types.Config, s *hezetypes.BeaconState, count types.Slot) error {
-				return heze.ProcessSlots(c, state.NewHezeHasher(c), new(heze.CommitteeCache), s, s.Slot+count)
-			}),
+			"sanity/slots":                                 slots,
 			"operations/attestation":                       voteOperation(hezeOperation),
 			"operations/withdrawals":                       processing(heze.ProcessWithdrawals),
 			"operations/block_header":                      blockHeader(func(b *hezetypes.BeaconBlock) (*hezetypes.BeaconBlock, any) { return b, &b.Body }, sharedOfHeze),
@@ -126,15 +122,16 @@ var supported = registry{
 			"operations/builder_exit_request":              hezeOperation("builder_exit_request.ssz_snappy", (*heze.BlockProcessor).ProcessBuilderExitRequest),
 			"operations/validator_pq_registration_request": hezeOperation("validator_pq_registration_request.ssz_snappy", (*heze.BlockProcessor).ProcessValidatorPQRegistrationRequest),
 			"operations/builder_pq_registration_request":   hezeOperation("builder_pq_registration_request.ssz_snappy", (*heze.BlockProcessor).ProcessBuilderPQRegistrationRequest),
-			"sanity/blocks":                                blocks(hezeChain),
-			"finality":                                     blocks(hezeChain),
-			"random":                                       blocks(hezeChain),
+			"sanity/blocks":                                blocks,
+			"finality":                                     blocks,
+			"random":                                       blocks,
+			"fork_choice":                                  forkChoice,
 			"rewards":                                      rewards(heze.GetFlagIndexDeltas, heze.GetInactivityPenaltyDeltas),
 		},
 		"izar": {
 			"ssz_static": sszStatic,
 			"fork":       upgrade(transition.UpgradeToIzar),
-			"transition": transitionTo(types.Izar, hezeChain, transition.UpgradeToIzar, izarChain),
+			"transition": transitionTo(types.Izar),
 			"epoch_processing/justification_and_finalization": processing(
 				transition.ProcessJustificationAndFinalization),
 			"epoch_processing/inactivity_updates":    processing(transition.ProcessInactivityUpdates),
@@ -166,10 +163,8 @@ var supported = registry{
 			"operations/consolidation_request":             operation("consolidation_request.ssz_snappy", transition.ProcessConsolidationRequest),
 			"operations/builder_deposit_request":           operation("builder_deposit_request.ssz_snappy", transition.ProcessBuilderDepositRequest),
 			"operations/builder_exit_request":              operation("builder_exit_request.ssz_snappy", transition.ProcessBuilderExitRequest),
-			"sanity/blocks":                                blocks(izarChain),
-			"sanity/slots": slots(func(c *types.Config, s *izar.BeaconState, count types.Slot) error {
-				return transition.ProcessSlots(c, state.NewHasher(c), s, s.Slot+count)
-			}),
+			"sanity/blocks":                                blocks,
+			"sanity/slots":                                 slots,
 			"fork_choice":                                  forkChoice,
 			"networking/get_custody_groups":                custodyGroups,
 			"networking/compute_columns_for_custody_group": custodyColumns,
@@ -200,8 +195,8 @@ var supported = registry{
 			"networking/gossip_attester_slashing": gossip(func(v *validate.Checker, m *izar.AttesterSlashing, _ arrival) (*validate.Pending, error) {
 				return v.AttesterSlashing(m)
 			}),
-			"finality": blocks(izarChain),
-			"random":   blocks(izarChain),
+			"finality": blocks,
+			"random":   blocks,
 			"rewards":  rewards(transition.GetFlagIndexDeltas, transition.GetInactivityPenaltyDeltas),
 		}},
 	excluded: map[string]string{

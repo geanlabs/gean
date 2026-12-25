@@ -21,6 +21,7 @@ import (
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 	"github.com/geanlabs/gean/testing/testchain"
 )
 
@@ -125,7 +126,7 @@ func newNodeWith(t *testing.T, blocks *testchain.Chain, slot types.Slot, engine 
 		wanted: make(chan validate.Missing, 100),
 	}
 	st := store.New(config, storage.NewInMemoryBackend())
-	i, err := importer.New(config, st, genesis.Signed, genesis.State, verify)
+	i, err := importer.New(config, st, &versioned.Block{Izar: genesis.Signed}, &versioned.State{Izar: genesis.State}, verify)
 	if err != nil {
 		t.Fatal(err)
 	}

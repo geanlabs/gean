@@ -8,53 +8,66 @@ import (
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 // forkChoiceBlock returns what fork choice reads of a block.
-func forkChoiceBlock(b *izar.BeaconBlock) *forkchoice.Block {
-	bid := &b.Body.SignedExecutionPayloadBid.Message
+func forkChoiceBlock(signed *versioned.Block) *forkchoice.Block {
+	b, bid := signed.Header(), signed.Bid()
 	return &forkchoice.Block{
 		Slot: b.Slot, Proposer: b.ProposerIndex, ParentRoot: b.ParentRoot, ParentHash: bid.ParentBlockHash, BlockHash: bid.BlockHash,
-		HasAttesterSlashings: len(b.Body.AttesterSlashings) > 0,
+		HasAttesterSlashings: len(signed.AttesterSlashings()) > 0,
 	}
 }
 
 // settled returns what fork choice reads of the post state of a block of slot, but for the unrealized checkpoints.
-func settled(c *types.Config, s *izar.BeaconState, slot types.Slot) (*forkchoice.PostState, error) {
-	committees, err := transition.GetBeaconCommittees(c, s, slot)
+func (i *Importer) settled(s *versioned.State, slot types.Slot) (*forkchoice.PostState, error) {
+	committees, err := i.rules.Committees(s, slot)
 	if err != nil {
 		return nil, err
 	}
+	size := i.config.PTCSizeIzar
+	if s.Izar == nil {
+		size = i.config.PTCSize
+	}
+	justified, finalized := s.Checkpoints()
 	return &forkchoice.PostState{
-		Justified: s.CurrentJustifiedCheckpoint, Finalized: s.FinalizedCheckpoint,
-		Committee: slices.Concat(committees...), PTCSize: c.PTCSizeIzar,
+		Justified: justified, Finalized: finalized, Committee: slices.Concat(committees...), PTCSize: size,
 	}, nil
 }
 
 // postState returns what fork choice reads of the post state of a block of slot.
-func postState(c *types.Config, s *izar.BeaconState, slot types.Slot) (*forkchoice.PostState, error) {
-	post, err := settled(c, s, slot)
+func (i *Importer) postState(s *versioned.State, slot types.Slot) (*forkchoice.PostState, error) {
+	post, err := i.settled(s, slot)
 	if err != nil {
 		return nil, err
 	}
-	// The justification fields are all this changes, and none is shared through a slice.
-	pulledUp := *s
-	if err := transition.ProcessJustificationAndFinalization(c, &pulledUp); err != nil {
-		return nil, err
-	}
-	post.UnrealizedJustified, post.UnrealizedFinalized = pulledUp.CurrentJustifiedCheckpoint, pulledUp.FinalizedCheckpoint
-	return post, nil
+	post.UnrealizedJustified, post.UnrealizedFinalized, err = i.rules.Unrealized(s)
+	return post, err
 }
 
-// votersAt returns the validators whose votes fork choice counts if the checkpoint is justified: the core.
+// votersAt returns the voters of fork choice if the checkpoint is justified.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/fork-choice.md#new-get_fork_choice_indices
 func (i *Importer) votersAt(justified izar.Checkpoint) ([]forkchoice.Voter, error) {
-	s, err := i.checkpointState(justified)
+	at, err := i.checkpointState(justified)
 	if err != nil {
 		return nil, err
 	}
-	set, err := transition.GetAttestingSet(s, transition.ComputeEpochAtSlot(i.config, s.Slot))
+	epoch := transition.ComputeEpochAtSlot(i.config, at.Slot())
+	if view := at.AsHeze(); view != nil {
+		voters := make([]forkchoice.Voter, len(view.Validators))
+		for n := range view.Validators {
+			v := &view.Validators[n]
+			voters[n] = forkchoice.Voter{
+				Index: types.ValidatorIndex(n), Balance: v.EffectiveBalance,
+				Counts: !v.Slashed && v.ActivationEpoch <= epoch && epoch < v.ExitEpoch,
+			}
+		}
+		return voters, nil
+	}
+	s := at.Izar
+	set, err := transition.GetAttestingSet(s, epoch)
 	if err != nil {
 		return nil, err
 	}

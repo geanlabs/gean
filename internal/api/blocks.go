@@ -9,6 +9,7 @@ import (
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
 	"github.com/geanlabs/gean/internal/types/specjson"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 // parseRoot reads 0x and 64 hex digits.
@@ -78,7 +79,7 @@ func (a *api) findBlock(id string) (*foundBlock, error) {
 	if err != nil {
 		return nil, err
 	}
-	signed, err := a.Chain.Store.Block(root)
+	signed, err := versioned.IzarBlock(a.Chain.Store.Block(root))
 	if err != nil {
 		return nil, err
 	}
@@ -225,7 +226,7 @@ func (a *api) envelope(r *http.Request) (*answer, error) {
 	if err != nil {
 		return nil, err
 	}
-	envelope, err := a.Chain.Store.Envelope(b.root)
+	envelope, err := versioned.IzarEnvelope(a.Chain.Store.Envelope(b.root))
 	if err != nil {
 		return nil, err
 	}

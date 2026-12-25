@@ -21,12 +21,13 @@ import (
 	"github.com/geanlabs/gean/internal/importer"
 	"github.com/geanlabs/gean/internal/p2p/validate"
 	"github.com/geanlabs/gean/internal/pool"
-	"github.com/geanlabs/gean/internal/state"
 	"github.com/geanlabs/gean/internal/store"
 	"github.com/geanlabs/gean/internal/telemetry"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
+	"github.com/geanlabs/gean/internal/transition/rules"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 // Engine is the execution client.
@@ -126,7 +127,7 @@ func New(ctx context.Context, o Options) (*Chain, error) {
 			c.seen(voter, slot)
 		}
 	}
-	c.states.hasher = state.NewHasher(o.Config)
+	c.states.rules = rules.New(o.Config)
 	c.proposals.preferences = map[types.ValidatorIndex]PayloadPreference{}
 	c.proposals.made = map[types.Root]*Produced{}
 	c.proposals.bids = map[bidParent]*izar.SignedExecutionPayloadBid{}
@@ -233,7 +234,7 @@ func (c *Chain) onSlot() {
 	c.parked.prune(slot)
 	maps.DeleteFunc(c.timely, func(block types.Root, _ bool) bool { return !store.Contains(block) })
 	if uint64(slot)%c.Config.SlotsPerEpoch == 0 {
-		if finalized, err := c.Importer.State(store.Finalized().Root); err != nil {
+		if finalized, err := versioned.IzarState(c.Importer.State(store.Finalized().Root)); err != nil {
 			logger.Error(logger.Chain, "read the finalized state: %v", err)
 		} else {
 			c.pool.Prune(transition.ComputeEpochAtSlot(c.Config, slot), finalized)

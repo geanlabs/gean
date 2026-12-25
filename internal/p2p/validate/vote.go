@@ -9,6 +9,7 @@ import (
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 // Attestation checks a message of a beacon_attestation topic.
@@ -97,7 +98,7 @@ func (c *Checker) slotCommittees(s *izar.BeaconState, slot types.Slot) ([][]type
 // when the epoch before it starts, so the head's own state mostly does.
 func (c *Checker) committeeState(epoch types.Epoch) (*izar.BeaconState, error) {
 	head := c.chain.ForkChoice().Head().Root
-	s, err := c.chain.State(head)
+	s, err := versioned.IzarState(c.chain.State(head))
 	if err != nil {
 		return nil, err
 	}
@@ -107,7 +108,7 @@ func (c *Checker) committeeState(epoch types.Epoch) (*izar.BeaconState, error) {
 	case epoch <= at+1:
 		return s, nil
 	}
-	return c.chain.EpochState(head, epoch)
+	return versioned.IzarState(c.chain.EpochState(head, epoch))
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#new-verify_attestation_payload_status

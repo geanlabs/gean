@@ -45,21 +45,14 @@ func ProcessEth1DataReset(c *types.Config, s *gloas.BeaconState) {
 	}
 }
 
-// StateTransition advances the state through the block, and checks the block's signature and state root. An error
-// leaves the state partly changed. It runs every slot up to the block's before it checks anything else, so the caller
-// must first refuse a block from the future.
+// ApplyBlock applies a block to its parent's post state advanced to the block's slot, and checks the block's signature and
+// state root. An error leaves the state partly changed.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#beacon-chain-state-transition-function
-func StateTransition(c *types.Config, h *state.GloasHasher, cache *heze.CommitteeCache, s *gloas.BeaconState,
+func ApplyBlock(c *types.Config, h *state.GloasHasher, cache *heze.CommitteeCache, s *gloas.BeaconState,
 	signed *gloas.SignedBeaconBlock, verify heze.SignatureVerifier) error {
 	block := &signed.Message
 	if err := block.Body.CheckLimits(); err != nil {
-		return err
-	}
-	if epoch := types.Epoch(uint64(block.Slot) / c.SlotsPerEpoch); epoch >= c.ForkEpoch(types.Heze) {
-		return fmt.Errorf("block of slot %d is not of Gloas", block.Slot)
-	}
-	if err := ProcessSlots(c, h, cache, s, block.Slot); err != nil {
 		return err
 	}
 	root, err := c.SSZ().HashTreeRoot(block)

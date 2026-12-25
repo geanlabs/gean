@@ -38,6 +38,7 @@ import (
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 // Config is what the operator decides.
@@ -249,13 +250,13 @@ func openChain(ctx context.Context, cfg *Config, network *network, st *store.Sto
 				return nil, fmt.Errorf("checkpoint: %w", err)
 			}
 		}
-		i, err = importer.New(c, st, anchor.Block, anchor.State, cfg.Verify)
+		i, err = importer.New(c, st, &versioned.Block{Izar: anchor.Block}, &versioned.State{Izar: anchor.State}, cfg.Verify)
 	}
 	if err != nil {
 		return nil, err
 	}
 	root := i.ForkChoice().Finalized().Root
-	s, err := i.State(root)
+	s, err := versioned.IzarState(i.State(root))
 	if err != nil {
 		return nil, err
 	}

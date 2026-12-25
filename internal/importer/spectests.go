@@ -6,6 +6,7 @@ import (
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 // SetInvalid records a block as one that failed the state transition, as some reference tests ask.
@@ -17,14 +18,23 @@ func (i *Importer) SetInvalid(root types.Root, slot types.Slot) { i.invalid[root
 func (i *Importer) SetFinalized(checkpoint izar.Checkpoint) error {
 	head, _ := i.forkChoice.Slot(i.forkChoice.Head().Root)
 	for root, s := range i.states {
-		if s.Slot+2 < head {
+		if s.Slot()+2 < head {
 			continue
 		}
-		next, err := i.EpochState(root, transition.ComputeEpochAtSlot(i.config, s.Slot)+1)
+		next, err := i.EpochState(root, transition.ComputeEpochAtSlot(i.config, s.Slot())+1)
 		if err != nil {
 			return err
 		}
-		s.FinalizedCheckpoint, next.FinalizedCheckpoint = checkpoint, checkpoint
+		for _, s := range []*versioned.State{s, next} {
+			switch {
+			case s.Gloas != nil:
+				s.Gloas.FinalizedCheckpoint = checkpoint
+			case s.Heze != nil:
+				s.Heze.FinalizedCheckpoint = checkpoint
+			default:
+				s.Izar.FinalizedCheckpoint = checkpoint
+			}
+		}
 	}
 	i.forkChoice.SetFinalized(checkpoint)
 	return nil

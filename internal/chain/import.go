@@ -19,6 +19,7 @@ import (
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 // Receive takes a message that passed the gossip checks. It is from no peer if this node's validators
@@ -47,7 +48,7 @@ func (c *Chain) Receive(from peer.ID, message any) {
 		c.pool.AddAttestation(m)
 	case *izar.PayloadAttestationMessage:
 		c.seen(m.ValidatorIndex, m.Data.Slot)
-		if err := c.Importer.OnPayloadVote(m); err != nil {
+		if err := c.Importer.OnPayloadVote(&versioned.PayloadAttestationMessage{Izar: m}); err != nil {
 			logger.Warn(logger.Chain, "payload vote for block %x: %v", m.Data.BeaconBlockRoot, err)
 		}
 	case *izar.SignedExecutionPayloadBid:
@@ -62,7 +63,7 @@ func (c *Chain) Receive(from peer.ID, message any) {
 		}
 	case *izar.AttesterSlashing:
 		c.pool.AddAttesterSlashing(m)
-		if err := c.Importer.OnAttesterSlashing(m); err != nil {
+		if err := c.Importer.OnAttesterSlashing(&versioned.AttesterSlashing{Izar: m}); err != nil {
 			logger.Warn(logger.Chain, "attester slashing: %v", err)
 		}
 	}
@@ -136,7 +137,7 @@ type blockImport struct{ done []func(error) }
 // importBlock imports a block, and then calls done.
 func (c *Chain) importBlock(signed *izar.SignedBeaconBlock, done func(error)) {
 	c.advance()
-	pending, err := c.Importer.CheckBlock(signed)
+	pending, err := c.Importer.CheckBlock(&versioned.Block{Izar: signed})
 	if errors.Is(err, forkchoice.ErrEarly) && signed.Message.Slot == c.Importer.ForkChoice().CurrentSlot()+1 {
 		// The sender's clock is ahead of ours by less than gossip allows for.
 		c.after(c.untilNextSlot(), func() { c.importBlock(signed, done) })
@@ -169,18 +170,18 @@ func (c *Chain) importBlock(signed *izar.SignedBeaconBlock, done func(error)) {
 func (c *Chain) addBlock(pending *importer.PendingBlock, err error, done []func(error)) {
 	c.advance()
 	if err = c.Importer.AddBlock(pending, err); err == nil {
-		c.Telemetry.Reached(pending.Signed, pending.Root, telemetry.Import)
-		block := &pending.Signed.Message
+		c.Telemetry.Reached(pending.Signed.Value(), pending.Root, telemetry.Import)
+		block, bid := pending.Signed.Header(), pending.Signed.Bid()
 		c.seen(block.ProposerIndex, block.Slot)
-		c.events.send(BlockEvent{block.Slot, pending.Root, block.Body.SignedExecutionPayloadBid.Message, c.view.Load().optimistic})
+		c.events.send(BlockEvent{block.Slot, pending.Root, *bid, c.view.Load().optimistic})
 		c.updateHead()
 		var blobs []types.VersionedHash
-		for _, commitment := range block.Body.SignedExecutionPayloadBid.Message.BlobKZGCommitments {
+		for _, commitment := range bid.BlobKZGCommitments {
 			blobs = append(blobs, execution.VersionedHash(commitment))
 		}
 		c.takeColumns(block.Slot, pending.Root, blobs)
 	} else {
-		c.Telemetry.Failed(pending.Signed, pending.Root, telemetry.Import, c.Importer.Invalid(pending.Root))
+		c.Telemetry.Failed(pending.Signed.Value(), pending.Root, telemetry.Import, c.Importer.Invalid(pending.Root))
 	}
 	for _, f := range done {
 		f(err)
@@ -225,7 +226,7 @@ func (c *Chain) importPayload(signed *izar.SignedExecutionPayloadEnvelope, done 
 		p.done = append(p.done, done)
 		return
 	}
-	request, err := c.Importer.CheckExecutionPayloadEnvelope(signed)
+	request, err := c.Importer.CheckExecutionPayloadEnvelope(&versioned.Envelope{Izar: signed})
 	if err != nil {
 		c.Telemetry.Failed(signed, root, telemetry.Import, false)
 	}
@@ -304,7 +305,7 @@ func (c *Chain) finishPayload(root types.Root) {
 		c.recover(root, p)
 		return
 	}
-	err := c.Importer.OnPayloadStatus(p.signed, *p.status)
+	err := c.Importer.OnPayloadStatus(&versioned.Envelope{Izar: p.signed}, *p.status)
 	if err != nil {
 		c.Telemetry.Failed(p.signed, root, telemetry.Import, p.status.Validity == execution.Invalid)
 	} else {
@@ -451,7 +452,7 @@ func (c *Chain) Prepend(ctx context.Context, ancients []store.Ancient) (err erro
 // FinalizedState returns the post state of the finalized block.
 func (c *Chain) FinalizedState(ctx context.Context) (s *izar.BeaconState, err error) {
 	if doErr := c.Do(ctx, func(*validate.Checker) {
-		s, err = c.Importer.State(c.Importer.ForkChoice().Finalized().Root)
+		s, err = versioned.IzarState(c.Importer.State(c.Importer.ForkChoice().Finalized().Root))
 	}); doErr != nil {
 		return nil, doErr
 	}
@@ -480,11 +481,11 @@ func (c *Chain) WaitingFor(ctx context.Context) (waiting map[types.Root]Lacking,
 			if len(missing) == 0 {
 				continue
 			}
-			var s *izar.BeaconState
+			var s *versioned.State
 			if s, err = c.Importer.State(root); err != nil {
 				return
 			}
-			waiting[root] = Lacking{s.Slot, s.LatestExecutionPayloadBid.BlobKZGCommitments, missing}
+			waiting[root] = Lacking{s.Slot(), s.LatestBid().BlobKZGCommitments, missing}
 		}
 	})
 	return waiting, errors.Join(doErr, err)

@@ -5,7 +5,7 @@ import (
 	"errors"
 
 	"github.com/geanlabs/gean/internal/types"
-	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 // deleteBlock deletes a block and all that belongs to it.
@@ -29,7 +29,7 @@ func (s *Store) deleteBlock(b *batch, entry *Entry) {
 
 // Finalize makes a stored block the finalized one. It deletes the blocks that neither lead to it nor
 // descend from it, and the states before its own.
-func (s *Store) Finalize(slot types.Slot, root types.Root, state *izar.BeaconState) error {
+func (s *Store) Finalize(slot types.Slot, root types.Root, state *versioned.State) error {
 	last, lastRoot, err := s.Finalized()
 	if err != nil || root == lastRoot {
 		return err
@@ -66,7 +66,7 @@ func (s *Store) Finalize(slot types.Slot, root types.Root, state *izar.BeaconSta
 				b.delete(states, blockKey(entry.Slot, entry.Root))
 			}
 		}
-		b.putSSZ(states, blockKey(slot, root), nil, state)
+		b.putSSZ(states, blockKey(slot, root), nil, state.Value())
 		b.put(meta, finalizedKey, blockKey(slot, root))
 	})
 }
