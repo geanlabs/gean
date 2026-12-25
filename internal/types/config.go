@@ -57,7 +57,10 @@ type Config struct {
 	MinAttestationInclusionDelay              uint64
 	MaxPendingDepositsPerEpoch                uint64
 	MaxPerEpochActivationChurnLimitGloas      Gwei
+	PTCSize                                   uint64
 	PTCSizeIzar                               uint64
+	SyncCommitteeSize                         uint64
+	EpochsPerSyncCommitteePeriod              uint64
 	MinDepositAmount                          Gwei
 	MinSlashingPenaltyQuotientElectra         uint64
 	WhistleblowerRewardQuotientElectra        uint64
@@ -162,7 +165,10 @@ func ParseConfig(data []byte) (*Config, error) {
 		{"MAX_COMMITTEES_PER_SLOT", &c.MaxCommitteesPerSlot},
 		{"MIN_ATTESTATION_INCLUSION_DELAY", &c.MinAttestationInclusionDelay},
 		{"MAX_PENDING_DEPOSITS_PER_EPOCH", &c.MaxPendingDepositsPerEpoch},
+		{"PTC_SIZE", &c.PTCSize},
 		{"PTC_SIZE_IZAR", &c.PTCSizeIzar},
+		{"SYNC_COMMITTEE_SIZE", &c.SyncCommitteeSize},
+		{"EPOCHS_PER_SYNC_COMMITTEE_PERIOD", &c.EpochsPerSyncCommitteePeriod},
 		{"ATTESTING_SET_EPOCHS", &c.AttestingSetEpochs},
 		{"MIN_DEPOSIT_AMOUNT", (*uint64)(&c.MinDepositAmount)},
 		{"MIN_SLASHING_PENALTY_QUOTIENT_ELECTRA", &c.MinSlashingPenaltyQuotientElectra},

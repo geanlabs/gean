@@ -51,7 +51,7 @@ $(SPEC_TESTS_STAMP):
 	@tar -xzf spectests.download/general.tar.gz -C spectests.download tests/general/altair/bls
 	@rm spectests.download/general.tar.gz
 	@for preset in minimal mainnet; do \
-		tar -xzf spectests.download/$$preset.tar.gz -C spectests.download tests/$$preset/izar tests/$$preset/heze/ssz_static || exit 1; \
+		tar -xzf spectests.download/$$preset.tar.gz -C spectests.download tests/$$preset/heze tests/$$preset/izar || exit 1; \
 		rm spectests.download/$$preset.tar.gz; \
 	done
 	rm -rf spectests

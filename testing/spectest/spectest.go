@@ -62,11 +62,13 @@ const (
 	skipByHandler      = "skipped by handler"
 )
 
-// registry is what gean runs: the forks it implements, and for a runner/handler, or a runner as
-// a whole, the code that runs its cases or why gean leaves them out.
+// handlers has the code that runs the cases of a runner/handler, or of a runner as a whole.
+type handlers map[string]func(*testing.T, Case)
+
+// registry is what gean runs: the handlers of each fork it implements, and why gean leaves out the
+// cases of a runner/handler or runner, in every fork.
 type registry struct {
-	forks    []string
-	handlers map[string]func(*testing.T, Case)
+	forks    map[string]handlers
 	excluded map[string]string
 }
 
@@ -77,7 +79,7 @@ func (r registry) lookup(c Case) (run func(*testing.T, Case), reason, detail str
 		if why, ok := r.excluded[key]; ok {
 			return nil, skipExcluded, why
 		}
-		if run := r.handlers[key]; run != nil {
+		if run := r.forks[c.Fork][key]; run != nil {
 			return run, "", ""
 		}
 	}
@@ -91,14 +93,16 @@ func (r registry) check(cases []Case) []string {
 	}
 	keys := map[string]bool{}
 	unknownForks, missing := map[string]bool{}, map[string]bool{}
-	for _, fork := range r.forks {
+	for fork := range r.forks {
 		missing[fork] = true
 	}
 	for _, c := range cases {
 		keys[c.Runner] = true
 		keys[c.Runner+"/"+c.Handler] = true
+		keys[c.Fork+" "+c.Runner] = true
+		keys[c.Fork+" "+c.Runner+"/"+c.Handler] = true
 		delete(missing, c.Fork)
-		if !slices.Contains(r.forks, c.Fork) {
+		if r.forks[c.Fork] == nil {
 			unknownForks[c.Fork] = true
 		}
 	}
@@ -109,9 +113,11 @@ func (r registry) check(cases []Case) []string {
 	for fork := range missing {
 		problems = append(problems, fmt.Sprintf("fork %s matches no case: delete spectests/ if it is from before gean ran it", fork))
 	}
-	for key := range r.handlers {
-		if !keys[key] {
-			problems = append(problems, fmt.Sprintf("handler %s matches no case", key))
+	for fork, handlers := range r.forks {
+		for key := range handlers {
+			if !missing[fork] && !keys[fork+" "+key] {
+				problems = append(problems, fmt.Sprintf("handler %s of %s matches no case", key, fork))
+			}
 		}
 	}
 	for key := range r.excluded {
