@@ -187,12 +187,12 @@ func (n *testNode) PeerStatus(_ peer.ID, status Status)         { n.heard <- sta
 func (n *testNode) PeerSeqNumber(_ peer.ID, seqNumber uint64)   { n.heard <- seqNumber }
 func (n *testNode) PeerGoodbye(_ peer.ID, reason GoodbyeReason) { n.heard <- reason }
 
-// connect returns a service that is connected to the peer it returns, which serves node.
-func connect(t testing.TB, node *testNode) (*Service, *host.Host) {
+// newHosts returns two hosts that are not connected yet.
+func newHosts(t testing.TB) (hosts [2]*host.Host) {
 	t.Helper()
 	net := memnet.New()
 	t.Cleanup(func() { _ = net.Close() })
-	newHost := func(key string) *host.Host {
+	for i, key := range []string{"01", "02"} {
 		path := filepath.Join(t.TempDir(), "node.key")
 		if err := os.WriteFile(path, []byte(strings.Repeat(key, 32)), 0o600); err != nil {
 			t.Fatal(err)
@@ -202,15 +202,21 @@ func connect(t testing.TB, node *testNode) (*Service, *host.Host) {
 			t.Fatal(err)
 		}
 		t.Cleanup(h.Close)
-		return h
+		hosts[i] = h
 	}
-	ours, theirs := newHost("01"), newHost("02")
-	client := New(t.Context(), node.config, ours, genesisRoot, newTestNode(t, node.config))
-	New(t.Context(), node.config, theirs, genesisRoot, node)
-	if err := ours.ConnectPeer(t.Context(), peer.AddrInfo{ID: theirs.PeerID(), Addrs: theirs.Addrs()}); err != nil {
+	return hosts
+}
+
+// connect returns a service that is connected to the peer it returns, which serves node.
+func connect(t testing.TB, node *testNode) (*Service, *host.Host) {
+	t.Helper()
+	hosts := newHosts(t)
+	client := New(t.Context(), node.config, hosts[0], genesisRoot, newTestNode(t, node.config))
+	New(t.Context(), node.config, hosts[1], genesisRoot, node)
+	if err := hosts[0].ConnectPeer(t.Context(), peer.AddrInfo{ID: hosts[1].PeerID(), Addrs: hosts[1].Addrs()}); err != nil {
 		t.Fatal(err)
 	}
-	return client, theirs
+	return client, hosts[1]
 }
 
 func TestHandshake(t *testing.T) {

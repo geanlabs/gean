@@ -38,7 +38,7 @@ func (c *Checker) ExecutionPayloadBid(signed *izar.SignedExecutionPayloadBid, no
 	}
 	parent := c.chain.State(bid.ParentBlockRoot)
 	if parent == nil {
-		return nil, fmt.Errorf("bid's parent %x is not known", bid.ParentBlockRoot)
+		return nil, &Missing{Block: bid.ParentBlockRoot}
 	}
 	parentEpoch := transition.ComputeEpochAtSlot(c.config, parent.Slot)
 	if slot, _ := store.Slot(bid.ParentBlockRoot); bid.Slot <= slot {
