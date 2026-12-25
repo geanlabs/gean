@@ -111,7 +111,7 @@ type client struct {
 	changed chan struct{}
 	seen    map[string]types.Slot
 
-	// preferences belongs to the goroutine that refreshes the duties.
+	// preferences belongs to refresh, which is not called twice at once.
 	preferences map[preference]*signedPreference
 }
 
@@ -248,7 +248,10 @@ func (c *client) run(ctx context.Context) error {
 		// What is left of this slot may be too short.
 		next++
 	}
+	var refreshing sync.Mutex
 	refresh := func(slot types.Slot) {
+		refreshing.Lock()
+		defer refreshing.Unlock()
 		limited, cancel := c.until(ctx, c.startOf(slot+1))
 		defer cancel()
 		if err := c.refresh(limited, slot); err != nil && ctx.Err() == nil {
@@ -272,6 +275,10 @@ func (c *client) run(ctx context.Context) error {
 		}
 	})
 	for slot := next; c.sleepUntil(ctx, c.startOf(slot)); slot = max(slot, c.currentSlot()) + 1 {
+		// Some nodes have no duties of a new fork before it starts.
+		if c.duties(c.epoch(slot)) == nil {
+			refresh(slot)
+		}
 		select {
 		case refreshes <- slot:
 		default: // The last refresh is still going on.

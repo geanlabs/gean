@@ -266,7 +266,19 @@ func TestValidatorsAcrossForks(t *testing.T) {
 	stopped := make(chan struct{})
 	go func() { defer close(stopped); n.Run() }()
 	defer func() { cancel(); <-stopped }()
-	server := httptest.NewServer(handler)
+	izarStart := clock.FromUnixMilli(blocks.State.GenesisTime()*1000 + izarEpoch*c.SlotsPerEpoch*c.SlotDurationMs)
+	// Prysm wants to be told the fork of a block that it makes, and gives no duties of a new fork before that starts.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/eth/v4/validator/blocks/") && r.Header.Get("Eth-Consensus-Version") == "" {
+			http.Error(w, "Eth-Consensus-Version header is required", http.StatusBadRequest)
+			return
+		}
+		if strings.Contains(r.URL.Path, "/validator/duties/") && strings.HasSuffix(r.URL.Path, fmt.Sprintf("/%d", izarEpoch)) && cfg.Clock.Now().Before(izarStart) {
+			http.Error(w, "the duties are not available until the fork", http.StatusBadRequest)
+			return
+		}
+		handler.ServeHTTP(w, r)
+	}))
 	defer server.Close()
 	cfg.BeaconNode = server.URL
 	events, unsubscribe := n.Subscribe()
