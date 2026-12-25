@@ -157,15 +157,21 @@ func (n *testNode) gossip(message any) error {
 	now := clock.UnixMilli(n.clock)
 	switch m := message.(type) {
 	case *izar.SignedBeaconBlock:
-		check = func(c *validate.Checker) (*validate.Pending, error) { return c.BeaconBlock(m, now) }
+		check = func(c *validate.Checker) (*validate.Pending, error) {
+			return c.BeaconBlock(&versioned.Block{Izar: m}, now)
+		}
 	case *izar.SignedExecutionPayloadEnvelope:
-		check = func(c *validate.Checker) (*validate.Pending, error) { return c.ExecutionPayloadEnvelope(m) }
+		check = func(c *validate.Checker) (*validate.Pending, error) {
+			return c.ExecutionPayloadEnvelope(&versioned.Envelope{Izar: m})
+		}
 	case *izar.DataColumnSidecar:
 		check = func(c *validate.Checker) (*validate.Pending, error) {
 			return c.DataColumnSidecar(m, uint64(m.Index)%n.Config.DataColumnSidecarSubnetCount, now)
 		}
 	case *izar.SingleAttestation:
-		check = func(c *validate.Checker) (*validate.Pending, error) { return c.Attestation(m, 0, now) }
+		check = func(c *validate.Checker) (*validate.Pending, error) {
+			return c.Attestation(&versioned.SingleAttestation{Izar: m}, 0, now)
+		}
 	default:
 		n.t.Fatalf("%T", message)
 	}

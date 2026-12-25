@@ -4,24 +4,30 @@ package spectest
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/geanlabs/gean/internal/core/crypto/xmss"
 	"github.com/geanlabs/gean/internal/core/storage"
 	"github.com/geanlabs/gean/internal/importer"
+	"github.com/geanlabs/gean/internal/p2p/validate"
 	"github.com/geanlabs/gean/internal/store"
+	shared "github.com/geanlabs/gean/internal/transition"
 	"github.com/geanlabs/gean/internal/transition/heze"
 	"github.com/geanlabs/gean/internal/transition/rules"
 	"github.com/geanlabs/gean/internal/types"
 	gloastypes "github.com/geanlabs/gean/internal/types/gloas"
 	hezetypes "github.com/geanlabs/gean/internal/types/heze"
+	"github.com/geanlabs/gean/internal/types/izar"
 	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
@@ -260,6 +266,14 @@ func importAcross(t *testing.T, config *types.Config, c Case, fork types.Fork, o
 		}
 		if !invalid {
 			checkTransition(t, i, block, m.BLSSetting != signaturesIgnored)
+			if of(n) != parent.Fork() {
+				checkVoteAcross(t, config, i, block.Slot())
+			}
+			checker := validate.New(config, i, m.verifiers())
+			pending, err := checker.BeaconBlock(block, i.ForkChoice().SlotStartMs(block.Slot()))
+			if got, reason := outcome(pending, err); got != "valid" {
+				t.Errorf("block %d from gossip: %s, %v", n, got, reason)
+			}
 		}
 		voted := 0
 		i.Voted = func([]types.ValidatorIndex, types.Slot) { voted++ }
@@ -316,6 +330,68 @@ func importAcross(t *testing.T, config *types.Config, c Case, fork types.Fork, o
 	}
 	if !full {
 		restart(t, config, st, i)
+	}
+}
+
+// checkVoteAcross checks votes of slot, the head's fork being the one before. They are signed for their own.
+func checkVoteAcross(t *testing.T, config *types.Config, i *importer.Importer, slot types.Slot) {
+	t.Helper()
+	head, epoch := i.ForkChoice().Head().Root, types.Epoch(uint64(slot)/config.SlotsPerEpoch)
+	s, err := i.EpochState(head, epoch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	committees, err := i.Rules().Committees(s, slot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attester, subnet := committees[0][0], uint64(len(committees))*(uint64(slot)%config.SlotsPerEpoch)%validate.AttestationSubnetCount
+	data := izar.AttestationData{Slot: slot, BeaconBlockRoot: head, Target: izar.Checkpoint{Epoch: epoch, Root: head}}
+	vote := &versioned.SingleAttestation{BLS: &hezetypes.SingleAttestation{AttesterIndex: attester, Data: data}}
+	var genesisRoot types.Root
+	if s.Izar != nil {
+		vote, subnet = &versioned.SingleAttestation{Izar: &izar.SingleAttestation{AttesterIndex: attester, Data: data}}, 0
+		genesisRoot = s.Izar.GenesisValidatorsRoot
+	} else {
+		genesisRoot = s.AsHeze().GenesisValidatorsRoot
+	}
+	var want [32]byte
+	signed := 0
+	wants := func(object types.Root, domainType byte) {
+		domain := shared.ComputeDomain([4]byte{domainType}, config.ForkVersion(s.Fork()), genesisRoot)
+		want, signed = sha256.Sum256(append(object[:], domain[:]...)), 0
+	}
+	check := func(got []byte) error {
+		if signed++; !bytes.Equal(got, want[:]) {
+			return errors.New("signed for another fork")
+		}
+		return nil
+	}
+	checker := validate.New(config, i, rules.Verifiers{
+		BLS: func(_ []types.BLSPubkey, message types.Root, _ types.BLSSignature) error { return check(message[:]) },
+		XMSS: func(_ xmss.PublicKey, message xmss.Message, _ xmss.Signature) error {
+			return check(message[:len(want)])
+		},
+	})
+	root, err := config.SSZ().HashTreeRoot(&data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wants(root, 1)
+	pending, err := checker.Attestation(vote, subnet, i.ForkChoice().SlotStartMs(slot))
+	if got, reason := outcome(pending, err); got != "valid" || signed != 1 {
+		t.Errorf("vote of slot %d, the first of %s: %s, %v", slot, s.Fork(), got, reason)
+	}
+	if s.Izar != nil {
+		return
+	}
+	member := heze.SyncSubcommittee(config, s.AsHeze(), slot, 0)[0]
+	index := slices.IndexFunc(s.AsHeze().Validators, func(v hezetypes.Validator) bool { return v.Pubkey == member })
+	message := &hezetypes.SyncCommitteeMessage{Slot: slot, BeaconBlockRoot: head, ValidatorIndex: types.ValidatorIndex(index)} //nolint:gosec // an index of the list
+	wants(head, 7)
+	pending, err = checker.SyncCommitteeMessage(message, 0, i.ForkChoice().SlotStartMs(slot))
+	if got, reason := outcome(pending, err); got != "valid" || signed != 1 {
+		t.Errorf("sync committee message of slot %d, the first of %s: %s, %v", slot, s.Fork(), got, reason)
 	}
 }
 

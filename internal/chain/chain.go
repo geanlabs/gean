@@ -106,7 +106,7 @@ type Chain struct {
 func New(ctx context.Context, o Options) (*Chain, error) {
 	c := &Chain{
 		Options: o, ctx: ctx, calls: make(chan func()),
-		checker:   validate.New(o.Config, o.Importer, o.Importer.Verify),
+		checker:   validate.New(o.Config, o.Importer, rules.Verifiers{BLS: o.Importer.VerifyBLS, XMSS: o.Importer.Verify}),
 		columns:   da.NewTracker(),
 		parked:    parking{},
 		votes:     map[izar.AttestationData][]types.ValidatorIndex{},

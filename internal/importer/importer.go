@@ -294,6 +294,9 @@ func (i *Importer) verifier() *verifier {
 	return i.verify
 }
 
+// Rules returns the rules that the importer runs, for others to run on its states.
+func (i *Importer) Rules() *rules.Rules { return i.rules }
+
 // verifiers returns what checks the signatures of what is being imported.
 func (i *Importer) verifiers() rules.Verifiers {
 	if i.replaying {
@@ -582,7 +585,8 @@ func (i *Importer) CheckExecutionPayloadEnvelope(signed *versioned.Envelope) (*i
 	if err != nil {
 		return nil, err
 	}
-	if err := i.rules.VerifyEnvelope(s, signed, i.verifiers()); err != nil {
+	v := i.verifiers()
+	if err := i.rules.CheckEnvelope(s, signed, &v); err != nil {
 		return nil, err
 	}
 	i.requests[root] = &envelope.ExecutionRequests

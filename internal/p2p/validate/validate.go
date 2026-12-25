@@ -13,6 +13,7 @@ import (
 	"github.com/geanlabs/gean/internal/forkchoice"
 	"github.com/geanlabs/gean/internal/importer"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
+	"github.com/geanlabs/gean/internal/transition/rules"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
 	"github.com/geanlabs/gean/internal/types/versioned"
@@ -90,7 +91,7 @@ type (
 		gasLimit uint64
 	}
 	slotCommittees struct {
-		state   *izar.BeaconState
+		state   *versioned.State
 		slot    types.Slot
 		members [][]types.ValidatorIndex
 	}
@@ -107,7 +108,8 @@ type (
 type Checker struct {
 	config *types.Config
 	chain  *importer.Importer
-	verify transition.SignatureVerifier
+	rules  *rules.Rules
+	verify rules.Verifiers
 	// committees is of the last attestation.
 	committees slotCommittees
 
@@ -122,13 +124,24 @@ type Checker struct {
 	preferences         map[preferencesKey]*izar.ProposerPreferences
 	slashedProposers    map[types.ValidatorIndex]bool
 	slashedAttesters    map[types.ValidatorIndex]bool
+
+	// The rest is only of the forks before Izar.
+
+	aggregators             map[epochVote]bool
+	aggregates              map[committeeVote]seenBits
+	exits                   map[types.ValidatorIndex]bool
+	credentialChanges       map[types.ValidatorIndex]bool
+	syncMessages            map[syncVote]bool
+	contributionAggregators map[syncVote]bool
+	contributions           map[syncPart]seenBits
 }
 
 // New returns a checker that has seen nothing.
-func New(c *types.Config, chain *importer.Importer, verify transition.SignatureVerifier) *Checker {
+func New(c *types.Config, chain *importer.Importer, verify rules.Verifiers) *Checker {
 	return &Checker{
 		config:              c,
 		chain:               chain,
+		rules:               chain.Rules(),
 		verify:              verify,
 		blocks:              map[proposal]bool{},
 		envelopes:           map[types.Root]bool{},
@@ -141,6 +154,14 @@ func New(c *types.Config, chain *importer.Importer, verify transition.SignatureV
 		preferences:         map[preferencesKey]*izar.ProposerPreferences{},
 		slashedProposers:    map[types.ValidatorIndex]bool{},
 		slashedAttesters:    map[types.ValidatorIndex]bool{},
+
+		aggregators:             map[epochVote]bool{},
+		aggregates:              map[committeeVote]seenBits{},
+		exits:                   map[types.ValidatorIndex]bool{},
+		credentialChanges:       map[types.ValidatorIndex]bool{},
+		syncMessages:            map[syncVote]bool{},
+		contributionAggregators: map[syncVote]bool{},
+		contributions:           map[syncPart]seenBits{},
 	}
 }
 
@@ -163,6 +184,11 @@ func (c *Checker) Prune() {
 	maps.DeleteFunc(c.bidCounts, func(k builderBids, _ uint64) bool { return old(k.slot) })
 	maps.DeleteFunc(c.bestBids, func(k bidParent, _ types.Gwei) bool { return old(k.slot) })
 	maps.DeleteFunc(c.preferences, func(k preferencesKey, _ *izar.ProposerPreferences) bool { return old(k.slot) })
+	maps.DeleteFunc(c.aggregators, func(k epochVote, _ bool) bool { return k.epoch+2 < epoch })
+	maps.DeleteFunc(c.aggregates, func(k committeeVote, _ seenBits) bool { return k.data.Target.Epoch+2 < epoch })
+	maps.DeleteFunc(c.syncMessages, func(k syncVote, _ bool) bool { return old(k.slot) })
+	maps.DeleteFunc(c.contributionAggregators, func(k syncVote, _ bool) bool { return old(k.slot) })
+	maps.DeleteFunc(c.contributions, func(k syncPart, _ seenBits) bool { return old(k.slot) })
 }
 
 // mark records key in a set of what was seen, unless it is there.
@@ -184,6 +210,14 @@ func (c *Checker) hasStarted(slot types.Slot, nowMs uint64) bool {
 	return now >= genesis && uint64(slot) <= (now-genesis)/c.config.SlotDurationMs
 }
 
+// epochStarted is hasStarted for the start of an epoch.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/p2p-interface.md#is_future_epoch
+func (c *Checker) epochStarted(epoch types.Epoch, nowMs uint64) bool {
+	now, genesis := nowMs+c.config.MaximumGossipClockDisparity, c.chain.ForkChoice().SlotStartMs(0)
+	return now >= genesis && uint64(epoch) <= (now-genesis)/c.config.SlotDurationMs/c.config.SlotsPerEpoch
+}
+
 // within reports whether the time is in one of count slots from first on.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/p2p-interface.md#is_within_slot_range
@@ -196,14 +230,14 @@ func (c *Checker) within(first types.Slot, count, nowMs uint64) bool {
 }
 
 // block returns the post state of a block that a message names.
-func (c *Checker) block(root types.Root) (*izar.BeaconState, error) {
+func (c *Checker) block(root types.Root) (*versioned.State, error) {
 	if c.chain.Invalid(root) {
 		return nil, reject("block %x is invalid", root)
 	}
 	s := c.chain.RecentState(root)
 	switch {
 	case s != nil:
-		return versioned.IzarState(s, nil)
+		return s, nil
 	case c.chain.ForkChoice().Contains(root):
 		// Anyone can name an old block, so its state is not rebuilt for that.
 		return nil, fmt.Errorf("block %x is too old", root)
@@ -211,9 +245,14 @@ func (c *Checker) block(root types.Root) (*izar.BeaconState, error) {
 	return nil, &Missing{Block: root}
 }
 
-// head returns the post state of the head.
-func (c *Checker) head() (*izar.BeaconState, error) {
-	return versioned.IzarState(c.chain.State(c.chain.ForkChoice().Head().Root))
+// head returns the post state of the head, for a message of Izar or one from before. The other has other keys, and is
+// not checked for the short time that it still comes after the fork.
+func (c *Checker) head(ofIzar bool) (*versioned.State, error) {
+	s, err := c.chain.State(c.chain.ForkChoice().Head().Root)
+	if err == nil && (s.Izar != nil) != ofIzar {
+		return nil, fmt.Errorf("the head is of %s", s.Fork())
+	}
+	return s, err
 }
 
 // onFinalized reports whether a block descends from the finalized one.

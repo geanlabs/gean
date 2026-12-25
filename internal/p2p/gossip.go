@@ -20,6 +20,7 @@ import (
 	"github.com/geanlabs/gean/internal/telemetry"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 // Chain is what gossip needs of the chain it is for.
@@ -130,16 +131,16 @@ func columnTopic(subnet uint64) string      { return fmt.Sprintf("data_column_si
 // topics returns the validator of each topic to be in, by the topic's short name.
 func (g *Gossip) topics(columnSubnets []uint64) map[string]pubsub.ValidatorEx {
 	topics := map[string]pubsub.ValidatorEx{
-		blockTopic:              validator(g, (*validate.Checker).BeaconBlock),
-		envelopeTopic:           validator(g, untimed((*validate.Checker).ExecutionPayloadEnvelope)),
-		payloadAttestationTopic: validator(g, (*validate.Checker).PayloadAttestationMessage),
-		bidTopic:                validator(g, (*validate.Checker).ExecutionPayloadBid),
-		preferencesTopic:        validator(g, (*validate.Checker).ProposerPreferences),
-		proposerSlashingTopic:   validator(g, untimed((*validate.Checker).ProposerSlashing)),
-		attesterSlashingTopic:   validator(g, untimed((*validate.Checker).AttesterSlashing)),
+		blockTopic:              validator(g, checkBlock),
+		envelopeTopic:           validator(g, checkEnvelope),
+		payloadAttestationTopic: validator(g, checkPayloadAttestation),
+		bidTopic:                validator(g, checkBid),
+		preferencesTopic:        validator(g, checkPreferences),
+		proposerSlashingTopic:   validator(g, checkProposerSlashing),
+		attesterSlashingTopic:   validator(g, checkAttesterSlashing),
 	}
 	for subnet := range g.config.AttestationSubnetCountIzar {
-		topics[attestationTopic(subnet)] = validator(g, onSubnet((*validate.Checker).Attestation, subnet))
+		topics[attestationTopic(subnet)] = validator(g, checkAttestation(subnet))
 	}
 	for _, subnet := range columnSubnets {
 		topics[columnTopic(subnet)] = validator(g, onSubnet((*validate.Checker).DataColumnSidecar, subnet))
@@ -149,6 +150,42 @@ func (g *Gossip) topics(columnSubnets []uint64) map[string]pubsub.ValidatorEx {
 
 // check makes the cheap checks of a message at a Unix time in milliseconds.
 type check[T any] = func(c *validate.Checker, message *T, nowMs uint64) (*validate.Pending, error)
+
+// ofIzar returns the check of a container of Izar, given one of the message in any fork.
+func ofIzar[T, V any](wrap func(*T) *V, of check[V]) check[T] {
+	return func(c *validate.Checker, message *T, nowMs uint64) (*validate.Pending, error) {
+		return of(c, wrap(message), nowMs)
+	}
+}
+
+var (
+	checkBlock = ofIzar(func(m *izar.SignedBeaconBlock) *versioned.Block { return &versioned.Block{Izar: m} },
+		(*validate.Checker).BeaconBlock)
+	checkEnvelope = ofIzar(func(m *izar.SignedExecutionPayloadEnvelope) *versioned.Envelope { return &versioned.Envelope{Izar: m} },
+		untimed((*validate.Checker).ExecutionPayloadEnvelope))
+	checkPayloadAttestation = ofIzar(func(m *izar.PayloadAttestationMessage) *versioned.PayloadAttestationMessage {
+		return &versioned.PayloadAttestationMessage{Izar: m}
+	}, (*validate.Checker).PayloadAttestationMessage)
+	checkBid = ofIzar(func(m *izar.SignedExecutionPayloadBid) *versioned.Bid { return &versioned.Bid{Izar: m} },
+		(*validate.Checker).ExecutionPayloadBid)
+	checkPreferences = ofIzar(func(m *izar.SignedProposerPreferences) *versioned.Preferences { return &versioned.Preferences{Izar: m} },
+		(*validate.Checker).ProposerPreferences)
+	checkProposerSlashing = ofIzar(func(m *izar.ProposerSlashing) *versioned.ProposerSlashing {
+		return &versioned.ProposerSlashing{Izar: m}
+	},
+		untimed((*validate.Checker).ProposerSlashing))
+	checkAttesterSlashing = ofIzar(func(m *izar.AttesterSlashing) *versioned.AttesterSlashing {
+		return &versioned.AttesterSlashing{Izar: m}
+	},
+		(*validate.Checker).AttesterSlashing)
+)
+
+func checkAttestation(subnet uint64) check[izar.SingleAttestation] {
+	return ofIzar(func(m *izar.SingleAttestation) *versioned.SingleAttestation {
+		return &versioned.SingleAttestation{Izar: m}
+	},
+		onSubnet((*validate.Checker).Attestation, subnet))
+}
 
 func untimed[T any](check func(*validate.Checker, *T) (*validate.Pending, error)) check[T] {
 	return func(c *validate.Checker, message *T, _ uint64) (*validate.Pending, error) { return check(c, message) }
@@ -245,22 +282,22 @@ func (g *Gossip) Submit(ctx context.Context, message any) error {
 	var err error
 	switch m := message.(type) {
 	case *izar.SignedBeaconBlock:
-		result, err = receive(ctx, g, "", m, nowMs, (*validate.Checker).BeaconBlock)
+		result, err = receive(ctx, g, "", m, nowMs, checkBlock)
 	case *izar.SignedExecutionPayloadEnvelope:
-		result, err = receive(ctx, g, "", m, nowMs, untimed((*validate.Checker).ExecutionPayloadEnvelope))
+		result, err = receive(ctx, g, "", m, nowMs, checkEnvelope)
 	case *izar.DataColumnSidecar:
 		subnet := uint64(m.Index) % g.config.DataColumnSidecarSubnetCount
 		result, err = receive(ctx, g, "", m, nowMs, onSubnet((*validate.Checker).DataColumnSidecar, subnet))
 	case *izar.SingleAttestation:
-		result, err = receive(ctx, g, "", m, nowMs, onSubnet((*validate.Checker).Attestation, 0))
+		result, err = receive(ctx, g, "", m, nowMs, checkAttestation(0))
 	case *izar.PayloadAttestationMessage:
-		result, err = receive(ctx, g, "", m, nowMs, (*validate.Checker).PayloadAttestationMessage)
+		result, err = receive(ctx, g, "", m, nowMs, checkPayloadAttestation)
 	case *izar.SignedProposerPreferences:
-		result, err = receive(ctx, g, "", m, nowMs, (*validate.Checker).ProposerPreferences)
+		result, err = receive(ctx, g, "", m, nowMs, checkPreferences)
 	case *izar.ProposerSlashing:
-		result, err = receive(ctx, g, "", m, nowMs, untimed((*validate.Checker).ProposerSlashing))
+		result, err = receive(ctx, g, "", m, nowMs, checkProposerSlashing)
 	case *izar.AttesterSlashing:
-		result, err = receive(ctx, g, "", m, nowMs, untimed((*validate.Checker).AttesterSlashing))
+		result, err = receive(ctx, g, "", m, nowMs, checkAttesterSlashing)
 	default:
 		return fmt.Errorf("%T is not for validators to send", message)
 	}
