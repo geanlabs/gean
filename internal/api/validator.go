@@ -306,7 +306,7 @@ func bidTerms(r *http.Request) (chain.BidTerms, error) {
 	}
 	if media, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); media == "application/octet-stream" {
 		// The minimum, the factor and the offset of the builders.
-		if len(data) < 20 || binary.LittleEndian.Uint32(data[16:]) != 20 {
+		if len(data) < 20 || binary.LittleEndian.Uint32(data[16:]) != 20 || !isBuilderList(data[20:]) {
 			return none, badRequest("body: not a BuilderConfig")
 		}
 		return chain.BidTerms{Min: types.Gwei(binary.LittleEndian.Uint64(data)), Boost: binary.LittleEndian.Uint64(data[8:])}, nil
@@ -323,6 +323,46 @@ func bidTerms(r *http.Request) (chain.BidTerms, error) {
 		return none, badRequest("body: not a BuilderConfig")
 	}
 	return chain.BidTerms{Min: *config.Min, Boost: *config.Boost}, nil
+}
+
+// isBuilderList reports whether data is the SSZ of a list of BuilderEntry, as far as their parts go. What is in these does
+// not matter, as the node asks no builder.
+func isBuilderList(data []byte) bool {
+	if len(data) == 0 {
+		return true
+	}
+	if len(data) < 4 {
+		return false
+	}
+	const maxBuilders, maxURL = 64, 2048
+	count := int(binary.LittleEndian.Uint32(data)) / 4
+	if count == 0 || count > maxBuilders {
+		return false
+	}
+	entries, ok := variableParts(data, 4*count, count)
+	return ok && !slices.ContainsFunc(entries, func(entry []byte) bool {
+		// The URL, the authentication and the keys, and then three numbers.
+		parts, ok := variableParts(entry, 36, 3)
+		return !ok || len(parts[0]) == 0 || len(parts[0]) > maxURL
+	})
+}
+
+// variableParts splits the SSZ of something that begins with the offsets of its parts. The first one is at the end of what
+// has a fixed size.
+func variableParts(data []byte, fixed, count int) ([][]byte, bool) {
+	if len(data) < fixed || int(binary.LittleEndian.Uint32(data)) != fixed {
+		return nil, false
+	}
+	parts := make([][]byte, count)
+	end := len(data)
+	for i := count - 1; i >= 0; i-- {
+		start := int(binary.LittleEndian.Uint32(data[4*i:]))
+		if start < fixed || start > end {
+			return nil, false
+		}
+		parts[i], end = data[start:end], start
+	}
+	return parts, true
 }
 
 // madeEnvelope returns the envelope of a block that produceBlock returned without it.

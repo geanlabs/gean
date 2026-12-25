@@ -37,27 +37,26 @@ func (c *Chain) addBid(signed *izar.SignedExecutionPayloadBid) {
 	c.proposals.bids[bidParent{bid.Slot, bid.ParentBlockHash, bid.ParentBlockRoot}] = signed
 }
 
-// chooseBid returns the bid to make a proposal's block with, or nil if it is to have the node's own payload. That one may be
-// nil too.
-//
-// https://github.com/ethereum/beacon-APIs/blob/master/apis/validator/block.v4.yaml
-func (c *Chain) chooseBid(p *proposal, terms BidTerms, own *execution.BuiltPayload) *izar.SignedExecutionPayloadBid {
+// bidFor returns the best bid for a proposal, or nil if there is none that pays the minimum.
+func (c *Chain) bidFor(p *proposal, terms BidTerms) *izar.SignedExecutionPayloadBid {
 	c.proposals.mu.Lock()
+	defer c.proposals.mu.Unlock()
 	signed := c.proposals.bids[bidParent{p.slot, p.forkchoice.Head, p.parentRoot}]
-	c.proposals.mu.Unlock()
-	switch {
-	case signed == nil || signed.Message.Value < terms.Min:
-		return nil
-	case own == nil:
-		return signed
-	case own.OverrideBuilder:
-		return nil
-	}
-	weighted := new(big.Int).Mul(inWei(signed.Message.Value), new(big.Int).SetUint64(terms.Boost))
-	if weighted.Cmp(new(big.Int).Mul(own.Value, big.NewInt(100))) <= 0 {
+	if signed == nil || signed.Message.Value < terms.Min {
 		return nil
 	}
 	return signed
+}
+
+// preferBid reports whether a block is to have the payload of a bid rather than the node's own.
+//
+// https://github.com/ethereum/beacon-APIs/blob/master/apis/validator/block.v4.yaml
+func preferBid(signed *izar.SignedExecutionPayloadBid, terms BidTerms, own *execution.BuiltPayload) bool {
+	if own.OverrideBuilder {
+		return false
+	}
+	weighted := new(big.Int).Mul(inWei(signed.Message.Value), new(big.Int).SetUint64(terms.Boost))
+	return weighted.Cmp(new(big.Int).Mul(own.Value, big.NewInt(100))) > 0
 }
 
 func inWei(value types.Gwei) *big.Int {

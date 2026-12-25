@@ -33,6 +33,8 @@ type testEngine struct {
 	head    execution.ForkchoiceState
 	// columns are what it has of public transactions.
 	columns []*izar.DataColumnSidecar
+	// corrupt has it build payloads that are not those of their hash.
+	corrupt bool
 }
 
 func (e *testEngine) set(f func()) {
@@ -70,6 +72,16 @@ func (e *testEngine) ForkchoiceUpdated(ctx context.Context, state execution.Fork
 	}
 	_, id, err := e.Engine.ForkchoiceUpdated(ctx, state, attributes, custody)
 	return status, id, err
+}
+
+func (e *testEngine) GetPayload(ctx context.Context, id execution.PayloadID) (*execution.BuiltPayload, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	built, err := e.Engine.GetPayload(ctx, id)
+	if err == nil && e.corrupt {
+		built.Payload.GasUsed++
+	}
+	return built, err
 }
 
 func (e *testEngine) GetColumns(_ context.Context, blobs []types.VersionedHash, columns []types.ColumnIndex) ([]*izar.DataColumnSidecar, error) {

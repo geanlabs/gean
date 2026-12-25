@@ -214,15 +214,20 @@ func TestProduceWithBid(t *testing.T) {
 		t.Fatal(err)
 	}
 	own := &execution.BuiltPayload{Value: new(big.Int), OverrideBuilder: true}
-	p := &proposal{slot: 34, parentRoot: parent.Root, forkchoice: execution.ForkchoiceState{Head: good.Message.ParentBlockHash}}
-	if n.chooseBid(p, BidTerms{Boost: 100}, own) != nil {
+	if preferBid(good, BidTerms{Boost: 100}, own) {
 		t.Error("took a bid against the advice of the execution client")
 	}
-	if own.OverrideBuilder = false; n.chooseBid(p, BidTerms{Boost: 100}, own) != good {
+	if own.OverrideBuilder = false; !preferBid(good, BidTerms{Boost: 100}, own) {
 		t.Error("did not take the bid without that advice")
 	}
 
-	engine.set(func() { engine.down = false })
+	engine.set(func() { engine.down, engine.corrupt = false, true })
+	n.proposals.last = nil
+	if made, err := n.produceWith(34, BidTerms{}); err != nil || made.Envelope != nil {
+		t.Errorf("made %+v, %v, want a block with the bid as the node's own payload is invalid", made, err)
+	}
+
+	engine.set(func() { engine.corrupt = false })
 	made, err := n.produceWith(34, BidTerms{Boost: 100})
 	if err != nil || made.Envelope != nil {
 		t.Fatalf("made %+v, %v, want a block with the bid", made, err)

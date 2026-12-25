@@ -240,7 +240,7 @@ func (c *Chain) Produce(ctx context.Context, slot types.Slot, reveal izar.VRFPro
 func (c *Chain) produce(ctx context.Context, p *proposal, reveal izar.VRFProof, graffiti [32]byte, terms BidTerms,
 	measured *telemetry.Proposal) (*Produced, error) {
 	built, buildErr := c.build(ctx, p)
-	bid := c.chooseBid(p, terms, built)
+	bid := c.bidFor(p, terms)
 	if buildErr != nil {
 		if bid == nil || ctx.Err() != nil {
 			return nil, buildErr
@@ -254,14 +254,24 @@ func (c *Chain) produce(ctx context.Context, p *proposal, reveal izar.VRFProof, 
 	if measured.PackErr != nil {
 		return nil, measured.PackErr
 	}
-	if bid != nil {
-		produced, err := c.assembleAnyway(p, body, func(body izar.BeaconBlockBody) (*Produced, error) { return c.assembleWithBid(p, body, bid) })
-		if err == nil || built == nil {
-			return produced, err
-		}
-		logger.Error(logger.Chain, "a block of slot %d with the bid of builder %d is invalid: %v", p.slot, bid.Message.BuilderIndex, err)
+	own := func(body izar.BeaconBlockBody) (*Produced, error) { return c.assemble(p, body, built) }
+	builders := func(body izar.BeaconBlockBody) (*Produced, error) { return c.assembleWithBid(p, body, bid) }
+	switch {
+	case bid == nil:
+		return c.assembleAnyway(p, body, own)
+	case built == nil:
+		return c.assembleAnyway(p, body, builders)
 	}
-	return c.assembleAnyway(p, body, func(body izar.BeaconBlockBody) (*Produced, error) { return c.assemble(p, body, built) })
+	first, second := own, builders
+	if preferBid(bid, terms, built) {
+		first, second = builders, own
+	}
+	produced, err := c.assembleAnyway(p, body, first)
+	if err != nil {
+		logger.Error(logger.Chain, "slot %d gets its other payload, of the node and builder %d: %v", p.slot, bid.Message.BuilderIndex, err)
+		produced, err = c.assembleAnyway(p, body, second)
+	}
+	return produced, err
 }
 
 // build has the execution client build the payload of a proposal, and waits for it.

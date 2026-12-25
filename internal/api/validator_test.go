@@ -306,6 +306,9 @@ func TestProduceBlockWithBid(t *testing.T) {
 	binary := func(least, boost byte) string {
 		return string([]byte{least, 7: 0, 8: boost, 15: 0, 16: 20, 19: 0})
 	}
+	// An entry with a URL of one byte, then one with none.
+	entry := "\x24\x00\x00\x00\x25\x00\x00\x00\x25\x00\x00\x00" + strings.Repeat("\x00", 24) + "u"
+	noURL := "\x24\x00\x00\x00\x24\x00\x00\x00\x24\x00\x00\x00" + strings.Repeat("\x00", 24)
 	for _, tt := range []struct {
 		name, media, body string
 		status            int
@@ -316,6 +319,12 @@ func TestProduceBlockWithBid(t *testing.T) {
 		{"no builder", text, `{"min_bid":"0","builder_boost_factor":"0","builders":[]}`, 200, "0"},
 		{"SSZ", ssz, binary(7, 100), 200, "7000000000"},
 		{"SSZ over the bid", ssz, binary(8, 100), 200, "0"},
+		{"SSZ with a builder", ssz, binary(7, 100) + "\x04\x00\x00\x00" + entry, 200, "7000000000"},
+		{"SSZ with two builders", ssz, binary(7, 100) + "\x08\x00\x00\x00\x2d\x00\x00\x00" + entry + entry, 200, "7000000000"},
+		{"SSZ builder without a URL", ssz, binary(7, 100) + "\x04\x00\x00\x00" + noURL, 400, ""},
+		{"SSZ offsets that go back", ssz, binary(7, 100) + "\x08\x00\x00\x00\x07\x00\x00\x00" + entry, 400, ""},
+		{"SSZ with a short entry", ssz, binary(7, 100) + "\x04\x00\x00\x00" + entry[:20], 400, ""},
+		{"SSZ with junk", ssz, binary(7, 100) + "junk", 400, ""},
 		{"short SSZ", ssz, binary(7, 100)[:19], 400, ""},
 		{"no body", text, "", 400, ""},
 		{"no minimum", text, `{"builder_boost_factor":"0","builders":[]}`, 400, ""},
