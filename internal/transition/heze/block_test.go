@@ -1,8 +1,11 @@
 package heze
 
 import (
+	"bytes"
 	"crypto/sha256"
+	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/geanlabs/gean/internal/transition"
@@ -308,5 +311,34 @@ func TestConsolidationNeedsChurn(t *testing.T) {
 		if got := len(s.PendingConsolidations); got != want {
 			t.Errorf("churn %d: %d consolidations, want %d", churn, got, want)
 		}
+	}
+}
+
+func TestBlockOfUnknownProposer(t *testing.T) {
+	c := testConfig(t)
+	s := testState(c, 4, 4)
+	p, err := NewBlockProcessor(c, new(CommitteeCache), s, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block := &heze.BeaconBlock{Slot: s.Slot, ProposerIndex: 4}
+	if err := p.ProcessBlock(block, types.Root{}, types.Root{}, types.BLSSignature{}); err == nil {
+		t.Error("took a block of validator 4 of 4")
+	}
+}
+
+func TestBlockOfIzarIsRefused(t *testing.T) {
+	data, err := os.ReadFile("../../../testing/spectest/configs/minimal.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := types.ParseConfig(bytes.Replace(data, []byte("IZAR_FORK_EPOCH: 18446744073709551615"), []byte("IZAR_FORK_EPOCH: 1"), 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	block := &heze.SignedBeaconBlock{Message: heze.BeaconBlock{Slot: 8}}
+	err = StateTransition(c, nil, nil, &heze.BeaconState{Slot: 8}, block, nil)
+	if err == nil || !strings.Contains(err.Error(), "not of Heze") {
+		t.Errorf("got %v, want the fork to be refused", err)
 	}
 }

@@ -1,0 +1,16 @@
+package: github.com/geanlabs/gean/internal/types/gloas
+output: block_ssz.go
+types:
+  - ExecutionRequests
+  - ExecutionPayloadEnvelope
+  - SignedExecutionPayloadEnvelope
+  - NewPayloadRequest
+  - DepositData
+  - Deposit
+  - BeaconBlockBody
+  - BeaconBlock
+  - SignedBeaconBlock
+  - name: Eth1Data
+    output: state_ssz.go
+  - name: BeaconState
+    output: state_ssz.go

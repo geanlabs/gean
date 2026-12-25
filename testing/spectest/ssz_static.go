@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -19,6 +20,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/gloas"
 	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
 	"github.com/geanlabs/gean/internal/types/specjson"
@@ -40,7 +42,11 @@ func sszStatic(t *testing.T, c Case) {
 	container := newContainer()
 	want, err := readRoot(filepath.Join(c.Dir, "roots.yaml"))
 	if errors.Is(err, fs.ErrNotExist) {
-		if err := ds.UnmarshalSSZ(container, encoded); err == nil {
+		err := ds.UnmarshalSSZ(container, encoded)
+		if limited, ok := container.(interface{ CheckLimits() error }); ok && err == nil {
+			err = limited.CheckLimits()
+		}
+		if err == nil {
 			t.Fatal("decoded a container the case has no root for, want an error")
 		}
 		return
@@ -149,7 +155,28 @@ func readRoot(path string) ([32]byte, error) {
 func zero[T any]() any { return new(T) }
 
 // containers makes a zero value of each container of a fork, by the spec's name for it.
-var containers = map[string]map[string]func() any{"heze": hezeContainers, "izar": izarContainers}
+var containers = map[string]map[string]func() any{
+	"gloas": gloasContainers(), "heze": hezeContainers, "izar": izarContainers,
+}
+
+// gloasContainers has Heze's for those that are the same in both forks.
+func gloasContainers() map[string]func() any {
+	containers := maps.Clone(hezeContainers)
+	maps.Copy(containers, map[string]func() any{
+		"BeaconBlock":                    zero[gloas.BeaconBlock],
+		"BeaconBlockBody":                zero[gloas.BeaconBlockBody],
+		"BeaconState":                    zero[gloas.BeaconState],
+		"Deposit":                        zero[gloas.Deposit],
+		"DepositData":                    zero[gloas.DepositData],
+		"Eth1Data":                       zero[gloas.Eth1Data],
+		"ExecutionPayloadEnvelope":       zero[gloas.ExecutionPayloadEnvelope],
+		"ExecutionRequests":              zero[gloas.ExecutionRequests],
+		"NewPayloadRequest":              zero[gloas.NewPayloadRequest],
+		"SignedBeaconBlock":              zero[gloas.SignedBeaconBlock],
+		"SignedExecutionPayloadEnvelope": zero[gloas.SignedExecutionPayloadEnvelope],
+	})
+	return containers
+}
 
 // hezeContainers has Izar's for those that are the same in both forks.
 var hezeContainers = map[string]func() any{
