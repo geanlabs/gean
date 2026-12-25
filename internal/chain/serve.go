@@ -47,7 +47,7 @@ func (c *Chain) updateView() error {
 // Status is what the node tells peers of its chain.
 func (c *Chain) Status() p2p.Status {
 	v := c.view.Load()
-	epoch := transition.ComputeEpochAtSlot(c.Config, c.clockSlot())
+	epoch := transition.ComputeEpochAtSlot(c.Config, c.CurrentSlot())
 	status := p2p.Status{
 		ForkDigest:     c.Config.ComputeForkDigest(c.GenesisRoot, epoch),
 		FinalizedEpoch: v.finalized.Epoch, FinalizedRoot: v.finalized.Root,

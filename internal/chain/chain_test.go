@@ -162,7 +162,7 @@ func (n *testNode) waitForHead(b *testchain.Block) {
 func (n *testNode) importAll(blocks ...*testchain.Block) {
 	n.t.Helper()
 	for _, b := range blocks {
-		if err := errors.Join(n.ImportBlock(n.t.Context(), b.Signed), n.ImportColumns(n.t.Context(), b.Columns),
+		if err := errors.Join(n.ImportBlock(n.t.Context(), b.Signed), n.AddColumns(n.t.Context(), b.Columns),
 			n.ImportPayload(n.t.Context(), b.Envelope)); err != nil {
 			n.t.Fatal(err)
 		}
@@ -209,7 +209,7 @@ func TestPayloadWaitsForColumns(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, column := range columns {
-				if waiting, err := n.WaitingFor(t.Context()); err != nil || len(waiting[b.Root]) == 0 {
+				if waiting, err := n.WaitingFor(t.Context()); err != nil || len(waiting[b.Root].Columns) == 0 {
 					t.Fatalf("waits for columns %v, %v before the last came", waiting, err)
 				}
 				if err := n.gossip(column); err != nil {

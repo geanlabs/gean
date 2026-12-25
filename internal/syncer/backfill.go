@@ -1,0 +1,126 @@
+package syncer
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/geanlabs/gean/internal/core/logger"
+	"github.com/geanlabs/gean/internal/execution"
+	"github.com/geanlabs/gean/internal/p2p"
+	"github.com/geanlabs/gean/internal/store"
+	transition "github.com/geanlabs/gean/internal/transition/izar"
+	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/izar"
+)
+
+// backfill fetches the blocks that nodes have to serve and that come before the oldest one here. It
+// waits while the node is catching up.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/p2p-interface.md#beaconblocksbyrange-v1
+func (s *Syncer) backfill() {
+	for s.ctx.Err() == nil && !s.behind.Load() {
+		oldest, err := s.chain.Store.Oldest()
+		if err != nil {
+			logger.Error(logger.Sync, "read the oldest block: %v", err)
+			return
+		}
+		if oldest.Slot <= s.firstServed() {
+			return
+		}
+		if err := s.backfillBefore(oldest); err != nil {
+			// Peers that kept blocks from longer ago may still come.
+			if s.ctx.Err() == nil && !errors.Is(err, errNoPeer) {
+				logger.Warn(logger.Sync, "fetch blocks before slot %d: %v", oldest.Slot, err)
+			}
+			return
+		}
+	}
+}
+
+// firstServed returns the first slot that peers may ask for blocks of.
+func (s *Syncer) firstServed() types.Slot {
+	now := transition.ComputeEpochAtSlot(s.config, s.chain.CurrentSlot())
+	return transition.ComputeStartSlotAtEpoch(s.config, now-min(now, s.config.MinEpochsForBlockRequests()))
+}
+
+// backfillBefore fetches the last blocks before the oldest one.
+func (s *Syncer) backfillBefore(oldest store.Entry) error {
+	var g *segment
+	// Peers need not have what comes before the first slot, but if all from there on are empty, the block
+	// to find does.
+	first := s.firstServed()
+	for start := oldest.Slot; ; {
+		if start == 0 {
+			return fmt.Errorf("%w: no block before slot %d", errNoPeer, oldest.Slot)
+		}
+		if start > first {
+			start -= min(start-first, window)
+		} else {
+			start -= min(start, window)
+		}
+		p, ok := s.pick(func(p *p2p.Peer) bool { return p.Status.EarliestAvailableSlot <= start })
+		if !ok {
+			return errNoPeer
+		}
+		var err error
+		if g, err = s.download(p.ID, start, oldest.Slot); err == nil && len(g.blocks) > 0 && g.roots[len(g.roots)-1] != oldest.Parent {
+			err = fmt.Errorf("%w: its last block before slot %d is not the parent", p2p.ErrBadResponse, oldest.Slot)
+		}
+		if err != nil {
+			s.failed(p.ID, err)
+			return err
+		}
+		if len(g.blocks) > 0 {
+			break
+		}
+	}
+	ancients, err := s.verifyAncients(g, oldest)
+	if err != nil {
+		s.failed(g.from, err)
+		return err
+	}
+	return s.chain.Prepend(s.ctx, ancients)
+}
+
+// verifyAncients returns a segment that ends in the parent of the oldest block, newest block first. The
+// hashes that link the blocks to it vouch for them, but the payloads have to be checked.
+func (s *Syncer) verifyAncients(g *segment, oldest store.Entry) ([]store.Ancient, error) {
+	state, err := s.chain.FinalizedState(s.ctx)
+	if err != nil {
+		return nil, err
+	}
+	var ancients []store.Ancient
+	parentHash := oldest.ParentHash
+	for n, block := range slices.Backward(g.blocks) {
+		root := g.roots[n]
+		bid := &block.Message.Body.SignedExecutionPayloadBid.Message
+		ancient := store.Ancient{Root: root, Block: block}
+		if parentHash == bid.BlockHash {
+			ancient.Envelope, ancient.Columns = g.envelopes[root], g.columns[root]
+			if ancient.Envelope == nil {
+				return nil, fmt.Errorf("peer lacks the payload of slot %d", block.Message.Slot)
+			}
+			if err := s.verifyAncientPayload(state, &block.Message, ancient.Envelope); err != nil {
+				return nil, fmt.Errorf("%w: payload of slot %d: %w", p2p.ErrBadResponse, block.Message.Slot, err)
+			}
+		}
+		ancients = append(ancients, ancient)
+		parentHash = bid.ParentBlockHash
+	}
+	return ancients, nil
+}
+
+func (s *Syncer) verifyAncientPayload(state *izar.BeaconState, block *izar.BeaconBlock, signed *izar.SignedExecutionPayloadEnvelope) error {
+	if err := transition.CheckBackfilledEnvelope(s.config, block, &signed.Message); err != nil {
+		return err
+	}
+	hash, err := execution.BlockHash(s.config, &signed.Message)
+	if err != nil {
+		return err
+	}
+	if hash != signed.Message.Payload.BlockHash {
+		return fmt.Errorf("its hash is %x", hash)
+	}
+	return transition.VerifyBackfilledEnvelopeSignature(s.config, state, block, signed, s.chain.Verify)
+}

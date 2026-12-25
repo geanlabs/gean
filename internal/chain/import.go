@@ -14,6 +14,7 @@ import (
 	"github.com/geanlabs/gean/internal/forkchoice"
 	"github.com/geanlabs/gean/internal/importer"
 	"github.com/geanlabs/gean/internal/p2p/validate"
+	"github.com/geanlabs/gean/internal/store"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
@@ -228,9 +229,7 @@ func (c *Chain) endPayload(root types.Root, err error) {
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-is_data_available
 func (c *Chain) missingColumns(root types.Root, p *payloadImport) []types.ColumnIndex {
-	epoch := transition.ComputeEpochAtSlot(c.Config, types.Slot(p.signed.Message.Payload.SlotNumber))
-	now := transition.ComputeEpochAtSlot(c.Config, c.Importer.ForkChoice().CurrentSlot())
-	if len(p.request.VersionedHashes) == 0 || epoch+c.Config.MinEpochsForDataColumnSidecarsRequests < now {
+	if len(p.request.VersionedHashes) == 0 || c.ColumnsExpired(types.Slot(p.signed.Message.Payload.SlotNumber)) {
 		return nil
 	}
 	return c.columns.Missing(root)
@@ -300,48 +299,76 @@ func (c *Chain) ImportPayload(ctx context.Context, signed *izar.SignedExecutionP
 	return c.wait(ctx, func(done func(error)) { c.importPayload(signed, done) })
 }
 
-// ImportColumns verifies columns of imported blocks, and takes those that are good. It returns an error
-// if any is not.
-func (c *Chain) ImportColumns(ctx context.Context, sidecars []*izar.DataColumnSidecar) error {
-	for _, sidecar := range sidecars {
-		var commitments []types.KZGCommitment
-		var err error
-		if doErr := c.Do(ctx, func(*validate.Checker) {
-			var s *izar.BeaconState
-			if s, err = c.Importer.State(sidecar.BeaconBlockRoot); err == nil {
-				commitments = s.LatestExecutionPayloadBid.BlobKZGCommitments
-				if s.Slot != sidecar.Slot {
-					err = fmt.Errorf("column of slot %d for a block of slot %d", sidecar.Slot, s.Slot)
-				}
-			}
-		}); doErr != nil {
-			return doErr
-		}
-		if err != nil {
-			return err
-		}
-		if err := da.CheckSidecar(sidecar, commitments); err != nil {
-			return err
-		}
-		if err := da.VerifySidecar(sidecar, commitments); err != nil {
-			return err
-		}
-		if err := c.Do(ctx, func(*validate.Checker) { c.addColumns(sidecar) }); err != nil {
-			return err
-		}
+// AddColumns takes verified columns of one imported block.
+func (c *Chain) AddColumns(ctx context.Context, sidecars []*izar.DataColumnSidecar) error {
+	if len(sidecars) == 0 {
+		return nil
 	}
-	return nil
+	return c.Do(ctx, func(*validate.Checker) { c.addColumns(sidecars...) })
 }
 
-// WaitingFor returns the columns that payloads wait for, by block.
-func (c *Chain) WaitingFor(ctx context.Context) (map[types.Root][]types.ColumnIndex, error) {
-	waiting := map[types.Root][]types.ColumnIndex{}
-	err := c.Do(ctx, func(*validate.Checker) {
+// Has reports whether fork choice holds a block.
+func (c *Chain) Has(ctx context.Context, block types.Root) (has bool, err error) {
+	err = c.Do(ctx, func(*validate.Checker) { has = c.Importer.ForkChoice().Contains(block) })
+	return has, err
+}
+
+// Invalid reports whether a block was found to be invalid.
+func (c *Chain) Invalid(ctx context.Context, block types.Root) (invalid bool, err error) {
+	err = c.Do(ctx, func(*validate.Checker) { invalid = c.Importer.Invalid(block) })
+	return invalid, err
+}
+
+// Prepend stores blocks from before the oldest one, newest first and without a gap.
+func (c *Chain) Prepend(ctx context.Context, ancients []store.Ancient) (err error) {
+	if doErr := c.Do(ctx, func(*validate.Checker) {
+		if err = c.Store.Prepend(ancients); err == nil {
+			err = c.updateView()
+		}
+	}); doErr != nil {
+		return doErr
+	}
+	return err
+}
+
+// FinalizedState returns the post state of the finalized block.
+func (c *Chain) FinalizedState(ctx context.Context) (s *izar.BeaconState, err error) {
+	if doErr := c.Do(ctx, func(*validate.Checker) {
+		s, err = c.Importer.State(c.Importer.ForkChoice().Finalized().Root)
+	}); doErr != nil {
+		return nil, doErr
+	}
+	return s, err
+}
+
+// ColumnsExpired reports whether peers no longer keep the data columns of a slot.
+func (c *Chain) ColumnsExpired(slot types.Slot) bool {
+	epoch := transition.ComputeEpochAtSlot(c.Config, slot)
+	return epoch+c.Config.MinEpochsForDataColumnSidecarsRequests < transition.ComputeEpochAtSlot(c.Config, c.CurrentSlot())
+}
+
+// Lacking is a block with columns that are not here.
+type Lacking struct {
+	Slot        types.Slot
+	Commitments []types.KZGCommitment
+	Columns     []types.ColumnIndex
+}
+
+// WaitingFor returns what payloads wait for, by block.
+func (c *Chain) WaitingFor(ctx context.Context) (waiting map[types.Root]Lacking, err error) {
+	waiting = map[types.Root]Lacking{}
+	doErr := c.Do(ctx, func(*validate.Checker) {
 		for root, p := range c.payloads {
-			if missing := c.missingColumns(root, p); len(missing) > 0 {
-				waiting[root] = missing
+			missing := c.missingColumns(root, p)
+			if len(missing) == 0 {
+				continue
 			}
+			var s *izar.BeaconState
+			if s, err = c.Importer.State(root); err != nil {
+				return
+			}
+			waiting[root] = Lacking{s.Slot, s.LatestExecutionPayloadBid.BlobKZGCommitments, missing}
 		}
 	})
-	return waiting, err
+	return waiting, errors.Join(doErr, err)
 }
