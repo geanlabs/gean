@@ -20,7 +20,8 @@ import (
 	"github.com/geanlabs/gean/internal/types/izar"
 )
 
-// Receive takes a message that passed the gossip checks.
+// Receive takes a message that passed the gossip checks. It is from no peer if this node's validators
+// made it.
 func (c *Chain) Receive(from peer.ID, message any) {
 	switch m := message.(type) {
 	case *izar.SignedBeaconBlock:
@@ -46,6 +47,12 @@ func (c *Chain) Receive(from peer.ID, message any) {
 		}
 	case *izar.ProposerSlashing:
 		c.pool.AddProposerSlashing(m)
+	case *izar.SignedProposerPreferences:
+		if from == "" {
+			c.Prefer(map[types.ValidatorIndex]PayloadPreference{
+				m.Message.ValidatorIndex: {FeeRecipient: m.Message.FeeRecipient, GasLimit: m.Message.TargetGasLimit},
+			})
+		}
 	case *izar.AttesterSlashing:
 		c.pool.AddAttesterSlashing(m)
 		if err := c.Importer.OnAttesterSlashing(m); err != nil {

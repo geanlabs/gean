@@ -176,14 +176,19 @@ func judge[T any](ctx context.Context, g *Gossip, from peer.ID, data []byte, che
 	if err := g.config.SSZ().UnmarshalSSZ(message, encoded); err != nil {
 		return pubsub.ValidationReject, err
 	}
+	return receive(ctx, g, from, message, nowMs, check)
+}
 
+// receive checks a message, and has the chain take it if it is good. The message is from no peer if this
+// node's validators made it.
+func receive[T any](ctx context.Context, g *Gossip, from peer.ID, message *T, nowMs uint64, check check[T]) (pubsub.ValidationResult, error) {
 	var pending *validate.Pending
 	var refusal error
 	if err := g.chain.Do(ctx, func(c *validate.Checker) {
 		again := func() (*validate.Pending, error) { return check(c, message, nowMs) }
 		pending, refusal = again()
 		var missing *validate.Missing
-		if errors.As(refusal, &missing) {
+		if errors.As(refusal, &missing) && from != "" {
 			g.chain.Missing(from, message, missing, again)
 		}
 	}); err != nil {
@@ -201,7 +206,7 @@ func judge[T any](ctx context.Context, g *Gossip, from peer.ID, data []byte, che
 	case <-ctx.Done():
 		return pubsub.ValidationIgnore, ctx.Err()
 	}
-	err = pending.Verify()
+	err := pending.Verify()
 	<-g.verifying
 	if err != nil {
 		return pubsub.ValidationReject, err
@@ -218,6 +223,39 @@ func judge[T any](ctx context.Context, g *Gossip, from peer.ID, data []byte, che
 		return pubsub.ValidationIgnore, refusal
 	}
 	return pubsub.ValidationAccept, nil
+}
+
+// Submit takes a message of this node's validators, given as a pointer to its container. It is checked
+// like one from a peer, taken by the chain, and gossiped.
+func (g *Gossip) Submit(ctx context.Context, message any) error {
+	nowMs := clock.UnixMilli(g.clock)
+	var result pubsub.ValidationResult
+	var err error
+	switch m := message.(type) {
+	case *izar.SignedBeaconBlock:
+		result, err = receive(ctx, g, "", m, nowMs, (*validate.Checker).BeaconBlock)
+	case *izar.SignedExecutionPayloadEnvelope:
+		result, err = receive(ctx, g, "", m, nowMs, untimed((*validate.Checker).ExecutionPayloadEnvelope))
+	case *izar.DataColumnSidecar:
+		subnet := uint64(m.Index) % g.config.DataColumnSidecarSubnetCount
+		result, err = receive(ctx, g, "", m, nowMs, onSubnet((*validate.Checker).DataColumnSidecar, subnet))
+	case *izar.SingleAttestation:
+		result, err = receive(ctx, g, "", m, nowMs, onSubnet((*validate.Checker).Attestation, 0))
+	case *izar.PayloadAttestationMessage:
+		result, err = receive(ctx, g, "", m, nowMs, (*validate.Checker).PayloadAttestationMessage)
+	case *izar.SignedProposerPreferences:
+		result, err = receive(ctx, g, "", m, nowMs, (*validate.Checker).ProposerPreferences)
+	case *izar.ProposerSlashing:
+		result, err = receive(ctx, g, "", m, nowMs, untimed((*validate.Checker).ProposerSlashing))
+	case *izar.AttesterSlashing:
+		result, err = receive(ctx, g, "", m, nowMs, untimed((*validate.Checker).AttesterSlashing))
+	default:
+		return fmt.Errorf("%T is not for validators to send", message)
+	}
+	if result != pubsub.ValidationAccept {
+		return err
+	}
+	return g.Publish(ctx, message)
 }
 
 // Publish gossips a message that this node made, given as a pointer to its container. It is not checked

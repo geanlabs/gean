@@ -32,6 +32,7 @@ type fixture struct {
 	chain   *testchain.Chain
 	blocks  []*testchain.Block
 	node    *chain.Chain
+	engine  *testchain.Engine
 	clock   *clock.Fake
 	handler http.Handler
 }
@@ -55,8 +56,9 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
+	engine := testchain.NewEngine(c)
 	n, err := chain.New(ctx, chain.Options{
-		Config: c, Importer: i, Store: st, Engine: testchain.NewEngine(c), Clock: now, Verify: testchain.AnySignature,
+		Config: c, Importer: i, Store: st, Engine: engine, Clock: now, Verify: testchain.AnySignature,
 		GenesisRoot: genesis.State.GenesisValidatorsRoot, GenesisTimeMs: genesisMs, MetaData: p2p.MetaData{SeqNumber: 7},
 	})
 	if err != nil {
@@ -87,8 +89,9 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(h.Close)
-	handler := Handler(Options{Chain: n, Host: h, Behind: func() bool { return false }, Version: "gean/test"})
-	return &fixture{t, c, blocks, list, n, now, handler}
+	g := p2p.NewGossip(c, h, genesis.State.GenesisValidatorsRoot, n, now)
+	handler := Handler(Options{Chain: n, Host: h, Gossip: g, Behind: func() bool { return false }, Version: "gean/test"})
+	return &fixture{t, c, blocks, list, n, engine, now, handler}
 }
 
 func (f *fixture) do(method, path, accept, body string) *httptest.ResponseRecorder {
