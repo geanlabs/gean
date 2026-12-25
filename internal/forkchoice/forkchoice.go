@@ -14,6 +14,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
 	transition "github.com/geanlabs/gean/internal/transition/izar"
@@ -27,6 +28,7 @@ var (
 	ErrKnownBlock     = errors.New("block is already known")
 	ErrUnknownBlock   = errors.New("unknown block")
 	ErrUnknownPayload = errors.New("payload is not verified")
+	ErrInvalidPayload = errors.New("payload is invalid")
 	ErrEarly          = errors.New("too early")
 )
 
@@ -39,6 +41,15 @@ const (
 	Empty PayloadStatus = iota
 	Full
 	Pending
+)
+
+// payloadState is how far the execution client has judged an imported payload.
+type payloadState uint8
+
+const (
+	optimistic payloadState = iota + 1 // it could not judge the payload yet
+	valid
+	invalid
 )
 
 // Node is a block together with what its chain makes of its payload.
@@ -65,13 +76,14 @@ type block struct {
 	proposer      types.ValidatorIndex
 	parent        int           // index in Store.blocks, or -1 for the oldest block
 	parentStatus  PayloadStatus // whether the block builds on its parent's payload
+	parentHash    types.Hash32  // the payload it builds on
 	blockHash     types.Hash32
 	justified     izar.Checkpoint
 	unrealized    izar.Checkpoint        // justified, had the block's epoch ended with it
 	committee     []types.ValidatorIndex // the attesters of the block's slot
 	attestTimely  bool                   // arrived before the attestation deadline of its slot
 	ptcTimely     bool                   // arrived before the payload attestation deadline of its slot
-	payload       bool                   // its payload is verified
+	imported      bool                   // its payload arrived and was checked, whatever became of it since
 	timeliness    []PayloadVote          // by payload timeliness committee seat
 	dataAvailable []PayloadVote
 }
@@ -124,10 +136,13 @@ type Store struct {
 
 	// blocks holds a block after its parent, so one pass from the last to the first adds up
 	// subtrees.
-	blocks       []block
-	indices      map[types.Root]int
-	pruned       []prunedBlock
-	messages     []message // by validator
+	blocks   []block
+	indices  map[types.Root]int
+	pruned   []prunedBlock
+	messages []message // by validator
+	// payloads holds what is known of the payloads that blocks have or build on. It goes by hash, as
+	// two blocks may commit to the same payload.
+	payloads     map[types.Hash32]payloadState
 	equivocating map[types.ValidatorIndex]bool
 }
 
@@ -154,6 +169,7 @@ func New(c *types.Config, anchorRoot types.Root, anchor *izar.BeaconBlock, state
 			slot:          anchor.Slot,
 			proposer:      anchor.ProposerIndex,
 			parent:        -1,
+			parentHash:    anchor.Body.SignedExecutionPayloadBid.Message.ParentBlockHash,
 			blockHash:     anchor.Body.SignedExecutionPayloadBid.Message.BlockHash,
 			justified:     state.CurrentJustifiedCheckpoint,
 			unrealized:    checkpoint,
@@ -164,6 +180,7 @@ func New(c *types.Config, anchorRoot types.Root, anchor *izar.BeaconBlock, state
 			dataAvailable: make([]PayloadVote, c.PTCSizeIzar),
 		}},
 		indices:      map[types.Root]int{anchorRoot: 0},
+		payloads:     map[types.Hash32]payloadState{},
 		equivocating: map[types.ValidatorIndex]bool{},
 	}
 	s.timeMs = s.slotStartMs(state.Slot)
@@ -233,7 +250,7 @@ func (s *Store) Slot(root types.Root) (types.Slot, bool) {
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#new-is_payload_verified
 func (s *Store) PayloadVerified(root types.Root) bool {
 	i, ok := s.indices[root]
-	return ok && s.blocks[i].payload
+	return ok && s.hasFull(i)
 }
 
 // PayloadVotes returns the block's payload timeliness and data availability votes by seat.
@@ -372,7 +389,10 @@ func (s *Store) CheckBlock(root types.Root, b *izar.BeaconBlock) error {
 	if !ok {
 		return fmt.Errorf("parent: %w %x", ErrUnknownBlock, b.ParentRoot)
 	}
-	if parentStatus(&s.blocks[parent], b) == Full && !s.blocks[parent].payload {
+	if s.payloads[b.Body.SignedExecutionPayloadBid.Message.ParentBlockHash] == invalid {
+		return fmt.Errorf("parent's %w", ErrInvalidPayload)
+	}
+	if parentStatus(&s.blocks[parent], b) == Full && !s.blocks[parent].imported {
 		return fmt.Errorf("parent's %w", ErrUnknownPayload)
 	}
 	if current := s.CurrentSlot(); b.Slot > current {
@@ -422,6 +442,7 @@ func (s *Store) AddBlock(root types.Root, b *izar.BeaconBlock, state *izar.Beaco
 		proposer:      b.ProposerIndex,
 		parent:        parent,
 		parentStatus:  parentStatus(&s.blocks[parent], b),
+		parentHash:    b.Body.SignedExecutionPayloadBid.Message.ParentBlockHash,
 		blockHash:     b.Body.SignedExecutionPayloadBid.Message.BlockHash,
 		justified:     state.CurrentJustifiedCheckpoint,
 		unrealized:    pulledUp.CurrentJustifiedCheckpoint,
@@ -484,16 +505,162 @@ func (s *Store) updateProposerBoost(head, index int) {
 	}
 }
 
-// OnPayload records that the block's payload is verified and its data available.
+// OnPayload records that the block's payload is verified and its data available. A payload that is
+// not validated is one the execution client could not judge yet.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#new-on_execution_payload_envelope
-func (s *Store) OnPayload(root types.Root) error {
+func (s *Store) OnPayload(root types.Root, validated bool) error {
 	i, ok := s.indices[root]
 	if !ok {
 		return fmt.Errorf("%w %x", ErrUnknownBlock, root)
 	}
-	s.blocks[i].payload = true
+	b := &s.blocks[i]
+	if s.payloads[b.blockHash] == invalid || s.restsOnInvalid(i) {
+		return ErrInvalidPayload
+	}
+	b.imported = true
+	if validated {
+		s.validate(b.blockHash)
+	} else if s.payloads[b.blockHash] != valid {
+		s.payloads[b.blockHash] = optimistic
+	}
 	return nil
+}
+
+// hasFull reports whether block i's payload is imported and not known to be invalid.
+func (s *Store) hasFull(i int) bool {
+	return s.blocks[i].imported && s.payloads[s.blocks[i].blockHash] != invalid
+}
+
+// restsOnInvalid reports whether block i builds on an invalid payload.
+func (s *Store) restsOnInvalid(i int) bool { return s.payloads[s.blocks[i].parentHash] == invalid }
+
+// payloadParent returns the hash of the payload that another builds on. Only an imported payload has
+// one: before that its hash is only what a bid claims, and a bid may claim another chain's payload.
+func (s *Store) payloadParent(hash types.Hash32) (types.Hash32, bool) {
+	for i := range s.blocks {
+		if s.blocks[i].imported && s.blocks[i].blockHash == hash {
+			return s.blocks[i].parentHash, true
+		}
+	}
+	return types.Hash32{}, false
+}
+
+// validate marks a payload valid, and with it every payload it builds on.
+func (s *Store) validate(hash types.Hash32) {
+	s.payloads[hash] = valid
+	for {
+		parent, ok := s.payloadParent(hash)
+		if !ok || s.payloads[parent] != optimistic {
+			return
+		}
+		s.payloads[parent] = valid
+		hash = parent
+	}
+}
+
+// ValidatePayload records that the execution client has judged an imported payload valid.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/optimistic-sync.md#how-to-optimistically-import-payloads
+func (s *Store) ValidatePayload(hash types.Hash32) {
+	if s.payloads[hash] == optimistic {
+		s.validate(hash)
+	}
+}
+
+// OnInvalidPayload records that the execution client judged a block's payload invalid on its arrival,
+// and named its last valid ancestor.
+func (s *Store) OnInvalidPayload(root types.Root, latestValid types.Hash32) error {
+	i, ok := s.indices[root]
+	if !ok {
+		return fmt.Errorf("%w %x", ErrUnknownBlock, root)
+	}
+	s.blocks[i].imported = true
+	return s.InvalidatePayload(s.blocks[i].blockHash, &latestValid)
+}
+
+// InvalidatePayload records that the execution client has judged an imported payload invalid. Given its last
+// valid ancestor, every payload after that one is invalid too; the zero hash means it has none.
+// Whatever builds on an invalid payload can no longer become the head. It returns an error if the
+// client judged one of those payloads valid before, which then stays so.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/optimistic-sync.md#how-to-apply-latestvalidhash-when-payload-status-is-invalid
+func (s *Store) InvalidatePayload(hash types.Hash32, latestValid *types.Hash32) error {
+	bad := []types.Hash32{hash}
+	if latestValid != nil {
+		found := *latestValid == types.Hash32{}
+		for at := hash; ; {
+			parent, ok := s.payloadParent(at)
+			if ok && parent == *latestValid {
+				found = true
+				break
+			}
+			// Without a state, the payload is from before the first one that fork choice knows of.
+			if !ok || s.payloads[parent] == 0 {
+				break
+			}
+			bad = append(bad, parent)
+			at = parent
+		}
+		if !found {
+			bad = bad[:1]
+		}
+	}
+	var err error
+	for _, hash := range bad {
+		if s.payloads[hash] == valid {
+			err = fmt.Errorf("payload %x was judged valid before", hash)
+			continue
+		}
+		s.payloads[hash] = invalid
+	}
+	for i := range s.blocks {
+		if b := &s.blocks[i]; b.imported && s.restsOnInvalid(i) && s.payloads[b.blockHash] != valid {
+			s.payloads[b.blockHash] = invalid
+		}
+	}
+	return err
+}
+
+// Optimistic reports whether the node rests on a payload that the execution client has not judged
+// valid. If invalid payloads leave no node that could become the head, this holds for the head.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/optimistic-sync.md#modified-is_optimistic
+func (s *Store) Optimistic(n Node) bool {
+	i, ok := s.indices[n.Root]
+	if !ok {
+		return false
+	}
+	state := s.payloads[s.executionHash(i, n.Status)]
+	return state == optimistic || state == invalid || n.Root == s.justified.Root && s.blockedByInvalid(i)
+}
+
+// blockedByInvalid reports whether the justified block i leads to no viable leaf while some payload
+// is invalid.
+func (s *Store) blockedByInvalid(i int) bool {
+	for _, state := range s.payloads {
+		if state == invalid {
+			return !s.viable()[i][Pending]
+		}
+	}
+	return false
+}
+
+func (s *Store) executionHash(i int, status PayloadStatus) types.Hash32 {
+	if status == Full {
+		return s.blocks[i].blockHash
+	}
+	return s.blocks[i].parentHash
+}
+
+// ExecutionHash returns the last payload in the node's chain, or false if that is invalid.
+func (s *Store) ExecutionHash(n Node) (types.Hash32, bool) {
+	i, ok := s.indices[n.Root]
+	if !ok {
+		return types.Hash32{}, false
+	}
+	hash := s.executionHash(i, n.Status)
+	return hash, s.payloads[hash] != invalid
 }
 
 // OnPayloadVote records a payload timeliness committee member's vote, already verified, at each
@@ -556,7 +723,7 @@ func (s *Store) CheckAttestation(data *izar.AttestationData, fromBlock bool) err
 		return fmt.Errorf("attestation index %d", data.Index)
 	case b.slot == data.Slot && data.Index != 0:
 		return errors.New("attestation of a block's own slot votes on its payload")
-	case data.Index == 1 && !b.payload:
+	case data.Index == 1 && !s.hasFull(i):
 		return fmt.Errorf("attested block's %w", ErrUnknownPayload)
 	case target.Root != s.checkpointBlock(i, target.Epoch):
 		return errors.New("attestation target is not on the chain of its block")
@@ -617,6 +784,9 @@ func (s *Store) attestationScores() weights {
 		w[m.block][s.supportedStatus(m)] += v.balance
 	}
 	for i := len(s.blocks) - 1; i >= 0; i-- {
+		if s.payloads[s.blocks[i].blockHash] == invalid {
+			w[i][Full] = 0
+		}
 		w[i][Pending] += w[i][Empty] + w[i][Full]
 		if b := &s.blocks[i]; b.parent >= 0 {
 			w[b.parent][b.parentStatus] += w[i][Pending]
@@ -645,7 +815,7 @@ func (s *Store) supportedStatus(m *message) PayloadStatus {
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-get_weight
 func (s *Store) addProposerBoost(w weights) {
 	i, ok := s.indices[s.proposerBoost]
-	if !ok || !s.shouldApplyProposerBoost(w, i) {
+	if !ok || s.restsOnInvalid(i) || !s.shouldApplyProposerBoost(w, i) {
 		return
 	}
 	score := s.committeeFraction(s.config.ProposerScoreBoost)
@@ -723,7 +893,10 @@ func (s *Store) viable() [][3]bool {
 	finalized := s.onFinalized()
 	for i := len(s.blocks) - 1; i >= 0; i-- {
 		b := &s.blocks[i]
-		emptyLeaf, fullLeaf := !hasChild[i][Empty], b.payload && !hasChild[i][Full]
+		if s.restsOnInvalid(i) {
+			continue
+		}
+		emptyLeaf, fullLeaf := !hasChild[i][Empty], s.hasFull(i) && !hasChild[i][Full]
 		if (emptyLeaf || fullLeaf) && finalized[i] && s.currentVotingSource(i) {
 			v[i][Empty] = v[i][Empty] || emptyLeaf
 			v[i][Full] = v[i][Full] || fullLeaf
@@ -835,7 +1008,7 @@ func (s *Store) payloadStatus(w weights, viable [3]bool, i int) PayloadStatus {
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/fork-choice.md#modified-should_extend_payload
 func (s *Store) shouldExtendPayload(i int) bool {
 	b := &s.blocks[i]
-	if !b.payload {
+	if !s.hasFull(i) {
 		return false
 	}
 	if s.hasMargin(b.timeliness) && s.hasMargin(b.dataAvailable) &&
@@ -994,6 +1167,11 @@ func (s *Store) Prune() []types.Root {
 		kept = append(kept, b)
 	}
 	s.blocks = kept
+	known := map[types.Hash32]bool{}
+	for i := range kept {
+		known[kept[i].blockHash], known[kept[i].parentHash] = true, true
+	}
+	maps.DeleteFunc(s.payloads, func(hash types.Hash32, _ payloadState) bool { return !known[hash] })
 	for i := range s.messages {
 		if m := &s.messages[i]; m.voted && m.block >= 0 {
 			m.block = moved[m.block]
