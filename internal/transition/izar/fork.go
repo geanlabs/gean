@@ -295,7 +295,7 @@ func upgradeBuilderPayments(c *types.Config, pre *heze.BeaconState) ([]izar.Buil
 			}
 		}
 	}
-	quorum := builderPaymentQuorum(c, max(active, c.EffectiveBalanceIncrement))
+	quorum := transition.BuilderPaymentQuorum(c, max(active, c.EffectiveBalanceIncrement))
 	registered := registeredBuilders(pre)
 	payments, withdrawals := slices.Clone(pre.BuilderPendingPayments), slices.Clone(pre.BuilderPendingWithdrawals)
 	for i, payment := range payments {

@@ -1,0 +1,264 @@
+// Package heze is the Heze fork's state transition. Heze builds on every fork before it, so the link of each function is
+// to the fork that last changed it.
+package heze
+
+import (
+	"crypto/sha256"
+	"encoding/binary"
+	"fmt"
+
+	"github.com/geanlabs/gean/internal/state"
+	"github.com/geanlabs/gean/internal/transition"
+	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/heze"
+)
+
+const genesisEpoch types.Epoch = 0
+
+const (
+	blsWithdrawalPrefix         = 0x00
+	compoundingWithdrawalPrefix = 0x02
+)
+
+var (
+	domainBeaconProposer = [4]byte{0x00, 0x00, 0x00, 0x00}
+	domainBeaconAttester = [4]byte{0x01, 0x00, 0x00, 0x00}
+	domainDeposit        = [4]byte{0x03, 0x00, 0x00, 0x00}
+	domainSyncCommittee  = [4]byte{0x07, 0x00, 0x00, 0x00}
+	domainPTCAttester    = [4]byte{0x0c, 0x00, 0x00, 0x00}
+)
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#compute_epoch_at_slot
+func computeEpochAtSlot(c *types.Config, slot types.Slot) types.Epoch {
+	return types.Epoch(uint64(slot) / c.SlotsPerEpoch)
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#compute_start_slot_at_epoch
+func computeStartSlotAtEpoch(c *types.Config, epoch types.Epoch) types.Slot {
+	return types.Slot(uint64(epoch) * c.SlotsPerEpoch)
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#compute_activation_exit_epoch
+func computeActivationExitEpoch(c *types.Config, epoch types.Epoch) types.Epoch {
+	return epoch + 1 + types.Epoch(c.MaxSeedLookahead)
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#get_current_epoch
+func getCurrentEpoch(c *types.Config, s *heze.BeaconState) types.Epoch {
+	return computeEpochAtSlot(c, s.Slot)
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#get_previous_epoch
+func getPreviousEpoch(c *types.Config, s *heze.BeaconState) types.Epoch {
+	return max(getCurrentEpoch(c, s), 1) - 1
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#get_block_root
+func getBlockRoot(c *types.Config, s *heze.BeaconState, epoch types.Epoch) (types.Root, error) {
+	return getBlockRootAtSlot(c, s, computeStartSlotAtEpoch(c, epoch))
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#get_block_root_at_slot
+func getBlockRootAtSlot(c *types.Config, s *heze.BeaconState, slot types.Slot) (types.Root, error) {
+	if slot >= s.Slot || uint64(s.Slot) > uint64(slot)+c.SlotsPerHistoricalRoot {
+		return types.Root{}, fmt.Errorf("no block root for slot %d at slot %d", slot, s.Slot)
+	}
+	return s.BlockRoots[uint64(slot)%c.SlotsPerHistoricalRoot], nil
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#is_active_validator
+func isActiveValidator(v *heze.Validator, epoch types.Epoch) bool {
+	return v.ActivationEpoch <= epoch && epoch < v.ExitEpoch
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#get_active_validator_indices
+func getActiveValidatorIndices(s *heze.BeaconState, epoch types.Epoch) []types.ValidatorIndex {
+	indices := make([]types.ValidatorIndex, 0, len(s.Validators))
+	for i := range s.Validators {
+		if isActiveValidator(&s.Validators[i], epoch) {
+			indices = append(indices, types.ValidatorIndex(i))
+		}
+	}
+	return indices
+}
+
+// getTotalBalance is get_total_balance of the validators that in reports.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#get_total_balance
+func getTotalBalance(c *types.Config, s *heze.BeaconState, in func(int) bool) (types.Gwei, error) {
+	var total types.Gwei
+	for i := range s.Validators {
+		if in(i) {
+			var err error
+			if total, err = transition.CheckedAdd(total, s.Validators[i].EffectiveBalance, "total balance"); err != nil {
+				return 0, err
+			}
+		}
+	}
+	return max(c.EffectiveBalanceIncrement, total), nil
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#get_total_active_balance
+func getTotalActiveBalance(c *types.Config, s *heze.BeaconState) (types.Gwei, error) {
+	epoch := getCurrentEpoch(c, s)
+	return getTotalBalance(c, s, func(i int) bool { return isActiveValidator(&s.Validators[i], epoch) })
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#increase_balance
+func increaseBalance(s *heze.BeaconState, index types.ValidatorIndex, delta types.Gwei) error {
+	balance, err := transition.CheckedAdd(s.Balances[index], delta, "validator balance")
+	if err == nil {
+		s.Balances[index] = balance
+	}
+	return err
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#decrease_balance
+func decreaseBalance(s *heze.BeaconState, index types.ValidatorIndex, delta types.Gwei) {
+	s.Balances[index] -= min(delta, s.Balances[index])
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#new-get_max_effective_balance
+func getMaxEffectiveBalance(c *types.Config, v *heze.Validator) types.Gwei {
+	if v.WithdrawalCredentials[0] == compoundingWithdrawalPrefix {
+		return c.MaxEffectiveBalanceElectra
+	}
+	return c.MinActivationBalance
+}
+
+// effectiveBalances returns the lookup that a balance-weighted selection makes.
+func effectiveBalances(s *heze.BeaconState) func(types.ValidatorIndex) types.Gwei {
+	return func(index types.ValidatorIndex) types.Gwei { return s.Validators[index].EffectiveBalance }
+}
+
+// committees finds the committees of an epoch's slots.
+type committees struct {
+	config   *types.Config
+	shuffled []types.ValidatorIndex // the active validators; each committee is a part of it
+	perSlot  uint64                 // get_committee_count_per_slot
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#get_committee_count_per_slot
+func newCommittees(c *types.Config, s *heze.BeaconState, epoch types.Epoch) *committees {
+	active := getActiveValidatorIndices(s, epoch)
+	count := uint64(len(active))
+	transition.NewShuffler(c, count, transition.GetSeed(c, s.RandaoMixes, epoch, domainBeaconAttester)).Shuffle(active)
+	return &committees{
+		config: c, shuffled: active,
+		perSlot: max(1, min(c.MaxCommitteesPerSlot, count/c.SlotsPerEpoch/c.TargetCommitteeSize)),
+	}
+}
+
+// get returns a committee, whose index has to be below perSlot.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#get_beacon_committee
+func (cs *committees) get(slot types.Slot, index uint64) []types.ValidatorIndex {
+	slots, active := cs.config.SlotsPerEpoch, uint64(len(cs.shuffled))
+	index += uint64(slot) % slots * cs.perSlot
+	return cs.shuffled[active*index/(cs.perSlot*slots) : active*(index+1)/(cs.perSlot*slots)]
+}
+
+// computePTC takes the committees of the slot's epoch.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-compute_ptc
+func computePTC(c *types.Config, s *heze.BeaconState, cs *committees, slot types.Slot) ([]types.ValidatorIndex, error) {
+	seed := transition.GetSeed(c, s.RandaoMixes, computeEpochAtSlot(c, slot), domainPTCAttester)
+	var indices []types.ValidatorIndex
+	for i := range cs.perSlot {
+		indices = append(indices, cs.get(slot, i)...)
+	}
+	return transition.ComputeBalanceWeightedSelection(c, effectiveBalances(s), c.MaxEffectiveBalanceElectra, indices,
+		sha256.Sum256(binary.LittleEndian.AppendUint64(seed[:], uint64(slot))), c.PTCSize, false)
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-get_beacon_proposer_indices
+func getBeaconProposerIndices(c *types.Config, s *heze.BeaconState, epoch types.Epoch) ([]types.ValidatorIndex, error) {
+	var indices []types.ValidatorIndex
+	for i := range s.Validators {
+		if v := &s.Validators[i]; isActiveValidator(v, epoch) && !v.Slashed {
+			indices = append(indices, types.ValidatorIndex(i))
+		}
+	}
+	return transition.ComputeProposerIndices(c, effectiveBalances(s), c.MaxEffectiveBalanceElectra, computeStartSlotAtEpoch(c, epoch),
+		transition.GetSeed(c, s.RandaoMixes, epoch, domainBeaconProposer), indices)
+}
+
+// getExitChurnLimit takes the total active balance.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-get_exit_churn_limit
+func getExitChurnLimit(c *types.Config, active types.Gwei) types.Gwei {
+	churn := max(c.MinPerEpochChurnLimitElectra, active/types.Gwei(c.ChurnLimitQuotientGloas))
+	return churn - churn%c.EffectiveBalanceIncrement
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-compute_exit_epoch_and_update_churn
+func computeExitEpochAndUpdateChurn(c *types.Config, s *heze.BeaconState, active, exitBalance types.Gwei) (types.Epoch, error) {
+	earliest := max(s.EarliestExitEpoch, computeActivationExitEpoch(c, getCurrentEpoch(c, s)))
+	perEpoch, toConsume := getExitChurnLimit(c, active), s.ExitBalanceToConsume
+	// A later earliest exit epoch has none of its churn spent yet.
+	if s.EarliestExitEpoch < earliest {
+		toConsume = perEpoch
+	}
+	var err error
+	s.ExitBalanceToConsume, s.EarliestExitEpoch, err = transition.ConsumeChurn(exitBalance, toConsume, perEpoch, earliest)
+	return s.EarliestExitEpoch, err
+}
+
+// initiateValidatorExit takes the total active balance, which an exit does not change in its own epoch.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#modified-initiate_validator_exit
+func initiateValidatorExit(c *types.Config, s *heze.BeaconState, active types.Gwei, index types.ValidatorIndex) error {
+	v := &s.Validators[index]
+	if v.ExitEpoch != types.FarFutureEpoch {
+		return nil
+	}
+	exit, err := computeExitEpochAndUpdateChurn(c, s, active, v.EffectiveBalance)
+	if err != nil {
+		return err
+	}
+	withdrawable, err := transition.CheckedAdd(exit, types.Epoch(c.MinValidatorWithdrawabilityDelay), "withdrawable epoch")
+	if err != nil {
+		return err
+	}
+	v.ExitEpoch, v.WithdrawableEpoch = exit, withdrawable
+	return nil
+}
+
+// ProcessSlots advances the state to slot, running epoch processing at each epoch's last slot.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#beacon-chain-state-transition-function
+func ProcessSlots(c *types.Config, h *state.HezeHasher, s *heze.BeaconState, slot types.Slot) error {
+	if s.Slot >= slot {
+		return fmt.Errorf("state at slot %d cannot advance to slot %d", s.Slot, slot)
+	}
+	for s.Slot < slot {
+		if err := processSlot(c, h, s); err != nil {
+			return err
+		}
+		if (uint64(s.Slot)+1)%c.SlotsPerEpoch == 0 {
+			if err := processEpoch(c, s); err != nil {
+				return err
+			}
+		}
+		s.Slot++
+	}
+	return nil
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-process_slot
+func processSlot(c *types.Config, h *state.HezeHasher, s *heze.BeaconState) error {
+	index := uint64(s.Slot) % c.SlotsPerHistoricalRoot
+	root, err := h.Root(s)
+	if err != nil {
+		return err
+	}
+	s.StateRoots[index] = root
+	if s.LatestBlockHeader.StateRoot == (types.Root{}) {
+		s.LatestBlockHeader.StateRoot = root
+	}
+	if s.BlockRoots[index], err = c.SSZ().HashTreeRoot(&s.LatestBlockHeader); err != nil {
+		return err
+	}
+	transition.SetBit(s.ExecutionPayloadAvailability, (uint64(s.Slot)+1)%c.SlotsPerHistoricalRoot, false)
+	return nil
+}

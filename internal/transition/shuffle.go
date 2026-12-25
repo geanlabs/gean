@@ -70,6 +70,28 @@ func (s *Shuffler) ShuffledIndex(index uint64) uint64 {
 	return index
 }
 
+// Shuffle puts at each index what was at its shuffled index. For a whole list that is many times
+// faster than ShuffledIndex: a round swaps pairs, so it runs over them in order. The rounds run last to
+// first, as each one applies to what the ones after it make of an index.
+func (s *Shuffler) Shuffle(list []types.ValidatorIndex) {
+	for n := len(s.rounds) - 1; n >= 0; n-- {
+		round := &s.rounds[n]
+		// Index i pairs with pivot-i, and past the pivot with pivot+count-i. The higher of the two
+		// decides if they swap.
+		s.swap(round, list, 0, round.pivot)
+		s.swap(round, list, round.pivot+1, s.count-1)
+	}
+}
+
+// swap makes a round's swaps between low and high, which pair with each other.
+func (s *Shuffler) swap(round *shuffleRound, list []types.ValidatorIndex, low, high uint64) {
+	for ; low < high; low, high = low+1, high-1 {
+		if s.source(round, high/256)[high%256/8]>>(high%8)&1 == 1 {
+			list[low], list[high] = list[high], list[low]
+		}
+	}
+}
+
 func (s *Shuffler) source(round *shuffleRound, bucket uint64) *[32]byte {
 	hash := &round.sources[bucket]
 	if *hash == nil {
