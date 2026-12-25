@@ -1,0 +1,198 @@
+package validate
+
+import (
+	"errors"
+	"fmt"
+	"math/bits"
+	"slices"
+
+	"github.com/geanlabs/gean/internal/da"
+	"github.com/geanlabs/gean/internal/execution"
+	"github.com/geanlabs/gean/internal/state"
+	transition "github.com/geanlabs/gean/internal/transition/izar"
+	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/izar"
+)
+
+// BeaconBlock checks a message of the beacon_block topic.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/p2p-interface.md#modified-beacon_block
+func (c *Checker) BeaconBlock(signed *izar.SignedBeaconBlock, nowMs uint64) (*Pending, error) {
+	block := &signed.Message
+	bid := &block.Body.SignedExecutionPayloadBid.Message
+	store := c.chain.ForkChoice()
+	key := proposal{block.Slot, block.ProposerIndex}
+	switch {
+	case c.blocks[key]:
+		return nil, errSeen
+	case !c.hasStarted(block.Slot, nowMs):
+		return nil, fmt.Errorf("block of future slot %d", block.Slot)
+	case block.Slot <= transition.ComputeStartSlotAtEpoch(c.config, store.Finalized().Epoch):
+		return nil, fmt.Errorf("block slot %d is finalized", block.Slot)
+	}
+	if err := c.checkSignatureCounts(&block.Body); err != nil {
+		return nil, err
+	}
+	parent, err := c.block(block.ParentRoot)
+	if err != nil {
+		return nil, fmt.Errorf("parent: %w", err)
+	}
+	epoch := transition.ComputeEpochAtSlot(c.config, block.Slot)
+	parentSlot, _ := store.Slot(block.ParentRoot)
+	parentFull := bid.ParentBlockHash == parent.LatestExecutionPayloadBid.BlockHash
+	switch {
+	case block.Slot <= parentSlot:
+		return nil, reject("block of slot %d on a block of slot %d", block.Slot, parentSlot)
+	case !c.onFinalized(block.ParentRoot):
+		return nil, reject("block does not descend from the finalized block")
+	case uint64(len(bid.BlobKZGCommitments)) > c.config.GetBlobParameters(epoch).MaxBlobsPerBlock:
+		return nil, reject("block has %d blobs, over the limit", len(bid.BlobKZGCommitments))
+	case bid.ParentBlockRoot != block.ParentRoot:
+		return nil, reject("bid's parent is not the block's")
+	case !parentFull && bid.ParentBlockHash != parent.LatestBlockHash:
+		return nil, reject("bid does not build on a payload of the parent's chain")
+	case parentFull && !store.PayloadVerified(block.ParentRoot):
+		return nil, errors.New("parent's payload is not verified")
+	}
+	return &Pending{
+		Verify: func() error {
+			if err := transition.VerifyProposer(c.config, parent, signed, c.verify); err != nil {
+				return err
+			}
+			if _, ok := transition.ProposerAt(c.config, parent, block.Slot); ok {
+				return nil
+			}
+			// The parent is too old to know the proposer.
+			s := state.Copy(parent)
+			if err := transition.ProcessSlots(c.config, state.NewHasher(c.config), s, block.Slot); err != nil {
+				return err
+			}
+			if want, _ := transition.ProposerAt(c.config, s, block.Slot); block.ProposerIndex != want {
+				return fmt.Errorf("block proposer %d, want %d", block.ProposerIndex, want)
+			}
+			return nil
+		},
+		Accept: func() error { return mark(c.blocks, key) },
+	}, nil
+}
+
+func (c *Checker) checkSignatureCounts(body *izar.BeaconBlockBody) error {
+	if err := transition.CheckSignatureCounts(c.config, body); err != nil {
+		return rejection{err}
+	}
+	for i := range body.Attestations {
+		attestation := &body.Attestations[i]
+		// A bitlist ends with one bit more, which marks its length.
+		attesters := -1
+		for _, b := range attestation.AggregationBits {
+			attesters += bits.OnesCount8(b)
+		}
+		if len(attestation.Signature) != attesters {
+			return reject("attestation has %d signatures for %d attesters", len(attestation.Signature), attesters)
+		}
+	}
+	for i := range body.AttesterSlashings {
+		slashing := &body.AttesterSlashings[i]
+		for _, indexed := range []*izar.IndexedAttestation{&slashing.Attestation1, &slashing.Attestation2} {
+			if len(indexed.Signature) != len(indexed.AttestingIndices) {
+				return reject("attester slashing has %d signatures for %d attesters",
+					len(indexed.Signature), len(indexed.AttestingIndices))
+			}
+		}
+	}
+	return nil
+}
+
+// ExecutionPayloadEnvelope checks a message of the execution_payload topic.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#new-execution_payload
+func (c *Checker) ExecutionPayloadEnvelope(signed *izar.SignedExecutionPayloadEnvelope) (*Pending, error) {
+	envelope := &signed.Message
+	payload, root := &envelope.Payload, envelope.BeaconBlockRoot
+	// A block's bid names one builder, so the envelopes of a block need no key by builder.
+	if c.envelopes[root] {
+		return nil, errSeen
+	}
+	s, err := c.block(root)
+	if err != nil {
+		return nil, err
+	}
+	if finalized := c.chain.ForkChoice().Finalized().Epoch; types.Slot(payload.SlotNumber) <
+		transition.ComputeStartSlotAtEpoch(c.config, finalized) {
+		return nil, fmt.Errorf("payload of slot %d is finalized", payload.SlotNumber)
+	}
+	if err := transition.CheckExecutionPayloadEnvelope(c.config, s, envelope); err != nil {
+		return nil, rejection{err}
+	}
+	if limit := c.maxGasLimit(root) / c.config.MinTransactionGas; uint64(len(payload.Transactions)) > limit {
+		return nil, reject("payload has %d transactions, over the %d its gas can hold", len(payload.Transactions), limit)
+	}
+	if slices.ContainsFunc(payload.Transactions, func(tx []byte) bool { return len(tx) == 0 }) {
+		return nil, reject("payload has an empty transaction")
+	}
+	return &Pending{
+		Verify: func() error {
+			// Signed by the builder, so that nobody else can have gean hash a payload.
+			if err := transition.VerifyExecutionPayloadEnvelopeSignature(c.config, s, signed, c.verify); err != nil {
+				return err
+			}
+			hash, err := execution.BlockHash(c.config, envelope)
+			if err != nil {
+				return err
+			}
+			if hash != payload.BlockHash {
+				return fmt.Errorf("payload's block hash is %x, not %x", hash, payload.BlockHash)
+			}
+			return nil
+		},
+		Accept: func() error {
+			c.payloads[payload.BlockHash] = knownPayload{types.Slot(payload.SlotNumber), payload.GasLimit}
+			return mark(c.envelopes, root)
+		},
+	}, nil
+}
+
+// maxGasLimit returns the highest gas limit that the payload of a block may have.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#new-get_max_payload_gas_limit
+func (c *Checker) maxGasLimit(root types.Root) uint64 {
+	parent, ok := c.chain.ForkChoice().PayloadParent(root)
+	if !ok {
+		return c.chain.State(root).LatestExecutionPayloadBid.GasLimit
+	}
+	// The payload is imported, so its gas limit is its bid's.
+	limit := c.chain.State(parent).LatestExecutionPayloadBid.GasLimit
+	return limit + maxGasLimitChange(limit)
+}
+
+func maxGasLimitChange(parent uint64) uint64 { return max(parent/1024, 1) - 1 }
+
+// DataColumnSidecar checks a message of a data_column_sidecar topic.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#modified-data_column_sidecar_subnet_id
+func (c *Checker) DataColumnSidecar(sidecar *izar.DataColumnSidecar, subnet, nowMs uint64) (*Pending, error) {
+	key := blockColumn{sidecar.BeaconBlockRoot, sidecar.Index}
+	switch {
+	case c.columns[key]:
+		return nil, errSeen
+	case da.SubnetForColumn(c.config, sidecar.Index) != subnet:
+		return nil, reject("column %d on subnet %d", sidecar.Index, subnet)
+	case !c.hasStarted(sidecar.Slot, nowMs):
+		return nil, fmt.Errorf("column of future slot %d", sidecar.Slot)
+	}
+	s, err := c.block(sidecar.BeaconBlockRoot)
+	if err != nil {
+		return nil, err
+	}
+	if slot, _ := c.chain.ForkChoice().Slot(sidecar.BeaconBlockRoot); sidecar.Slot != slot {
+		return nil, reject("column of slot %d for a block of slot %d", sidecar.Slot, slot)
+	}
+	commitments := s.LatestExecutionPayloadBid.BlobKZGCommitments
+	if err := da.CheckSidecar(sidecar, commitments); err != nil {
+		return nil, rejection{err}
+	}
+	return &Pending{
+		Verify: func() error { return da.VerifySidecar(sidecar, commitments) },
+		Accept: func() error { return mark(c.columns, key) },
+	}, nil
+}

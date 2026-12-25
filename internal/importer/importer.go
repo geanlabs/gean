@@ -5,6 +5,7 @@ package importer
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/geanlabs/gean/internal/execution"
@@ -26,7 +27,14 @@ type Importer struct {
 	states map[types.Root]*izar.BeaconState
 	// checkpointStates holds states advanced to a checkpoint's epoch.
 	checkpointStates map[izar.Checkpoint]*izar.BeaconState
+	// requests holds the execution requests of the payloads of those blocks, as far as they are known.
+	requests map[types.Root]*izar.ExecutionRequests
+	// invalid holds the slots of blocks that failed the state transition, until finality passes them.
+	invalid map[types.Root]types.Slot
 }
+
+// ErrInvalidBlock is why a block on one that failed the state transition is refused.
+var ErrInvalidBlock = errors.New("invalid block")
 
 // New returns an importer that starts from an anchor block and its post state.
 //
@@ -50,6 +58,8 @@ func New(c *types.Config, block *izar.BeaconBlock, anchor *izar.BeaconState,
 		hasher:           state.NewHasher(c),
 		states:           map[types.Root]*izar.BeaconState{root: anchor},
 		checkpointStates: map[izar.Checkpoint]*izar.BeaconState{},
+		requests:         map[types.Root]*izar.ExecutionRequests{},
+		invalid:          map[types.Root]types.Slot{},
 	}
 	i.forkChoice, err = forkchoice.New(c, root, block, anchor, i.checkpointState)
 	if err != nil {
@@ -60,6 +70,31 @@ func New(c *types.Config, block *izar.BeaconBlock, anchor *izar.BeaconState,
 
 // ForkChoice returns the store the importer feeds, for reading.
 func (i *Importer) ForkChoice() *forkchoice.Store { return i.forkChoice }
+
+// State returns the post state of an imported block, or nil. It never changes, so any goroutine may
+// read it.
+func (i *Importer) State(block types.Root) *izar.BeaconState { return i.states[block] }
+
+// EpochState returns the post state of an imported block, advanced to epoch if it is of an earlier
+// one. The caller makes sure that few blocks are asked for, as advancing one is slow.
+func (i *Importer) EpochState(block types.Root, epoch types.Epoch) (*izar.BeaconState, error) {
+	if s := i.states[block]; s != nil && transition.ComputeEpochAtSlot(i.config, s.Slot) >= epoch {
+		return s, nil
+	}
+	return i.checkpointState(izar.Checkpoint{Epoch: epoch, Root: block})
+}
+
+// ExecutionRequests returns the requests in the payload of an imported block, or nil if no payload
+// of it passed CheckExecutionPayloadEnvelope.
+func (i *Importer) ExecutionRequests(block types.Root) *izar.ExecutionRequests {
+	return i.requests[block]
+}
+
+// Invalid reports whether the block failed the state transition.
+func (i *Importer) Invalid(block types.Root) bool {
+	_, ok := i.invalid[block]
+	return ok
+}
 
 // checkpointState returns the state of a checkpoint's block advanced to its epoch.
 //
@@ -100,6 +135,9 @@ func (i *Importer) OnBlock(signed *izar.SignedBeaconBlock) error {
 	if err != nil {
 		return err
 	}
+	if i.Invalid(root) || i.Invalid(block.ParentRoot) {
+		return fmt.Errorf("%w %x or its parent", ErrInvalidBlock, root)
+	}
 	// This also refuses a block from the future, which the transition would run every slot up to.
 	if err := i.forkChoice.CheckBlock(root, block); err != nil {
 		if errors.Is(err, forkchoice.ErrKnownBlock) {
@@ -116,6 +154,8 @@ func (i *Importer) OnBlock(signed *izar.SignedBeaconBlock) error {
 	}
 	post := state.Copy(parent)
 	if err := transition.StateTransition(i.config, i.hasher, post, signed, i.verify); err != nil {
+		// The root does not cover the block's own signature, but that is verified above.
+		i.invalid[root] = block.Slot
 		return err
 	}
 	i.states[root] = post
@@ -260,6 +300,7 @@ func (i *Importer) CheckExecutionPayloadEnvelope(signed *izar.SignedExecutionPay
 	if err := transition.VerifyExecutionPayloadEnvelope(i.config, s, signed, i.verify); err != nil {
 		return nil, err
 	}
+	i.requests[root] = &signed.Message.ExecutionRequests
 	commitments := s.LatestExecutionPayloadBid.BlobKZGCommitments
 	hashes := make([]types.VersionedHash, len(commitments))
 	for n, commitment := range commitments {
@@ -321,7 +362,10 @@ func (i *Importer) OnPayloadAttestationMessage(message *izar.PayloadAttestationM
 func (i *Importer) prune() {
 	for _, root := range i.forkChoice.Prune() {
 		delete(i.states, root)
+		delete(i.requests, root)
 	}
+	finalized := transition.ComputeStartSlotAtEpoch(i.config, i.forkChoice.Finalized().Epoch)
+	maps.DeleteFunc(i.invalid, func(_ types.Root, slot types.Slot) bool { return slot <= finalized })
 	// Votes no longer come for a target before the previous epoch.
 	epoch := transition.ComputeEpochAtSlot(i.config, i.forkChoice.CurrentSlot())
 	for checkpoint := range i.checkpointStates {
