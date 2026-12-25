@@ -3,18 +3,17 @@
 package spectest
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
 
-	"github.com/geanlabs/gean/internal/p2p/validate"
 	"github.com/geanlabs/gean/internal/transition/gloas"
 	"github.com/geanlabs/gean/internal/transition/heze"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
 	gloastypes "github.com/geanlabs/gean/internal/types/gloas"
 	hezetypes "github.com/geanlabs/gean/internal/types/heze"
-	"github.com/geanlabs/gean/internal/types/izar"
 )
 
 // supported is what gean runs. A case with no handler here skips as not implemented.
@@ -166,42 +165,19 @@ var supported = registry{
 			"sanity/blocks":                                blocks,
 			"sanity/slots":                                 slots,
 			"fork_choice":                                  forkChoice,
-			"networking/get_custody_groups":                custodyGroups,
-			"networking/compute_columns_for_custody_group": custodyColumns,
-			"networking/gossip_beacon_block": gossip(func(v *validate.Checker, m *izar.SignedBeaconBlock, at arrival) (*validate.Pending, error) {
-				return v.BeaconBlock(m, at.timeMs)
-			}),
-			"networking/gossip_execution_payload_envelope": gossip(func(v *validate.Checker, m *izar.SignedExecutionPayloadEnvelope, _ arrival) (*validate.Pending, error) {
-				return v.ExecutionPayloadEnvelope(m)
-			}),
-			"networking/gossip_data_column_sidecar": gossip(func(v *validate.Checker, m *izar.DataColumnSidecar, at arrival) (*validate.Pending, error) {
-				return v.DataColumnSidecar(m, at.subnet, at.timeMs)
-			}),
-			"networking/gossip_beacon_attestation": gossip(func(v *validate.Checker, m *izar.SingleAttestation, at arrival) (*validate.Pending, error) {
-				return v.Attestation(m, at.subnet, at.timeMs)
-			}),
-			"networking/gossip_payload_attestation_message": gossip(func(v *validate.Checker, m *izar.PayloadAttestationMessage, at arrival) (*validate.Pending, error) {
-				return v.PayloadAttestationMessage(m, at.timeMs)
-			}),
-			"networking/gossip_execution_payload_bid": gossip(func(v *validate.Checker, m *izar.SignedExecutionPayloadBid, at arrival) (*validate.Pending, error) {
-				return v.ExecutionPayloadBid(m, at.timeMs)
-			}),
-			"networking/gossip_proposer_preferences": gossip(func(v *validate.Checker, m *izar.SignedProposerPreferences, at arrival) (*validate.Pending, error) {
-				return v.ProposerPreferences(m, at.timeMs)
-			}),
-			"networking/gossip_proposer_slashing": gossip(func(v *validate.Checker, m *izar.ProposerSlashing, _ arrival) (*validate.Pending, error) {
-				return v.ProposerSlashing(m)
-			}),
-			"networking/gossip_attester_slashing": gossip(func(v *validate.Checker, m *izar.AttesterSlashing, _ arrival) (*validate.Pending, error) {
-				return v.AttesterSlashing(m)
-			}),
-			"finality": blocks,
-			"random":   blocks,
-			"rewards":  rewards(transition.GetFlagIndexDeltas, transition.GetInactivityPenaltyDeltas),
+			"finality":                                     blocks,
+			"random":                                       blocks,
+			"rewards":                                      rewards(transition.GetFlagIndexDeltas, transition.GetInactivityPenaltyDeltas),
 		}},
 	excluded: map[string]string{
 		"networking/gossip_partial_data_column_sidecar": "gean does not take part in the partial column extension",
 	},
+}
+
+func init() {
+	for fork := types.Gloas; fork <= types.Izar; fork++ {
+		maps.Copy(supported.forks[fork.String()], networking(fork))
+	}
 }
 
 // TestSpec runs the reference tests in spectests/, which make spec-tests downloads and stamps with the

@@ -68,7 +68,7 @@ func TestJudge(t *testing.T) {
 	}{
 		{"not snappy", []byte{0xff}, nil, pubsub.ValidationReject, 0, 0},
 		{"not an attestation", gossip.Compress([]byte("junk")), nil, pubsub.ValidationReject, 0, 0},
-		{"rejected", message, onSubnet((*validate.Checker).Attestation, 0), pubsub.ValidationReject, 0, 0},
+		{"rejected", message, checkAttestation(0), pubsub.ValidationReject, 0, 0},
 		{"ignored", message, answer(nil, errStopped), pubsub.ValidationIgnore, 0, 0},
 		{"block missing", message, answer(nil, missing), pubsub.ValidationIgnore, 0, 1},
 		{"bad signature", message, answer(&validate.Pending{Verify: fails, Accept: passes}, nil), pubsub.ValidationReject, 0, 0},

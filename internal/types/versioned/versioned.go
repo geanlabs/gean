@@ -50,6 +50,30 @@ type PayloadAttestationMessage struct {
 	Izar *izar.PayloadAttestationMessage
 }
 
+// SingleAttestation is the vote of one validator, as gossip has it.
+type SingleAttestation struct {
+	BLS  *heze.SingleAttestation
+	Izar *izar.SingleAttestation
+}
+
+// ProposerSlashing is two blocks of a proposer that conflict.
+type ProposerSlashing struct {
+	BLS  *heze.ProposerSlashing
+	Izar *izar.ProposerSlashing
+}
+
+// Bid is a builder's bid with its signature.
+type Bid struct {
+	BLS  *heze.SignedExecutionPayloadBid
+	Izar *izar.SignedExecutionPayloadBid
+}
+
+// Preferences are what a proposer wants of the payload that builders make for it, with its signature.
+type Preferences struct {
+	BLS  *heze.SignedProposerPreferences
+	Izar *izar.SignedProposerPreferences
+}
+
 func forkAt(c *types.Config, slot types.Slot) types.Fork {
 	return c.ForkAt(types.Epoch(uint64(slot) / c.SlotsPerEpoch))
 }
@@ -227,6 +251,22 @@ func (s *State) Checkpoints() (justified, finalized izar.Checkpoint) {
 	return s.Izar.CurrentJustifiedCheckpoint, s.Izar.FinalizedCheckpoint
 }
 
+// LatestBlockHash returns the hash of the last payload that the chain builds on.
+func (s *State) LatestBlockHash() types.Hash32 {
+	if s.Izar != nil {
+		return s.Izar.LatestBlockHash
+	}
+	return s.AsHeze().LatestBlockHash
+}
+
+// RandaoMixes returns the mixes of the last epochs, which are not to be changed.
+func (s *State) RandaoMixes() [][32]byte {
+	if s.Izar != nil {
+		return s.Izar.RandaoMixes
+	}
+	return s.AsHeze().RandaoMixes
+}
+
 // LatestBid returns the bid that the state's latest block has.
 func (s *State) LatestBid() *izar.ExecutionPayloadBid {
 	switch {
@@ -401,4 +441,56 @@ func (m *PayloadAttestationMessage) Data() *izar.PayloadAttestationData {
 		return &m.BLS.Data
 	}
 	return &m.Izar.Data
+}
+
+// Committee returns the index of the validator's committee.
+func (a *SingleAttestation) Committee() types.CommitteeIndex {
+	if a.BLS != nil {
+		return a.BLS.CommitteeIndex
+	}
+	return a.Izar.CommitteeIndex
+}
+
+func (a *SingleAttestation) Attester() types.ValidatorIndex {
+	if a.BLS != nil {
+		return a.BLS.AttesterIndex
+	}
+	return a.Izar.AttesterIndex
+}
+
+func (a *SingleAttestation) Data() *izar.AttestationData {
+	if a.BLS != nil {
+		return &a.BLS.Data
+	}
+	return &a.Izar.Data
+}
+
+// Proposer returns the proposer that the slashing is of, if it is valid.
+func (s *ProposerSlashing) Proposer() types.ValidatorIndex {
+	if s.BLS != nil {
+		return s.BLS.SignedHeader1.Message.ProposerIndex
+	}
+	return s.Izar.SignedHeader1.Message.ProposerIndex
+}
+
+// Attesters returns the validators of each of the two attestations.
+func (s *AttesterSlashing) Attesters() (first, second []types.ValidatorIndex) {
+	if s.BLS != nil {
+		return s.BLS.Attestation1.AttestingIndices, s.BLS.Attestation2.AttestingIndices
+	}
+	return s.Izar.Attestation1.AttestingIndices, s.Izar.Attestation2.AttestingIndices
+}
+
+func (b *Bid) Message() *izar.ExecutionPayloadBid {
+	if b.BLS != nil {
+		return &b.BLS.Message
+	}
+	return &b.Izar.Message
+}
+
+func (p *Preferences) Message() *izar.ProposerPreferences {
+	if p.BLS != nil {
+		return &p.BLS.Message
+	}
+	return &p.Izar.Message
 }

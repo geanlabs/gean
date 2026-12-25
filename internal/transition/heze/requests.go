@@ -145,7 +145,7 @@ func canExit(c *types.Config, v *heze.Validator, epoch types.Epoch) bool {
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#new-get_pending_balance_to_withdraw
-func getPendingBalanceToWithdraw(s *heze.BeaconState, index types.ValidatorIndex) (types.Gwei, error) {
+func GetPendingBalanceToWithdraw(s *heze.BeaconState, index types.ValidatorIndex) (types.Gwei, error) {
 	var balance types.Gwei
 	for i := range s.PendingPartialWithdrawals {
 		if s.PendingPartialWithdrawals[i].ValidatorIndex == index {
@@ -183,7 +183,7 @@ func (p *BlockProcessor) ProcessWithdrawalRequest(request *izar.WithdrawalReques
 	if !hasExecutionWithdrawalCredential(v) || withdrawalAddress(v) != request.SourceAddress || !canExit(c, v, getCurrentEpoch(c, s)) {
 		return nil
 	}
-	pending, err := getPendingBalanceToWithdraw(s, index)
+	pending, err := GetPendingBalanceToWithdraw(s, index)
 	if err != nil {
 		return err
 	}
@@ -247,7 +247,7 @@ func (p *BlockProcessor) ProcessConsolidationRequest(request *izar.Consolidation
 		target.WithdrawalCredentials[0] != compoundingWithdrawalPrefix || !isActiveValidator(target, epoch) || target.ExitEpoch != types.FarFutureEpoch {
 		return nil
 	}
-	pending, err := getPendingBalanceToWithdraw(s, sourceIndex)
+	pending, err := GetPendingBalanceToWithdraw(s, sourceIndex)
 	if err != nil || pending > 0 {
 		return err
 	}
