@@ -114,6 +114,7 @@ func New(ctx context.Context, o Options) (*Chain, error) {
 	c.states.hasher = state.NewHasher(o.Config)
 	c.proposals.preferences = map[types.ValidatorIndex]PayloadPreference{}
 	c.proposals.made = map[types.Root]*Produced{}
+	c.proposals.bids = map[bidParent]*izar.SignedExecutionPayloadBid{}
 	c.events.subscribers = map[chan any]bool{}
 	return c, c.updateView()
 }

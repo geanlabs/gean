@@ -2,11 +2,13 @@ package chain
 
 import (
 	"errors"
+	"math/big"
 	"testing"
 	"time"
 
 	"github.com/geanlabs/gean/internal/core/crypto/xmss"
 	"github.com/geanlabs/gean/internal/da"
+	"github.com/geanlabs/gean/internal/execution"
 	"github.com/geanlabs/gean/internal/p2p/validate"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
@@ -16,13 +18,18 @@ import (
 // produce makes the block of a slot. The clock has to pass the time that the payload is given.
 func (n *testNode) produce(slot types.Slot) (*Produced, error) {
 	n.t.Helper()
+	return n.produceWith(slot, BidTerms{Boost: 100})
+}
+
+func (n *testNode) produceWith(slot types.Slot, terms BidTerms) (*Produced, error) {
+	n.t.Helper()
 	type result struct {
 		produced *Produced
 		err      error
 	}
 	done := make(chan result, 1)
 	go func() {
-		p, err := n.Produce(n.t.Context(), slot, n.blocks.Reveal(slot), [32]byte{'g'})
+		p, err := n.Produce(n.t.Context(), slot, n.blocks.Reveal(slot), [32]byte{'g'}, terms)
 		done <- result{p, err}
 	}()
 	for {
@@ -131,6 +138,102 @@ func TestProduceWithoutBadVotes(t *testing.T) {
 	}
 	if count := len(p.Block.Body.Attestations); count != 0 {
 		t.Errorf("%d attestations, want none", count)
+	}
+}
+
+func TestProduceWithBid(t *testing.T) {
+	blocks := testchain.New(t)
+	badSignature := func(_ xmss.PublicKey, _ xmss.Message, signature xmss.Signature) error {
+		if signature[0] == 1 {
+			return errors.New("bad signature")
+		}
+		return nil
+	}
+	engine := &testEngine{Engine: testchain.NewEngine(blocks.Config), invalid: map[types.Hash32]bool{}}
+	n := newNodeWith(t, blocks, 34, engine, badSignature)
+	chain := blocks.Extend(blocks.Genesis, 33)
+	n.importAll(chain...)
+	parent := chain[32]
+	const gwei = 1_000_000_000
+	bid := func(value types.Gwei) *izar.SignedExecutionPayloadBid {
+		mix := parent.State.RandaoMixes[uint64(parent.State.Slot)/blocks.Config.SlotsPerEpoch]
+		return &izar.SignedExecutionPayloadBid{Message: izar.ExecutionPayloadBid{
+			ParentBlockHash: parent.Envelope.Message.Payload.BlockHash, ParentBlockRoot: parent.Root, BlockHash: types.Hash32{0xb1},
+			PrevRandao: mix, GasLimit: 60_000_000, Slot: 34, Value: value,
+		}}
+	}
+	forged, other := bid(5), bid(5)
+	forged.Signature[0] = 1
+	other.Message.ParentBlockRoot = types.Root{1}
+	for _, tt := range []struct {
+		name  string
+		bid   *izar.SignedExecutionPayloadBid
+		own   int64
+		down  bool
+		terms BidTerms
+		taken bool
+	}{
+		{"pays more", bid(5), 5*gwei - 1, false, BidTerms{Boost: 100}, true},
+		{"pays as much", bid(5), 5 * gwei, false, BidTerms{Boost: 100}, false},
+		{"boosted", bid(5), 9 * gwei, false, BidTerms{Boost: 200}, true},
+		{"any builder", bid(5), 1 << 62, false, BidTerms{Boost: 1<<64 - 1}, true},
+		{"no builder", bid(5), 0, false, BidTerms{}, false},
+		{"under the minimum", bid(5), 0, false, BidTerms{Min: 6, Boost: 100}, false},
+		{"at the minimum", bid(5), 0, false, BidTerms{Min: 5, Boost: 100}, true},
+		{"no payload of its own", bid(5), 0, true, BidTerms{}, true},
+		{"on another parent", other, 0, false, BidTerms{Boost: 100}, false},
+		{"invalid in the block", forged, 0, false, BidTerms{Boost: 100}, false},
+		{"more than the builder has", bid(1 << 60), 0, false, BidTerms{Boost: 100}, false},
+	} {
+		if err := n.Do(t.Context(), func(*validate.Checker) {
+			clear(n.proposals.bids)
+			n.Receive("", tt.bid)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		engine.SetValue(tt.own)
+		engine.set(func() { engine.down = tt.down })
+		n.proposals.last = nil
+		p, err := n.produceWith(34, tt.terms)
+		if err != nil {
+			t.Errorf("%s: %v", tt.name, err)
+			continue
+		}
+		value := big.NewInt(tt.own)
+		if tt.taken {
+			value = big.NewInt(int64(tt.bid.Message.Value) * gwei) //nolint:gosec // The values taken are small.
+		}
+		builders := p.Block.Body.SignedExecutionPayloadBid.Message.BuilderIndex == 0
+		if builders != tt.taken || (p.Envelope == nil) != tt.taken || (n.Made(p.Root) == nil) != tt.taken || p.Value.Cmp(value) != 0 {
+			t.Errorf("%s: a builder's block %t of value %d, want %t of %d", tt.name, builders, p.Value, tt.taken, value)
+		}
+	}
+
+	good := bid(5)
+	if err := n.Do(t.Context(), func(*validate.Checker) { n.Receive("", good) }); err != nil {
+		t.Fatal(err)
+	}
+	own := &execution.BuiltPayload{Value: new(big.Int), OverrideBuilder: true}
+	if preferBid(good, BidTerms{Boost: 100}, own) {
+		t.Error("took a bid against the advice of the execution client")
+	}
+	if own.OverrideBuilder = false; !preferBid(good, BidTerms{Boost: 100}, own) {
+		t.Error("did not take the bid without that advice")
+	}
+
+	engine.set(func() { engine.down, engine.corrupt = false, true })
+	n.proposals.last = nil
+	if made, err := n.produceWith(34, BidTerms{}); err != nil || made.Envelope != nil {
+		t.Errorf("made %+v, %v, want a block with the bid as the node's own payload is invalid", made, err)
+	}
+
+	engine.set(func() { engine.corrupt = false })
+	made, err := n.produceWith(34, BidTerms{Boost: 100})
+	if err != nil || made.Envelope != nil {
+		t.Fatalf("made %+v, %v, want a block with the bid", made, err)
+	}
+	if err := n.ImportBlock(t.Context(), &izar.SignedBeaconBlock{Message: *made.Block}); err != nil {
+		t.Errorf("import: %v", err)
 	}
 }
 

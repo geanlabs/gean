@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/geanlabs/gean/internal/p2p/validate"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
@@ -207,10 +209,17 @@ func TestLatePayloadIsNotPresent(t *testing.T) {
 // post makes a request that takes the time of the fake clock.
 func (f *fixture) post(path string) *httptest.ResponseRecorder {
 	f.t.Helper()
+	return f.postBody(path, "application/json", `{"min_bid":"0","builder_boost_factor":"100","builders":[]}`)
+}
+
+func (f *fixture) postBody(path, media, body string) *httptest.ResponseRecorder {
+	f.t.Helper()
+	request := httptest.NewRequest("POST", path, strings.NewReader(body))
+	request.Header.Set("Content-Type", media)
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		response := httptest.NewRecorder()
-		f.handler.ServeHTTP(response, httptest.NewRequest("POST", path, nil))
+		f.handler.ServeHTTP(response, request)
 		done <- response
 	}()
 	for {
@@ -272,6 +281,66 @@ func TestProduceBlock(t *testing.T) {
 	for _, bad := range []string{"43?include_payload=false&randao_reveal=0x12", "43?randao_reveal=" + reveal, "42?include_payload=false&randao_reveal=" + reveal} {
 		if response := f.post("/eth/v4/validator/blocks/" + bad); response.Code != 400 {
 			t.Errorf("%.40s: status %d, want 400: %.200s", bad, response.Code, response.Body)
+		}
+	}
+}
+
+func TestProduceBlockWithBid(t *testing.T) {
+	f := newFixture(t)
+	reveal := "0x"
+	for _, part := range f.chain.Reveal(43) {
+		reveal += fmt.Sprintf("%x", part)
+	}
+	path := "/eth/v4/validator/blocks/43?include_payload=true&randao_reveal=" + reveal
+	parent := f.blocks[len(f.blocks)-1]
+	epoch := uint64(parent.State.Slot) / f.config.SlotsPerEpoch
+	if err := f.node.Do(t.Context(), func(*validate.Checker) {
+		f.node.Receive("", &izar.SignedExecutionPayloadBid{Message: izar.ExecutionPayloadBid{
+			ParentBlockHash: parent.Envelope.Message.Payload.BlockHash, ParentBlockRoot: parent.Root, BlockHash: types.Hash32{0xb1},
+			PrevRandao: parent.State.RandaoMixes[epoch], Slot: 43, Value: 7,
+		}})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const text, ssz = "application/json", "application/octet-stream"
+	binary := func(least, boost byte) string {
+		return string([]byte{least, 7: 0, 8: boost, 15: 0, 16: 20, 19: 0})
+	}
+	// An entry with a URL of one byte, then one with none.
+	entry := "\x24\x00\x00\x00\x25\x00\x00\x00\x25\x00\x00\x00" + strings.Repeat("\x00", 24) + "u"
+	noURL := "\x24\x00\x00\x00\x24\x00\x00\x00\x24\x00\x00\x00" + strings.Repeat("\x00", 24)
+	for _, tt := range []struct {
+		name, media, body string
+		status            int
+		value             string
+	}{
+		{"the best", text, `{"min_bid":"7","builder_boost_factor":"100","builders":[]}`, 200, "7000000000"},
+		{"over the bid", text, `{"min_bid":"8","builder_boost_factor":"100","builders":[]}`, 200, "0"},
+		{"no builder", text, `{"min_bid":"0","builder_boost_factor":"0","builders":[]}`, 200, "0"},
+		{"SSZ", ssz, binary(7, 100), 200, "7000000000"},
+		{"SSZ over the bid", ssz, binary(8, 100), 200, "0"},
+		{"SSZ with a builder", ssz, binary(7, 100) + "\x04\x00\x00\x00" + entry, 200, "7000000000"},
+		{"SSZ with two builders", ssz, binary(7, 100) + "\x08\x00\x00\x00\x2d\x00\x00\x00" + entry + entry, 200, "7000000000"},
+		{"SSZ builder without a URL", ssz, binary(7, 100) + "\x04\x00\x00\x00" + noURL, 400, ""},
+		{"SSZ offsets that go back", ssz, binary(7, 100) + "\x08\x00\x00\x00\x07\x00\x00\x00" + entry, 400, ""},
+		{"SSZ with a short entry", ssz, binary(7, 100) + "\x04\x00\x00\x00" + entry[:20], 400, ""},
+		{"SSZ with junk", ssz, binary(7, 100) + "junk", 400, ""},
+		{"short SSZ", ssz, binary(7, 100)[:19], 400, ""},
+		{"no body", text, "", 400, ""},
+		{"no minimum", text, `{"builder_boost_factor":"0","builders":[]}`, 400, ""},
+		{"no builders", text, `{"min_bid":"0","builder_boost_factor":"0"}`, 400, ""},
+		{"a number", text, `{"min_bid":0,"builder_boost_factor":"0","builders":[]}`, 400, ""},
+	} {
+		response := f.postBody(path, tt.media, tt.body)
+		if response.Code != tt.status {
+			t.Errorf("%s: status %d, want %d: %.200s", tt.name, response.Code, tt.status, response.Body)
+		}
+		if tt.status != 200 {
+			continue
+		}
+		own := strconv.FormatBool(tt.value == "0")
+		if h := response.Header(); h.Get("Eth-Execution-Payload-Included") != own || h.Get("Eth-Execution-Payload-Value") != tt.value {
+			t.Errorf("%s: headers %v, want value %s", tt.name, h, tt.value)
 		}
 	}
 }

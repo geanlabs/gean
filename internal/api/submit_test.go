@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http/httptest"
 	"strings"
@@ -30,10 +31,13 @@ func (f *fixture) produced() (*izar.SignedBeaconBlock, *izar.SignedExecutionPayl
 	}
 	response := f.post("/eth/v4/validator/blocks/43?include_payload=false&randao_reveal=" + reveal)
 	block := new(izar.BeaconBlock)
-	text := strings.TrimSpace(response.Body.String())
-	start := strings.Index(text, `"data":`) + len(`"data":`)
-	if err := specjson.Unmarshal([]byte(text[start:strings.LastIndex(text, `,"version"`)]), block); err != nil {
-		f.t.Fatalf("%v in %.300s", err, text)
+	var answer struct{ Data json.RawMessage }
+	err := json.Unmarshal(response.Body.Bytes(), &answer)
+	if err == nil {
+		err = specjson.Unmarshal(answer.Data, block)
+	}
+	if err != nil {
+		f.t.Fatalf("%v in %.300s", err, response.Body)
 	}
 	root, err := f.config.SSZ().HashTreeRoot(block)
 	if err != nil {

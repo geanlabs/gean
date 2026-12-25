@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net/http"
 	"os"
 	"slices"
@@ -284,6 +285,10 @@ type BuiltPayload struct {
 	Payload  izar.ExecutionPayload
 	Requests izar.ExecutionRequests
 	Blobs    BlobsBundle
+	// Value is what the payload pays its fee recipient, in wei.
+	Value *big.Int
+	// OverrideBuilder is set if the client advises to take this payload whatever builders bid, as they seem to censor.
+	OverrideBuilder bool
 }
 
 // GetPayload returns the payload a ForkchoiceUpdated started, as far as it has been built.
@@ -292,6 +297,8 @@ type BuiltPayload struct {
 func (c *Client) GetPayload(ctx context.Context, id PayloadID) (*BuiltPayload, error) {
 	var result struct {
 		ExecutionPayload *payloadJSON `json:"executionPayload"`
+		BlockValue       *uint256     `json:"blockValue"`
+		OverrideBuilder  bool         `json:"shouldOverrideBuilder"`
 		BlobsBundle      struct {
 			Commitments []data `json:"commitments"`
 			Proofs      []data `json:"proofs"`
@@ -302,8 +309,8 @@ func (c *Client) GetPayload(ctx context.Context, id PayloadID) (*BuiltPayload, e
 	if err := c.call(ctx, getPayloadTimeout, "engine_getPayloadV6", &result, data(id[:])); err != nil {
 		return nil, err
 	}
-	if result.ExecutionPayload == nil {
-		return nil, errors.New("engine_getPayloadV6: no payload")
+	if result.ExecutionPayload == nil || result.BlockValue == nil {
+		return nil, errors.New("engine_getPayloadV6: no payload, or none with its value")
 	}
 	payload, err := result.ExecutionPayload.payload()
 	if err != nil {
@@ -313,7 +320,7 @@ func (c *Client) GetPayload(ctx context.Context, id PayloadID) (*BuiltPayload, e
 	if err != nil {
 		return nil, err
 	}
-	built := &BuiltPayload{Payload: *payload, Requests: *requests}
+	built := &BuiltPayload{Payload: *payload, Requests: *requests, Value: result.BlockValue.int(), OverrideBuilder: result.OverrideBuilder}
 	bundle := &result.BlobsBundle
 	if built.Blobs.Commitments, err = fixed[types.KZGCommitment](bundle.Commitments); err != nil {
 		return nil, fmt.Errorf("blob commitments: %w", err)
