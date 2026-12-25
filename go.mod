@@ -16,6 +16,7 @@ require (
 	github.com/pk910/dynamic-ssz v1.4.0
 	github.com/pk910/hashtree-bindings v0.2.6
 	github.com/prometheus/client_golang v1.25.0
+	github.com/supranational/blst v0.3.17
 	go.opentelemetry.io/proto/otlp v1.12.0
 	golang.org/x/crypto v0.62.0
 	golang.org/x/sync v0.25.0

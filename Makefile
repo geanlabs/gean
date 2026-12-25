@@ -31,9 +31,9 @@ test: ## Run unit tests
 spectest: ## Run the reference tests (make spec-tests, or GEAN_SPEC_TESTS_DIR)
 	go test -tags spectests ./testing/spectest/ -count=1 -v
 
-# The reference tests of the consensus-specs release pins.env names, one tarball per preset, each
-# checked against its pinned digest. A tarball holds every fork's tests; only
-# those that gean runs are unpacked.
+# The reference tests of the consensus-specs release pins.env names, one tarball per preset and one
+# for what no preset changes, each checked against its pinned digest. A tarball holds every fork's
+# tests; only those that gean runs are unpacked.
 SPEC_TESTS_STAMP := spectests/.commit-$(CONSENSUS_SPECS_COMMIT)
 SPEC_TESTS_URL := https://github.com/ethereum/consensus-specs/releases/download/$(CONSENSUS_SPECS_VERSION)
 
@@ -43,10 +43,13 @@ $(SPEC_TESTS_STAMP):
 	@rm -rf spectests.download
 	@mkdir spectests.download
 	curl --parallel --fail --silent --show-error --location --retry 3 \
-		$(foreach preset,minimal mainnet,--output spectests.download/$(preset).tar.gz $(SPEC_TESTS_URL)/$(preset).tar.gz)
+		$(foreach preset,general minimal mainnet,--output spectests.download/$(preset).tar.gz $(SPEC_TESTS_URL)/$(preset).tar.gz)
 	@cd spectests.download && printf '%s  %s\n' \
+		$(CONSENSUS_SPECS_GENERAL_SHA256) general.tar.gz \
 		$(CONSENSUS_SPECS_MINIMAL_SHA256) minimal.tar.gz \
 		$(CONSENSUS_SPECS_MAINNET_SHA256) mainnet.tar.gz | sha256sum --check --quiet
+	@tar -xzf spectests.download/general.tar.gz -C spectests.download tests/general/altair/bls
+	@rm spectests.download/general.tar.gz
 	@for preset in minimal mainnet; do \
 		tar -xzf spectests.download/$$preset.tar.gz -C spectests.download tests/$$preset/izar tests/$$preset/heze/ssz_static || exit 1; \
 		rm spectests.download/$$preset.tar.gz; \

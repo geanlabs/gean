@@ -14,10 +14,12 @@ import (
 
 // supported is what gean runs. A case with no handler here skips as not implemented.
 var supported = registry{
-	forks: []string{"heze", "izar"},
+	forks: []string{"altair", "heze", "izar"},
 	handlers: map[string]func(*testing.T, Case){
-		"ssz_static": sszStatic,
-		"fork":       upgrade,
+		"ssz_static":                    sszStatic,
+		"fork":                          upgrade,
+		"bls/eth_aggregate_pubkeys":     blsAggregatePubkeys,
+		"bls/eth_fast_aggregate_verify": blsFastAggregateVerify,
 		"epoch_processing/justification_and_finalization": processing(
 			transition.ProcessJustificationAndFinalization),
 		"epoch_processing/inactivity_updates":    processing(transition.ProcessInactivityUpdates),
