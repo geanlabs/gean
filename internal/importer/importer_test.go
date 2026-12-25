@@ -7,6 +7,7 @@ import (
 
 	"github.com/geanlabs/gean/internal/core/crypto/xmss"
 	"github.com/geanlabs/gean/internal/forkchoice"
+	"github.com/geanlabs/gean/internal/state"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
 )
@@ -38,6 +39,8 @@ func newImporter(t *testing.T) (i *Importer, first, tip types.Root) {
 		verify:           func(xmss.PublicKey, xmss.Message, xmss.Signature) error { return errSignature },
 		states:           map[types.Root]*izar.BeaconState{first: at(0), tip: at(1)},
 		checkpointStates: map[izar.Checkpoint]*izar.BeaconState{},
+		invalid:          map[types.Root]types.Slot{},
+		hasher:           state.NewHasher(c),
 	}
 	if i.forkChoice, err = forkchoice.New(c, first, &izar.BeaconBlock{}, at(0), i.checkpointState); err != nil {
 		t.Fatal(err)
@@ -90,5 +93,31 @@ func TestBlockSignatureComesFirst(t *testing.T) {
 	signed.Message.Slot, signed.Message.ProposerIndex = 9, 1
 	if err := i.OnBlock(signed); err == nil || errors.Is(err, errSignature) {
 		t.Errorf("err = %v, want the wrong proposer refused", err)
+	}
+}
+
+// Only a block that its proposer signed can be known to be invalid: anyone can send its root with
+// another signature.
+func TestInvalidBlockIsRemembered(t *testing.T) {
+	i, _, tip := newImporter(t)
+	signed := &izar.SignedBeaconBlock{Message: izar.BeaconBlock{Slot: 9, ParentRoot: tip}}
+	signed.Message.Body.SignedExecutionPayloadBid.Message.ParentBlockHash = types.Hash32{1}
+	root, err := i.config.SSZ().HashTreeRoot(&signed.Message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := i.OnBlock(signed); !errors.Is(err, errSignature) || i.Invalid(root) {
+		t.Fatalf("err = %v, invalid %t, want only its signature refused", err, i.Invalid(root))
+	}
+	i.verify = func(xmss.PublicKey, xmss.Message, xmss.Signature) error { return nil }
+	// The state here lacks what the transition needs, so it fails.
+	if err := i.OnBlock(signed); err == nil || !i.Invalid(root) {
+		t.Fatalf("err = %v, invalid %t, want an invalid block", err, i.Invalid(root))
+	}
+	child := &izar.SignedBeaconBlock{Message: izar.BeaconBlock{Slot: 10, ParentRoot: root}}
+	for name, block := range map[string]*izar.SignedBeaconBlock{"again": signed, "child": child} {
+		if err := i.OnBlock(block); !errors.Is(err, ErrInvalidBlock) {
+			t.Errorf("%s: err = %v, want %v", name, err, ErrInvalidBlock)
+		}
 	}
 }

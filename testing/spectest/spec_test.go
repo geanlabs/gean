@@ -7,7 +7,9 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/geanlabs/gean/internal/p2p/validate"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
+	"github.com/geanlabs/gean/internal/types/izar"
 )
 
 // supported is what gean runs. A case with no handler here skips as not implemented.
@@ -51,6 +53,33 @@ var supported = registry{
 		"fork_choice":                                  forkChoice,
 		"networking/get_custody_groups":                custodyGroups,
 		"networking/compute_columns_for_custody_group": custodyColumns,
+		"networking/gossip_beacon_block": gossip(func(v *validate.Checker, m *izar.SignedBeaconBlock, at arrival) (*validate.Pending, error) {
+			return v.BeaconBlock(m, at.timeMs)
+		}),
+		"networking/gossip_execution_payload_envelope": gossip(func(v *validate.Checker, m *izar.SignedExecutionPayloadEnvelope, _ arrival) (*validate.Pending, error) {
+			return v.ExecutionPayloadEnvelope(m)
+		}),
+		"networking/gossip_data_column_sidecar": gossip(func(v *validate.Checker, m *izar.DataColumnSidecar, at arrival) (*validate.Pending, error) {
+			return v.DataColumnSidecar(m, at.subnet, at.timeMs)
+		}),
+		"networking/gossip_beacon_attestation": gossip(func(v *validate.Checker, m *izar.SingleAttestation, at arrival) (*validate.Pending, error) {
+			return v.Attestation(m, at.subnet, at.timeMs)
+		}),
+		"networking/gossip_payload_attestation_message": gossip(func(v *validate.Checker, m *izar.PayloadAttestationMessage, at arrival) (*validate.Pending, error) {
+			return v.PayloadAttestationMessage(m, at.timeMs)
+		}),
+		"networking/gossip_execution_payload_bid": gossip(func(v *validate.Checker, m *izar.SignedExecutionPayloadBid, at arrival) (*validate.Pending, error) {
+			return v.ExecutionPayloadBid(m, at.timeMs)
+		}),
+		"networking/gossip_proposer_preferences": gossip(func(v *validate.Checker, m *izar.SignedProposerPreferences, at arrival) (*validate.Pending, error) {
+			return v.ProposerPreferences(m, at.timeMs)
+		}),
+		"networking/gossip_proposer_slashing": gossip(func(v *validate.Checker, m *izar.ProposerSlashing, _ arrival) (*validate.Pending, error) {
+			return v.ProposerSlashing(m)
+		}),
+		"networking/gossip_attester_slashing": gossip(func(v *validate.Checker, m *izar.AttesterSlashing, _ arrival) (*validate.Pending, error) {
+			return v.AttesterSlashing(m)
+		}),
 		"finality": blocks,
 		"random":   blocks,
 		"rewards":  rewards,
@@ -58,6 +87,7 @@ var supported = registry{
 	excluded: map[string]string{
 		"fork":       "gean starts at Izar and does not run the upgrade from Heze",
 		"transition": "gean starts at Izar and does not run the upgrade from Heze",
+		"networking/gossip_partial_data_column_sidecar": "gean does not take part in the partial column extension",
 	},
 }
 
