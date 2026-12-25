@@ -134,6 +134,8 @@ func (c *Chain) importBlock(signed *izar.SignedBeaconBlock, done func(error)) {
 func (c *Chain) addBlock(pending *importer.PendingBlock, err error, done []func(error)) {
 	c.advance()
 	if err = c.Importer.AddBlock(pending, err); err == nil {
+		block := &pending.Signed.Message
+		c.events.send(BlockEvent{block.Slot, pending.Root, block.Body.SignedExecutionPayloadBid.Message, c.view.Load().optimistic})
 		c.updateHead()
 	}
 	for _, f := range done {
@@ -225,6 +227,12 @@ func (c *Chain) finishPayload(root types.Root) {
 		return
 	}
 	err := c.Importer.OnPayloadStatus(p.signed, *p.status)
+	if err == nil {
+		payload := &p.signed.Message.Payload
+		c.events.send(PayloadEvent{
+			types.Slot(payload.SlotNumber), root, p.signed.Message.BuilderIndex, payload.BlockHash, p.status.Validity != execution.Valid,
+		})
+	}
 	c.updateHead()
 	c.endPayload(root, err)
 	if err == nil {

@@ -45,7 +45,9 @@ func (c *Chain) updateView() error {
 	for root := range store.Ancestors(head.Root) {
 		v.recent[root] = true
 	}
-	c.view.Store(v)
+	if before := c.view.Swap(v); before != nil {
+		c.tellChanges(before, v)
+	}
 	return nil
 }
 

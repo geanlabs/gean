@@ -177,6 +177,8 @@ func Run(ctx context.Context, cfg Config) (err error) {
 	defer cancel()
 	failed := httpapi.Serve(servers, &group)
 	defer func() {
+		// Streams of events end with the chain.
+		cancel()
 		for _, server := range servers {
 			server.Shutdown()
 		}

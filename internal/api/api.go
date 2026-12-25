@@ -99,6 +99,7 @@ func Handler(o Options) http.Handler {
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		fail(w, httpError{http.StatusNotFound, "no such endpoint"})
 	})
+	mux.HandleFunc("GET /eth/v1/events", a.events)
 	return mux
 }
 
