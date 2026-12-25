@@ -28,6 +28,16 @@ type MetaData struct {
 	CustodyGroupCount uint64
 }
 
+// metaDataV3 is MetaData as it was before Izar.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/p2p-interface.md#metadata
+type metaDataV3 struct {
+	SeqNumber         uint64
+	Attnets           [8]byte `ssz-type:"bitvector" ssz-bitsize:"64"`
+	Syncnets          [1]byte `ssz-type:"bitvector" ssz-bitsize:"4"`
+	CustodyGroupCount uint64
+}
+
 // GoodbyeReason is why a node disconnects.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/p2p-interface.md#goodbye-v1
@@ -81,12 +91,14 @@ var (
 	goodbyeProtocol  = protocol{"goodbye/1", fixedSize(8), false}
 	pingProtocol     = protocol{"ping/1", fixedSize(8), false}
 	metaDataProtocol = protocol{"metadata/4", fixedSize(0), false}
-	blocksByRange    = protocol{"beacon_blocks_by_range/2", fixedSize(24), true}
-	blocksByHead     = protocol{"beacon_blocks_by_head/1", fixedSize(40), true}
-	blocksByRoot     = protocol{"beacon_blocks_by_root/2", func(c *types.Config) int64 { return 32 * int64(c.MaxRequestBlocksDeneb) }, true}
-	envelopesByRange = protocol{"execution_payload_envelopes_by_range/1", fixedSize(16), true}
-	envelopesByRoot  = protocol{"execution_payload_envelopes_by_root/1", func(c *types.Config) int64 { return 32 * int64(c.MaxRequestPayloads) }, true}
-	columnsByRange   = protocol{"data_column_sidecars_by_range/1", fixedSize(20 + 8*da.NumberOfColumns), true}
+	// Some clients know no newer version, and leave a node that does not answer this one.
+	metaDataV3Protocol = protocol{"metadata/3", fixedSize(0), false}
+	blocksByRange      = protocol{"beacon_blocks_by_range/2", fixedSize(24), true}
+	blocksByHead       = protocol{"beacon_blocks_by_head/1", fixedSize(40), true}
+	blocksByRoot       = protocol{"beacon_blocks_by_root/2", func(c *types.Config) int64 { return 32 * int64(c.MaxRequestBlocksDeneb) }, true}
+	envelopesByRange   = protocol{"execution_payload_envelopes_by_range/1", fixedSize(16), true}
+	envelopesByRoot    = protocol{"execution_payload_envelopes_by_root/1", func(c *types.Config) int64 { return 32 * int64(c.MaxRequestPayloads) }, true}
+	columnsByRange     = protocol{"data_column_sidecars_by_range/1", fixedSize(20 + 8*da.NumberOfColumns), true}
 	// An identifier is an offset, a root, and the offset and items of its columns.
 	columnsByRoot = protocol{"data_column_sidecars_by_root/1", func(c *types.Config) int64 {
 		return int64(c.MaxRequestBlocksDeneb) * (4 + 32 + 4 + 8*da.NumberOfColumns)
