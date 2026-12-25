@@ -58,16 +58,6 @@ func Verify(keys []*PublicKey, message [32]byte, signature [96]byte) error {
 	return nil
 }
 
-// VerifySyncAggregate is Verify, but takes the point at infinity as the signature of no keys.
-//
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/bls.md#eth_fast_aggregate_verify
-func VerifySyncAggregate(keys []*PublicKey, message [32]byte, signature [96]byte) error {
-	if len(keys) == 0 && signature == [96]byte{0xc0} {
-		return nil
-	}
-	return Verify(keys, message, signature)
-}
-
 func points(keys []*PublicKey) []*blst.P1Affine {
 	points := make([]*blst.P1Affine, len(keys))
 	for i, k := range keys {

@@ -41,15 +41,40 @@ var supported = registry{
 			"epoch_processing/participation_flag_updates":     processing(heze.ProcessParticipationFlagUpdates),
 			"epoch_processing/sync_committee_updates":         processing(heze.ProcessSyncCommitteeUpdates),
 			"epoch_processing/proposer_lookahead":             processing(heze.ProcessProposerLookahead),
-			"epoch_processing/ptc_window":                     processing(heze.ProcessPTCWindow),
-			"sanity/slots": slots(func(c *types.Config, s *hezetypes.BeaconState, count types.Slot) error {
-				return heze.ProcessSlots(c, state.NewHezeHasher(c), s, s.Slot+count)
+			"epoch_processing/ptc_window": processing(func(c *types.Config, s *hezetypes.BeaconState) error {
+				return heze.ProcessPTCWindow(c, new(heze.CommitteeCache), s)
 			}),
-			"rewards": rewards(heze.GetFlagIndexDeltas, heze.GetInactivityPenaltyDeltas),
+			"sanity/slots": slots(func(c *types.Config, s *hezetypes.BeaconState, count types.Slot) error {
+				return heze.ProcessSlots(c, state.NewHezeHasher(c), new(heze.CommitteeCache), s, s.Slot+count)
+			}),
+			"operations/attestation":                       hezeAttestation,
+			"operations/withdrawals":                       processing(heze.ProcessWithdrawals),
+			"operations/block_header":                      hezeOperation("block.ssz_snappy", (*heze.BlockProcessor).ProcessBlockHeader),
+			"operations/proposer_slashing":                 hezeOperation("proposer_slashing.ssz_snappy", (*heze.BlockProcessor).ProcessProposerSlashing),
+			"operations/attester_slashing":                 hezeOperation("attester_slashing.ssz_snappy", (*heze.BlockProcessor).ProcessAttesterSlashing),
+			"operations/voluntary_exit":                    hezeOperation("voluntary_exit.ssz_snappy", (*heze.BlockProcessor).ProcessVoluntaryExit),
+			"operations/voluntary_exit_churn":              hezeOperation("voluntary_exit.ssz_snappy", (*heze.BlockProcessor).ProcessVoluntaryExit),
+			"operations/bls_to_execution_change":           hezeOperation("address_change.ssz_snappy", (*heze.BlockProcessor).ProcessBLSToExecutionChange),
+			"operations/payload_attestation":               hezeOperation("payload_attestation.ssz_snappy", (*heze.BlockProcessor).ProcessPayloadAttestation),
+			"operations/sync_aggregate":                    hezeOperation("sync_aggregate.ssz_snappy", (*heze.BlockProcessor).ProcessSyncAggregate),
+			"operations/execution_payload_bid":             hezeOperation("execution_payload_bid.ssz_snappy", (*heze.BlockProcessor).ProcessExecutionPayloadBid),
+			"operations/parent_execution_payload":          hezeOperation("block.ssz_snappy", (*heze.BlockProcessor).ProcessParentExecutionPayload),
+			"operations/deposit_request":                   hezeOperation("deposit_request.ssz_snappy", (*heze.BlockProcessor).ProcessDepositRequest),
+			"operations/withdrawal_request":                hezeOperation("withdrawal_request.ssz_snappy", (*heze.BlockProcessor).ProcessWithdrawalRequest),
+			"operations/consolidation_request":             hezeOperation("consolidation_request.ssz_snappy", (*heze.BlockProcessor).ProcessConsolidationRequest),
+			"operations/builder_deposit_request":           hezeOperation("builder_deposit_request.ssz_snappy", (*heze.BlockProcessor).ProcessBuilderDepositRequest),
+			"operations/builder_exit_request":              hezeOperation("builder_exit_request.ssz_snappy", (*heze.BlockProcessor).ProcessBuilderExitRequest),
+			"operations/validator_pq_registration_request": hezeOperation("validator_pq_registration_request.ssz_snappy", (*heze.BlockProcessor).ProcessValidatorPQRegistrationRequest),
+			"operations/builder_pq_registration_request":   hezeOperation("builder_pq_registration_request.ssz_snappy", (*heze.BlockProcessor).ProcessBuilderPQRegistrationRequest),
+			"sanity/blocks":                                blocks(hezeBlocks),
+			"finality":                                     blocks(hezeBlocks),
+			"random":                                       blocks(hezeBlocks),
+			"rewards":                                      rewards(heze.GetFlagIndexDeltas, heze.GetInactivityPenaltyDeltas),
 		},
 		"izar": {
 			"ssz_static": sszStatic,
 			"fork":       upgrade,
+			"transition": transitionToIzar,
 			"epoch_processing/justification_and_finalization": processing(
 				transition.ProcessJustificationAndFinalization),
 			"epoch_processing/inactivity_updates":    processing(transition.ProcessInactivityUpdates),
@@ -81,7 +106,7 @@ var supported = registry{
 			"operations/consolidation_request":             operation("consolidation_request.ssz_snappy", transition.ProcessConsolidationRequest),
 			"operations/builder_deposit_request":           operation("builder_deposit_request.ssz_snappy", transition.ProcessBuilderDepositRequest),
 			"operations/builder_exit_request":              operation("builder_exit_request.ssz_snappy", transition.ProcessBuilderExitRequest),
-			"sanity/blocks":                                blocks,
+			"sanity/blocks":                                blocks(izarBlocks),
 			"sanity/slots": slots(func(c *types.Config, s *izar.BeaconState, count types.Slot) error {
 				return transition.ProcessSlots(c, state.NewHasher(c), s, s.Slot+count)
 			}),
@@ -115,12 +140,11 @@ var supported = registry{
 			"networking/gossip_attester_slashing": gossip(func(v *validate.Checker, m *izar.AttesterSlashing, _ arrival) (*validate.Pending, error) {
 				return v.AttesterSlashing(m)
 			}),
-			"finality": blocks,
-			"random":   blocks,
+			"finality": blocks(izarBlocks),
+			"random":   blocks(izarBlocks),
 			"rewards":  rewards(transition.GetFlagIndexDeltas, transition.GetInactivityPenaltyDeltas),
 		}},
 	excluded: map[string]string{
-		"transition": "gean does not run Heze's state transition yet",
 		"networking/gossip_partial_data_column_sidecar": "gean does not take part in the partial column extension",
 	},
 }

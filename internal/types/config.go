@@ -340,6 +340,11 @@ func (c *Config) ForkVersion(fork Fork) Version {
 	return c.forks[fork].version
 }
 
+// ForkEpoch is the epoch in which the network starts fork.
+func (c *Config) ForkEpoch(fork Fork) Epoch {
+	return c.forks[fork].epoch
+}
+
 // MinEpochsForBlockRequests returns how many epochs back a node must serve blocks and payloads.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#modified-compute_min_epochs_for_block_requests

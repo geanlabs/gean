@@ -25,7 +25,7 @@ var participationFlagWeights = [...]types.Gwei{14, 26, 14}
 const weightDenominator = 64
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/heze/beacon-chain.md#modified-process_epoch
-func processEpoch(c *types.Config, s *heze.BeaconState) error {
+func processEpoch(c *types.Config, cache *CommitteeCache, s *heze.BeaconState) error {
 	for _, step := range []func(*types.Config, *heze.BeaconState) error{
 		ProcessJustificationAndFinalization,
 		ProcessInactivityUpdates,
@@ -42,7 +42,7 @@ func processEpoch(c *types.Config, s *heze.BeaconState) error {
 		ProcessParticipationFlagUpdates,
 		ProcessSyncCommitteeUpdates,
 		ProcessProposerLookahead,
-		ProcessPTCWindow,
+		func(c *types.Config, s *heze.BeaconState) error { return ProcessPTCWindow(c, cache, s) },
 	} {
 		if err := step(c, s); err != nil {
 			return err
@@ -400,7 +400,8 @@ func addDepositedValidator(c *types.Config, s *heze.BeaconState, deposit *izar.P
 	if deposit.WithdrawalCredentials[0] == blsWithdrawalPrefix {
 		return false, nil
 	}
-	valid, err := isValidDepositSignature(c, deposit)
+	message := heze.DepositMessage{Pubkey: deposit.Pubkey, WithdrawalCredentials: deposit.WithdrawalCredentials, Amount: deposit.Amount}
+	valid, err := isValidDepositSignature(c, domainDeposit, &message, deposit.Signature)
 	if err != nil || !valid {
 		return false, err
 	}
@@ -417,36 +418,25 @@ func addDepositedValidator(c *types.Config, s *heze.BeaconState, deposit *izar.P
 	return true, nil
 }
 
+// isValidDepositSignature takes the domain type of validators' or of builders' deposits.
+//
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#new-is_valid_deposit_signature
-func isValidDepositSignature(c *types.Config, deposit *izar.PendingDeposit) (bool, error) {
-	key, err := bls.ParsePublicKey(deposit.Pubkey)
+func isValidDepositSignature(c *types.Config, domainType [4]byte, message *heze.DepositMessage, signature types.BLSSignature) (bool, error) {
+	key, err := bls.ParsePublicKey(message.Pubkey)
 	if err != nil {
 		return false, nil
 	}
-	root, err := depositSigningRoot(c, deposit)
+	root, err := depositSigningRoot(c, domainType, message)
 	if err != nil {
 		return false, err
 	}
-	return bls.Verify([]*bls.PublicKey{key}, root, deposit.Signature) == nil, nil
+	return bls.Verify([]*bls.PublicKey{key}, root, signature) == nil, nil
 }
 
-// depositSigningRoot returns what the signature of a deposit is of.
-func depositSigningRoot(c *types.Config, deposit *izar.PendingDeposit) (types.Root, error) {
-	message := heze.DepositMessage{Pubkey: deposit.Pubkey, WithdrawalCredentials: deposit.WithdrawalCredentials, Amount: deposit.Amount}
-	// A deposit is valid in every fork, so its domain is of the first.
-	domain := transition.ComputeDomain(domainDeposit, c.ForkVersion(types.Phase0), types.Root{})
-	return computeSigningRoot(c, &message, domain)
-}
-
-// computeSigningRoot takes a pointer to the object's container.
-//
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#compute_signing_root
-func computeSigningRoot(c *types.Config, object any, domain types.Domain) (types.Root, error) {
-	root, err := c.SSZ().HashTreeRoot(object)
-	if err != nil {
-		return types.Root{}, err
-	}
-	return c.SSZ().HashTreeRoot(&izar.SigningData{ObjectRoot: root, Domain: domain})
+// depositSigningRoot returns what the signature of a deposit is of. A deposit is valid in every fork, so its domain is
+// of the first.
+func depositSigningRoot(c *types.Config, domainType [4]byte, message *heze.DepositMessage) (types.Root, error) {
+	return computeSigningRoot(c, message, transition.ComputeDomain(domainType, c.ForkVersion(types.Phase0), types.Root{}))
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#new-process_pending_consolidations
@@ -595,10 +585,10 @@ func ProcessProposerLookahead(c *types.Config, s *heze.BeaconState) error {
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-process_ptc_window
-func ProcessPTCWindow(c *types.Config, s *heze.BeaconState) error {
+func ProcessPTCWindow(c *types.Config, cache *CommitteeCache, s *heze.BeaconState) error {
 	epoch := getCurrentEpoch(c, s) + types.Epoch(c.MinSeedLookahead) + 1
 	last := s.PTCWindow[copy(s.PTCWindow, s.PTCWindow[c.SlotsPerEpoch:]):]
-	cs, start := newCommittees(c, s, epoch), computeStartSlotAtEpoch(c, epoch)
+	cs, start := cache.get(c, s, epoch), computeStartSlotAtEpoch(c, epoch)
 	for i := range last {
 		var err error
 		if last[i], err = computePTC(c, s, cs, start+types.Slot(i)); err != nil {

@@ -113,7 +113,7 @@ func TestPendingDepositNeedsSignature(t *testing.T) {
 	secret := blst.KeyGen(slices.Repeat([]byte{7}, 32))
 	deposit := izar.PendingDeposit{Pubkey: [48]byte(new(blst.P1Affine).From(secret).Compress()), WithdrawalCredentials: [32]byte{compoundingWithdrawalPrefix}, Amount: 32 * eth}
 	sign := func(d izar.PendingDeposit) izar.PendingDeposit {
-		root, err := depositSigningRoot(c, &d)
+		root, err := depositSigningRoot(c, domainDeposit, &heze.DepositMessage{Pubkey: d.Pubkey, WithdrawalCredentials: d.WithdrawalCredentials, Amount: d.Amount})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -170,7 +170,7 @@ func TestCommitteeCount(t *testing.T) {
 		for i := range s.Validators {
 			s.Validators[i].ExitEpoch = types.FarFutureEpoch
 		}
-		if got := newCommittees(c, s, 1).perSlot; got != want {
+		if got := new(CommitteeCache).get(c, s, 1).perSlot; got != want {
 			t.Errorf("%d validators: %d committees, want %d", count, got, want)
 		}
 	}
