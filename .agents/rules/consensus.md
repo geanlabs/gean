@@ -7,7 +7,6 @@ paths:
   - "internal/importer/**"
   - "internal/da/**"
   - "internal/store/**"
-  - "internal/core/protoarray/**"
 ---
 
 # Consensus
@@ -21,6 +20,6 @@ paths:
   out-of-order messages, unknown parent or target roots. Each is accepted or rejected exactly as
   the spec does.
 - **Layering.** `state`, `transition` and `forkchoice` import from gean only core, `types`,
-  `crypto` and each other; `make lint` enforces this. `core/protoarray` knows nothing of
-  a chain's rules, and forks are subpackages, as `AGENTS.md`'s layout describes.
+  `crypto` and each other; `make lint` enforces this. Forks are
+  subpackages, as `AGENTS.md`'s layout describes.
 - **Review.** A consensus change gets both the `review` and the `spec-review` skills.

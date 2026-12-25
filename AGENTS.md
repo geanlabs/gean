@@ -10,12 +10,12 @@ gean is an Ethereum consensus client in Go, becoming a client for the post-quant
 ```
 cmd/gean/              CLI: subcommands and flags
 internal/core/         chain-agnostic: clock, crypto/xmss (leanVM bindings), httpapi, lifecycle,
-                       logger, p2p, pending, protoarray, storage
+                       logger, p2p, pending, storage
 internal/crypto/       vrf, keys, kzg
 internal/types/        config, presets, the fork table, containers
 internal/state/        the beacon state
 internal/transition/   slot, epoch and block processing
-internal/forkchoice/   fork choice over core/protoarray
+internal/forkchoice/   fork choice
 internal/store/        the chain's tables on core/storage
 internal/execution/    the Engine API client
 internal/da/           data availability: PeerDAS columns and sampling
@@ -42,7 +42,7 @@ make fmt              # gofmt
 make loc              # lines of code per package; BASE=origin/main compares
 make spec-tests       # download the reference tests for the pin
 make spectest         # run them
-go test ./internal/core/protoarray/ -run TestName -count=1   # one test
+go test ./internal/forkchoice/ -run TestName -count=1   # one test
 ```
 
 ## Rules
