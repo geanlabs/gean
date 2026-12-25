@@ -113,6 +113,7 @@ jobs:
         with:
           path: spectests
           key: ${{ steps.cache.outputs.cache-primary-key }}
+      - run: make spec-links
       - run: make spectest
         env:
           GEAN_REQUIRE_SPEC_TESTS: "1"

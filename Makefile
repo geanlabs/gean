@@ -1,4 +1,4 @@
-.PHONY: build clean docker-build fmt generate help lint loc presets spec-tests spectest test
+.PHONY: build clean docker-build fmt generate help lint loc presets spec-links spec-tests spectest test
 
 include pins.env
 
@@ -54,6 +54,16 @@ $(SPEC_TESTS_STAMP):
 	mv spectests.download/tests spectests
 	rm -rf spectests.download
 	touch $@
+
+SPECS_DIR := specs/consensus-specs-$(CONSENSUS_SPECS_COMMIT)
+
+spec-links: ## Check that links into the consensus specs lead somewhere
+	@mkdir -p specs
+	curl --fail --silent --show-error --location --retry 3 --output specs/$(CONSENSUS_SPECS_COMMIT).tar.gz \
+		https://github.com/ethereum/consensus-specs/archive/$(CONSENSUS_SPECS_COMMIT).tar.gz
+	tar -xzf specs/$(CONSENSUS_SPECS_COMMIT).tar.gz -C specs
+	GEAN_SPECS_DIR=$(CURDIR)/$(SPECS_DIR) CONSENSUS_SPECS_COMMIT=$(CONSENSUS_SPECS_COMMIT) \
+		go test ./testing/speclinks -count=1 -v
 
 ##@ Code
 

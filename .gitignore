@@ -8,3 +8,6 @@ bin/
 # make spec-tests's reference tests and its download directory
 spectests/
 spectests.download/
+
+# The specs that make spec-links downloads
+/specs/
