@@ -78,7 +78,7 @@ network_params:
   # This makes the package give clients their post-quantum flags and keys. The chain itself starts with Izar.
   pq_fork_epoch: 0
   # Every validator client derives its keys first, all on one machine.
-  genesis_delay: 360
+  genesis_delay: 480
   withdrawal_type: "0x02"
   # The keys that are published for the package's own mnemonic are of an older leanVM.
   preregistered_validator_keys_mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
