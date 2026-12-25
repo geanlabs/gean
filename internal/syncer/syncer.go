@@ -22,6 +22,7 @@ import (
 	"github.com/geanlabs/gean/internal/p2p/validate"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 const (
@@ -195,7 +196,7 @@ func (s *Syncer) connected(id peer.ID) bool {
 
 // importWithAncestors imports a block and those before it that are missing.
 func (s *Syncer) importWithAncestors(id peer.ID, root types.Root) error {
-	var blocks []*izar.SignedBeaconBlock
+	var blocks []*versioned.Block
 	for {
 		known, err := s.chain.Has(s.ctx, root)
 		if err != nil {
@@ -215,7 +216,7 @@ func (s *Syncer) importWithAncestors(id peer.ID, root types.Root) error {
 			return fmt.Errorf("peer lacks block %x", root)
 		}
 		blocks = append(blocks, got[0])
-		root = got[0].Message.ParentRoot
+		root = got[0].Header().ParentRoot
 	}
 	slices.Reverse(blocks)
 	return s.importBlocks(id, blocks, nil)
@@ -235,18 +236,18 @@ func (s *Syncer) importPayloadOf(id peer.ID, root types.Root) error {
 
 // parts are the payloads and columns of blocks.
 type parts struct {
-	envelopes map[types.Root]*izar.SignedExecutionPayloadEnvelope
+	envelopes map[types.Root]*versioned.Envelope
 	columns   map[types.Root][]*izar.DataColumnSidecar
 }
 
 // importBlocks imports blocks that follow each other, with their payloads. What of comes without is
 // fetched if the next block needs it.
-func (s *Syncer) importBlocks(id peer.ID, blocks []*izar.SignedBeaconBlock, with *parts) error {
+func (s *Syncer) importBlocks(id peer.ID, blocks []*versioned.Block, with *parts) error {
 	for _, block := range blocks {
 		err := s.chain.ImportBlock(s.ctx, block)
 		if errors.Is(err, forkchoice.ErrUnknownPayload) {
-			if err = s.importPayloadOf(id, block.Message.ParentRoot); err != nil {
-				return fmt.Errorf("payload of the block before slot %d: %w", block.Message.Slot, err)
+			if err = s.importPayloadOf(id, block.Header().ParentRoot); err != nil {
+				return fmt.Errorf("payload of the block before slot %d: %w", block.Slot(), err)
 			}
 			err = s.chain.ImportBlock(s.ctx, block)
 		}
@@ -256,13 +257,13 @@ func (s *Syncer) importBlocks(id peer.ID, blocks []*izar.SignedBeaconBlock, with
 		if with == nil {
 			continue
 		}
-		root, err := s.config.SSZ().HashTreeRoot(&block.Message)
+		root, err := s.config.SSZ().HashTreeRoot(block.Message())
 		if err != nil {
 			return err
 		}
 		if envelope := with.envelopes[root]; envelope != nil {
 			if err := s.importPayload(envelope, with.columns[root]); err != nil {
-				return fmt.Errorf("payload of slot %d: %w", block.Message.Slot, err)
+				return fmt.Errorf("payload of slot %d: %w", block.Slot(), err)
 			}
 		}
 	}
@@ -270,8 +271,8 @@ func (s *Syncer) importBlocks(id peer.ID, blocks []*izar.SignedBeaconBlock, with
 }
 
 // blame makes the error of a block that no honest peer sends one of a bad response.
-func (s *Syncer) blame(block *izar.SignedBeaconBlock, err error) error {
-	root, hashErr := s.config.SSZ().HashTreeRoot(&block.Message)
+func (s *Syncer) blame(block *versioned.Block, err error) error {
+	root, hashErr := s.config.SSZ().HashTreeRoot(block.Message())
 	if hashErr != nil {
 		return hashErr
 	}
@@ -280,13 +281,13 @@ func (s *Syncer) blame(block *izar.SignedBeaconBlock, err error) error {
 		return doErr
 	}
 	if invalid {
-		return fmt.Errorf("%w: block of slot %d: %w", p2p.ErrBadResponse, block.Message.Slot, err)
+		return fmt.Errorf("%w: block of slot %d: %w", p2p.ErrBadResponse, block.Slot(), err)
 	}
-	return fmt.Errorf("block of slot %d: %w", block.Message.Slot, err)
+	return fmt.Errorf("block of slot %d: %w", block.Slot(), err)
 }
 
 // importPayload imports a payload once it has its columns, of which some may be here.
-func (s *Syncer) importPayload(envelope *izar.SignedExecutionPayloadEnvelope, columns []*izar.DataColumnSidecar) error {
+func (s *Syncer) importPayload(envelope *versioned.Envelope, columns []*izar.DataColumnSidecar) error {
 	if err := s.chain.AddColumns(s.ctx, columns); err != nil {
 		return err
 	}

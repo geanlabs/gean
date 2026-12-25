@@ -141,8 +141,8 @@ func (n *node) connect(others ...*node) {
 func (n *node) importAll(blocks ...*testchain.Block) {
 	n.t.Helper()
 	for _, b := range blocks {
-		if err := errors.Join(n.chain.ImportBlock(n.t.Context(), b.Signed), n.chain.AddColumns(n.t.Context(), b.Columns),
-			n.chain.ImportPayload(n.t.Context(), b.Envelope)); err != nil {
+		if err := errors.Join(n.chain.ImportBlock(n.t.Context(), &versioned.Block{Izar: b.Signed}), n.chain.AddColumns(n.t.Context(), b.Columns),
+			n.chain.ImportPayload(n.t.Context(), &versioned.Envelope{Izar: b.Envelope})); err != nil {
 			n.t.Fatal(err)
 		}
 	}

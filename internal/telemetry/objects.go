@@ -15,7 +15,10 @@ import (
 	"github.com/geanlabs/gean/internal/core/p2p/gossip"
 	"github.com/geanlabs/gean/internal/p2p/validate"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/gloas"
+	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 const (
@@ -101,16 +104,37 @@ type envelopeObject struct {
 // object returns the kind of a block or envelope, what it says it is, and a key for it. The kind is empty for
 // messages that are not measured. The root is of a block, if it is known.
 func object(signed any, root any) (kind string, described, key any) {
-	switch m := signed.(type) {
-	case *izar.SignedBeaconBlock:
-		return blockKind, blockObject{blockKind, m.Message.Slot, root, m.Message.ProposerIndex}, weak.Make(m)
-	case *izar.SignedExecutionPayloadEnvelope:
+	if b := versioned.BlockOf(signed); b != nil {
+		header := b.Header()
+		return blockKind, blockObject{blockKind, header.Slot, root, header.ProposerIndex}, weakly(signed)
+	}
+	if e := versioned.EnvelopeOf(signed); e != nil {
+		m := e.Message()
 		return envelopeKind, envelopeObject{
-			envelopeKind, m.Message.Payload.SlotNumber, hexString(m.Message.BeaconBlockRoot[:]),
-			strconv.FormatUint(uint64(m.Message.BuilderIndex), 10), hexString(m.Message.Payload.BlockHash[:]), notExposed,
-		}, weak.Make(m)
+			envelopeKind, m.Payload.SlotNumber, hexString(m.BeaconBlockRoot[:]),
+			strconv.FormatUint(uint64(m.BuilderIndex), 10), hexString(m.Payload.BlockHash[:]), notExposed,
+		}, weakly(signed)
 	}
 	return "", nil, nil
+}
+
+// weakly returns a key for a block or envelope that does not keep it in memory.
+func weakly(signed any) any {
+	switch m := signed.(type) {
+	case *gloas.SignedBeaconBlock:
+		return weak.Make(m)
+	case *heze.SignedBeaconBlock:
+		return weak.Make(m)
+	case *izar.SignedBeaconBlock:
+		return weak.Make(m)
+	case *gloas.SignedExecutionPayloadEnvelope:
+		return weak.Make(m)
+	case *heze.SignedExecutionPayloadEnvelope:
+		return weak.Make(m)
+	case *izar.SignedExecutionPayloadEnvelope:
+		return weak.Make(m)
+	}
+	return nil
 }
 
 func hexString(data []byte) string { return fmt.Sprintf("0x%x", data) }
@@ -491,13 +515,12 @@ func (p *Publication) close(now time.Time, result publicationResult, cause strin
 		var root types.Root
 		var described any = notExposed
 		var err error
-		switch m := p.signed.(type) {
-		case *izar.SignedBeaconBlock:
-			if root, err = r.options.Config.SSZ().HashTreeRoot(&m.Message); err == nil {
+		if b := versioned.BlockOf(p.signed); b != nil {
+			if root, err = r.options.Config.SSZ().HashTreeRoot(b.Message()); err == nil {
 				described = hexString(root[:])
 			}
-		case *izar.SignedExecutionPayloadEnvelope:
-			root = m.Message.BeaconBlockRoot
+		} else if e := versioned.EnvelopeOf(p.signed); e != nil {
+			root = e.Message().BeaconBlockRoot
 		}
 		_, record.Object, _ = object(p.signed, described)
 		r.mu.Lock()
@@ -555,20 +578,21 @@ func (r *Recorder) Failed(signed any, root types.Root, stage Stage, invalid bool
 }
 
 // Executed records what the execution client said of a payload, in its words, or that it did not answer.
-func (r *Recorder) Executed(signed *izar.SignedExecutionPayloadEnvelope, status string, err error) {
+func (r *Recorder) Executed(envelope *versioned.Envelope, status string, err error) {
+	signed, root := envelope.Value(), envelope.Message().BeaconBlockRoot
 	switch {
 	case errors.Is(err, context.Canceled):
-		r.stage(signed, signed.Message.BeaconBlockRoot, Execution, "cancelled", "cancelled")
+		r.stage(signed, root, Execution, "cancelled", "cancelled")
 	case errors.Is(err, context.DeadlineExceeded):
-		r.stage(signed, signed.Message.BeaconBlockRoot, Execution, "error", "timeout")
+		r.stage(signed, root, Execution, "error", "timeout")
 	case err != nil:
-		r.stage(signed, signed.Message.BeaconBlockRoot, Execution, "error", "rpc_error")
+		r.stage(signed, root, Execution, "error", "rpc_error")
 	case status == "INVALID":
-		r.stage(signed, signed.Message.BeaconBlockRoot, Execution, "invalid", "invalid_object")
+		r.stage(signed, root, Execution, "invalid", "invalid_object")
 	case status == "INVALID_BLOCK_HASH":
-		r.stage(signed, signed.Message.BeaconBlockRoot, Execution, "invalid", "invalid_block_hash")
+		r.stage(signed, root, Execution, "invalid", "invalid_block_hash")
 	default:
-		r.stage(signed, signed.Message.BeaconBlockRoot, Execution, strings.ToLower(status), "none")
+		r.stage(signed, root, Execution, strings.ToLower(status), "none")
 	}
 }
 

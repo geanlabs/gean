@@ -1,7 +1,9 @@
 package heze
 
 import (
+	"bytes"
 	"crypto/sha256"
+	"os"
 	"slices"
 	"testing"
 
@@ -182,6 +184,30 @@ func TestPayloadAttestationBeforeGloas(t *testing.T) {
 	a.Data.Slot = s.Slot - 1
 	if err := p.ProcessPayloadAttestation(a); err == nil {
 		t.Error("a payload attestation is valid before there was a committee")
+	}
+}
+
+// A network may go from Fulu to Heze.
+func TestPTCWithoutGloas(t *testing.T) {
+	data, err := os.ReadFile("../../../testing/spectest/configs/minimal.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fork := range []string{"ALTAIR", "BELLATRIX", "CAPELLA", "DENEB", "ELECTRA", "FULU", "HEZE"} {
+		key := "\n" + fork + "_FORK_EPOCH: "
+		data = bytes.Replace(data, []byte(key+"18446744073709551615"), []byte(key+"0"), 1)
+	}
+	c, err := types.ParseConfig(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fork := c.ForkAt(4); fork != types.Heze || c.ForkEpoch(types.Gloas) != types.FarFutureEpoch {
+		t.Fatalf("epoch 4 is of %s", fork)
+	}
+	s := blockState(c, 4, 4)
+	s.PTCWindow = slices.Repeat([][]types.ValidatorIndex{make([]types.ValidatorIndex, c.PTCSize)}, int(3*c.SlotsPerEpoch))
+	if _, ok := PTC(c, s, s.Slot); !ok {
+		t.Error("no committee")
 	}
 }
 
