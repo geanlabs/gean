@@ -100,6 +100,9 @@ type Config struct {
 	MaxRequestBlocksDeneb                     uint64
 	MaxRequestPayloads                        uint64
 	MinEpochsForDataColumnSidecarsRequests    Epoch
+
+	// AttesterSlashingsDisabledEpoch is FarFutureEpoch on a network that does not set it.
+	AttesterSlashingsDisabledEpoch Epoch
 }
 
 type scheduledFork struct {
@@ -237,6 +240,13 @@ func ParseConfig(data []byte) (*Config, error) {
 		c.AttestationSubnetCountIzar == 0 || c.MinTransactionGas == 0 {
 		return nil, errors.New("config: NUMBER_OF_CUSTODY_GROUPS, DATA_COLUMN_SIDECAR_SUBNET_COUNT, " +
 			"BALANCE_PER_ADDITIONAL_CUSTODY_GROUP, ATTESTATION_SUBNET_COUNT_IZAR and MIN_TRANSACTION_GAS cannot be 0")
+	}
+	c.AttesterSlashingsDisabledEpoch = FarFutureEpoch
+	const disabled = "ATTESTER_SLASHINGS_DISABLED_EPOCH"
+	if _, ok := raw[disabled]; ok {
+		if err := raw.decode(disabled, &c.AttesterSlashingsDisabledEpoch); err != nil {
+			return nil, err
+		}
 	}
 	// An unscheduled fork is skipped in the order check, as a devnet may leave out a fork
 	// between two it runs.

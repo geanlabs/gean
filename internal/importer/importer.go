@@ -111,8 +111,11 @@ func start(c *types.Config, st *store.Store, root types.Root, block *izar.Beacon
 		requests:         map[types.Root]*izar.ExecutionRequests{},
 		invalid:          map[types.Root]types.Slot{},
 	}
-	var err error
-	i.forkChoice, err = forkchoice.New(c, root, block, anchor, i.checkpointState)
+	post, err := settled(c, anchor, block.Slot)
+	if err != nil {
+		return nil, err
+	}
+	i.forkChoice, err = forkchoice.New(c, anchor.GenesisTime, anchor.Slot, root, *forkChoiceBlock(block), *post, i.votersAt)
 	if err != nil {
 		return nil, err
 	}
@@ -333,7 +336,7 @@ func (i *Importer) CheckBlock(signed *izar.SignedBeaconBlock) (*PendingBlock, er
 		return nil, fmt.Errorf("%w %x or its parent", ErrInvalidBlock, root)
 	}
 	// This also refuses a block from the future, which the transition would run every slot up to.
-	if err := i.forkChoice.CheckBlock(root, block); err != nil {
+	if err := i.forkChoice.CheckBlock(root, forkChoiceBlock(block)); err != nil {
 		if errors.Is(err, forkchoice.ErrKnownBlock) {
 			return nil, nil
 		}
@@ -398,10 +401,14 @@ func (i *Importer) AddBlock(p *PendingBlock, err error) error {
 		return err
 	}
 	// The chain may have moved on during the transition.
-	if err := i.forkChoice.CheckBlock(root, block); err != nil {
+	if err := i.forkChoice.CheckBlock(root, forkChoiceBlock(block)); err != nil {
 		if errors.Is(err, forkchoice.ErrKnownBlock) {
 			return nil
 		}
+		return err
+	}
+	forkChoicePost, err := postState(i.config, p.post, block.Slot)
+	if err != nil {
 		return err
 	}
 	// The block is stored first, as those on it cannot be replayed without it. The first state of an
@@ -416,7 +423,7 @@ func (i *Importer) AddBlock(p *PendingBlock, err error) error {
 		}
 	}
 	i.states[root] = p.post
-	if err := i.forkChoice.AddBlock(root, block, p.post); err != nil {
+	if err := i.forkChoice.AddBlock(root, forkChoiceBlock(block), forkChoicePost); err != nil {
 		delete(i.states, root)
 		return err
 	}
@@ -545,7 +552,7 @@ func (i *Importer) OnAttesterSlashing(slashing *izar.AttesterSlashing) error {
 	if !transition.IsSlashableAttestationData(&first.Data, &second.Data) {
 		return errors.New("attester slashing's votes do not conflict")
 	}
-	justified, err := i.checkpointState(i.forkChoice.Justified())
+	justified, err := i.checkpointState(i.forkChoice.JustifiedState())
 	if err != nil {
 		return err
 	}
@@ -675,7 +682,7 @@ func (i *Importer) prune() error {
 	// Votes no longer come for a target before the previous epoch.
 	epoch := transition.ComputeEpochAtSlot(i.config, i.forkChoice.CurrentSlot())
 	for checkpoint := range i.checkpointStates {
-		if checkpoint.Epoch+1 < epoch && checkpoint != i.forkChoice.Justified() {
+		if checkpoint.Epoch+1 < epoch && checkpoint != i.forkChoice.JustifiedState() {
 			delete(i.checkpointStates, checkpoint)
 		}
 	}
