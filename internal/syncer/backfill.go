@@ -45,9 +45,10 @@ func (s *Syncer) firstServed() types.Slot {
 	return max(transition.ComputeStartSlotAtEpoch(s.config, now-min(now, s.config.MinEpochsForBlockRequests())), s.firstKnown())
 }
 
-// firstKnown returns the first slot whose blocks gean can read.
+// firstKnown returns the first slot whose blocks gean can read. A network may go without Gloas.
 func (s *Syncer) firstKnown() types.Slot {
-	return transition.ComputeStartSlotAtEpoch(s.config, s.config.ForkEpoch(types.Gloas))
+	return transition.ComputeStartSlotAtEpoch(s.config,
+		min(s.config.ForkEpoch(types.Gloas), s.config.ForkEpoch(types.Heze), s.config.ForkEpoch(types.Izar)))
 }
 
 // backfillBefore fetches the last blocks before the oldest one.

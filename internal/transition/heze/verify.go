@@ -70,7 +70,7 @@ func VerifyIndexedAttestation(c *types.Config, s *heze.BeaconState, attestation 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-get_ptc
 func PTC(c *types.Config, s *heze.BeaconState, slot types.Slot) ([]types.ValidatorIndex, bool) {
 	epoch, current := computeEpochAtSlot(c, slot), getCurrentEpoch(c, s)
-	if epoch < c.ForkEpoch(types.Gloas) || epoch+1 < current || epoch > current+1 {
+	if c.ForkAt(epoch) < types.Gloas || epoch+1 < current || epoch > current+1 {
 		return nil, false
 	}
 	return s.PTCWindow[uint64(epoch+1-current)*c.SlotsPerEpoch+uint64(slot)%c.SlotsPerEpoch], true
