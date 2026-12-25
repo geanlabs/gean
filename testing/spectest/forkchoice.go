@@ -13,19 +13,12 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/geanlabs/gean/internal/execution"
 	"github.com/geanlabs/gean/internal/forkchoice"
 	"github.com/geanlabs/gean/internal/importer"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
 )
-
-// validPayloads takes every payload that passes the consensus checks. No case here has one that
-// only an execution engine could refuse.
-type validPayloads struct{}
-
-func (validPayloads) VerifyPayload(*izar.ExecutionPayloadEnvelope, []types.KZGCommitment) error {
-	return nil
-}
 
 // step is one entry of a case's steps.yaml: one event, or the checks that follow it.
 type step struct {
@@ -74,7 +67,7 @@ func forkChoice(t *testing.T, c Case) {
 	anchor := readState(t, config, filepath.Join(c.Dir, "anchor_state.ssz_snappy"))
 	var block izar.BeaconBlock
 	readSSZ(t, config, c, "anchor_block", &block)
-	i, err := importer.New(config, &block, anchor, validPayloads{}, readMeta(t, c).verifier())
+	i, err := importer.New(config, &block, anchor, readMeta(t, c).verifier())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +115,11 @@ func (s *step) run(t *testing.T, config *types.Config, c Case, i *importer.Impor
 	case s.ExecutionPayload != "":
 		var envelope izar.SignedExecutionPayloadEnvelope
 		readSSZ(t, config, c, s.ExecutionPayload, &envelope)
-		return i.OnExecutionPayloadEnvelope(&envelope)
+		if _, err := i.CheckExecutionPayloadEnvelope(&envelope); err != nil {
+			return err
+		}
+		// No case has a payload that only an execution client could refuse.
+		return i.OnPayloadStatus(envelope.Message.BeaconBlockRoot, execution.PayloadStatus{Validity: execution.Valid})
 	case s.PayloadAttestationMessage != "":
 		var message izar.PayloadAttestationMessage
 		readSSZ(t, config, c, s.PayloadAttestationMessage, &message)

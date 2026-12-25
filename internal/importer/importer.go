@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/geanlabs/gean/internal/execution"
 	"github.com/geanlabs/gean/internal/forkchoice"
 	"github.com/geanlabs/gean/internal/state"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
@@ -14,20 +15,11 @@ import (
 	"github.com/geanlabs/gean/internal/types/izar"
 )
 
-// Payloads judges what the consensus rules cannot: whether a payload executes, and whether its blob
-// data is available.
-type Payloads interface {
-	// VerifyPayload returns nil only for a valid payload whose blob data is available. The blob
-	// commitments are the ones its block committed to.
-	VerifyPayload(envelope *izar.ExecutionPayloadEnvelope, blobCommitments []types.KZGCommitment) error
-}
-
 // Importer holds the chain since finality. It is not safe for concurrent use.
 type Importer struct {
-	config   *types.Config
-	payloads Payloads
-	verify   transition.SignatureVerifier
-	hasher   *state.Hasher
+	config *types.Config
+	verify transition.SignatureVerifier
+	hasher *state.Hasher
 
 	forkChoice *forkchoice.Store
 	// states holds the post state of every block fork choice holds.
@@ -39,7 +31,7 @@ type Importer struct {
 // New returns an importer that starts from an anchor block and its post state.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/fork-choice.md#modified-get_forkchoice_store
-func New(c *types.Config, block *izar.BeaconBlock, anchor *izar.BeaconState, payloads Payloads,
+func New(c *types.Config, block *izar.BeaconBlock, anchor *izar.BeaconState,
 	verify transition.SignatureVerifier) (*Importer, error) {
 	stateRoot, err := c.SSZ().HashTreeRoot(anchor)
 	if err != nil {
@@ -54,7 +46,6 @@ func New(c *types.Config, block *izar.BeaconBlock, anchor *izar.BeaconState, pay
 	}
 	i := &Importer{
 		config:           c,
-		payloads:         payloads,
 		verify:           verify,
 		hasher:           state.NewHasher(c),
 		states:           map[types.Root]*izar.BeaconState{root: anchor},
@@ -252,25 +243,56 @@ func (i *Importer) OnAttesterSlashing(slashing *izar.AttesterSlashing) error {
 	return nil
 }
 
-// OnExecutionPayloadEnvelope imports the payload of an imported block.
+// CheckExecutionPayloadEnvelope makes the consensus checks of an imported block's payload, and returns
+// what the execution client is to judge, or nil if the payload is already imported. Its answer goes
+// to OnPayloadStatus: waiting for it here would hold up everything else.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#new-on_execution_payload_envelope
-func (i *Importer) OnExecutionPayloadEnvelope(signed *izar.SignedExecutionPayloadEnvelope) error {
+func (i *Importer) CheckExecutionPayloadEnvelope(signed *izar.SignedExecutionPayloadEnvelope) (*izar.NewPayloadRequest, error) {
 	root := signed.Message.BeaconBlockRoot
 	s, ok := i.states[root]
 	if !ok {
-		return fmt.Errorf("envelope: %w %x", forkchoice.ErrUnknownBlock, root)
+		return nil, fmt.Errorf("envelope: %w %x", forkchoice.ErrUnknownBlock, root)
 	}
 	if i.forkChoice.PayloadVerified(root) {
-		return nil
+		return nil, nil
 	}
 	if err := transition.VerifyExecutionPayloadEnvelope(i.config, s, signed, i.verify); err != nil {
-		return err
+		return nil, err
 	}
-	if err := i.payloads.VerifyPayload(&signed.Message, s.LatestExecutionPayloadBid.BlobKZGCommitments); err != nil {
-		return err
+	commitments := s.LatestExecutionPayloadBid.BlobKZGCommitments
+	hashes := make([]types.VersionedHash, len(commitments))
+	for n, commitment := range commitments {
+		hashes[n] = execution.VersionedHash(commitment)
 	}
-	return i.forkChoice.OnPayload(root)
+	return &izar.NewPayloadRequest{
+		ExecutionPayload:      signed.Message.Payload,
+		VersionedHashes:       hashes,
+		ParentBeaconBlockRoot: signed.Message.ParentBeaconBlockRoot,
+		ExecutionRequests:     signed.Message.ExecutionRequests,
+	}, nil
+}
+
+// OnPayloadStatus imports a payload that passed CheckExecutionPayloadEnvelope and whose blob data is
+// available, unless the execution client judged it invalid.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/optimistic-sync.md#how-to-optimistically-import-payloads
+func (i *Importer) OnPayloadStatus(root types.Root, status execution.PayloadStatus) error {
+	if status.Validity != execution.Invalid {
+		return i.forkChoice.OnPayload(root, status.Validity == execution.Valid)
+	}
+	s, ok := i.states[root]
+	if !ok {
+		return fmt.Errorf("payload: %w %x", forkchoice.ErrUnknownBlock, root)
+	}
+	// Without a last valid ancestor the fault may be in what this block's bid commits to rather than
+	// in the payload, which another block may commit to as well.
+	if status.LatestValidHash != nil {
+		if err := i.forkChoice.InvalidatePayload(s.LatestExecutionPayloadBid.BlockHash, status.LatestValidHash); err != nil {
+			return err
+		}
+	}
+	return fmt.Errorf("%w: %s", forkchoice.ErrInvalidPayload, status.Reason)
 }
 
 // OnPayloadAttestationMessage counts a payload timeliness committee member's vote.

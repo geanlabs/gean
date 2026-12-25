@@ -194,7 +194,7 @@ func TestShouldBuildOnFull(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newStore(tc.slot)
 			b := &s.blocks[s.indices[child]]
-			b.payload, b.timeliness, b.dataAvailable = true, tc.timeliness, tc.dataAvailable
+			b.payload, b.timeliness, b.dataAvailable = valid, tc.timeliness, tc.dataAvailable
 			if got := s.ShouldBuildOnFull(Node{child, tc.status}, tc.slot); got != tc.want {
 				t.Errorf("got %t, want %t", got, tc.want)
 			}
@@ -305,5 +305,112 @@ func TestTickThatFailsIsRetried(t *testing.T) {
 	fail = nil
 	if err := s.OnTick(8 * slotMs); err != nil || s.Justified().Epoch != 1 {
 		t.Errorf("justified epoch %d, err %v, want epoch 1", s.Justified().Epoch, err)
+	}
+}
+
+// newPayloadStore returns the chain genesis <- parent <- child <- tip, each block on the payload of
+// the one before, and other on parent without its payload. A block's payload has its root as hash.
+func newPayloadStore(state payloadState) (s *Store, tip types.Root) {
+	tip = types.Root{5}
+	s = newStore(8)
+	hash := func(root types.Root) types.Hash32 { return types.Hash32(root) }
+	s.blocks = []block{
+		{root: genesis, parent: -1, payload: valid, blockHash: hash(genesis), parentHash: types.Hash32{0xff}},
+		{root: parent, slot: 1, parentStatus: Full, payload: state, blockHash: hash(parent), parentHash: hash(genesis)},
+		{root: child, slot: 2, parent: 1, parentStatus: Full, payload: state, blockHash: hash(child), parentHash: hash(parent)},
+		{root: tip, slot: 3, parent: 2, parentStatus: Full, payload: state, blockHash: hash(tip), parentHash: hash(child)},
+		{root: other, slot: 3, parent: 1, payload: unverified, blockHash: hash(other), parentHash: hash(genesis)},
+	}
+	s.indices = map[types.Root]int{genesis: 0, parent: 1, child: 2, tip: 3, other: 4}
+	return s, tip
+}
+
+func TestValidatePayload(t *testing.T) {
+	s, tip := newPayloadStore(optimistic)
+	for _, n := range []Node{{tip, Full}, {tip, Empty}, {parent, Full}} {
+		if !s.Optimistic(n) {
+			t.Errorf("%x is not optimistic", n.Root[:1])
+		}
+	}
+	if s.Optimistic(Node{parent, Empty}) || s.Optimistic(Node{other, Pending}) {
+		t.Error("a node on the valid genesis payload is optimistic")
+	}
+	s.ValidatePayload(types.Hash32(child))
+	if s.Optimistic(Node{parent, Full}) || s.Optimistic(Node{child, Full}) {
+		t.Error("a valid payload left one it builds on optimistic")
+	}
+	if !s.Optimistic(Node{tip, Full}) {
+		t.Error("a valid payload made one that builds on it valid")
+	}
+	if hash, ok := s.ExecutionHash(Node{other, Empty}); !ok || hash != types.Hash32(genesis) {
+		t.Errorf("other's last payload is %x, want genesis's", hash[:1])
+	}
+}
+
+func TestInvalidatePayload(t *testing.T) {
+	afterGenesis, unknown := types.Hash32(genesis), types.Hash32{0xee}
+	for _, tt := range []struct {
+		name        string
+		latestValid *types.Hash32
+		want        []types.Root // whose payloads are invalid, tip's aside
+		head        Node
+	}{
+		{"alone", nil, nil, Node{Root: types.Root{5}, Status: Empty}},
+		{"unknown ancestor", &unknown, nil, Node{Root: types.Root{5}, Status: Empty}},
+		{"back to genesis", &afterGenesis, []types.Root{parent, child}, Node{Root: other, Status: Empty}},
+	} {
+		s, tip := newPayloadStore(optimistic)
+		s.vote(t, 4, tip, 0, 1, 2)
+		s.vote(t, 4, other, 3)
+		if err := s.InvalidatePayload(types.Hash32(tip), tt.latestValid); err != nil {
+			t.Fatal(err)
+		}
+		for _, root := range []types.Root{parent, child, tip} {
+			want := root == tip || slices.Contains(tt.want, root)
+			if got := s.blocks[s.indices[root]].payload == invalid; got != want {
+				t.Errorf("%s: payload of %x invalid: %t, want %t", tt.name, root[:1], got, want)
+			}
+		}
+		if got := s.Head(); got != tt.head {
+			t.Errorf("%s: head %x/%d, want %x/%d", tt.name, got.Root[:1], got.Status, tt.head.Root[:1], tt.head.Status)
+		}
+		if err := s.OnPayload(tip, true); !errors.Is(err, ErrInvalidPayload) {
+			t.Errorf("%s: importing the payload again: %v", tt.name, err)
+		}
+		// A block may not build on the payload, nor on a block that does.
+		b := &izar.BeaconBlock{Slot: 5, ParentRoot: tip}
+		b.Body.SignedExecutionPayloadBid.Message.ParentBlockHash = types.Hash32(tip)
+		if err := s.CheckBlock(types.Root{6}, b); !errors.Is(err, ErrInvalidPayload) {
+			t.Errorf("%s: block on the payload: %v", tt.name, err)
+		}
+		b.Body.SignedExecutionPayloadBid.Message.ParentBlockHash = types.Hash32(child)
+		if err := s.CheckBlock(types.Root{6}, b); errors.Is(err, ErrInvalidPayload) != (tt.want != nil) {
+			t.Errorf("%s: block beside the payload: %v", tt.name, err)
+		}
+	}
+}
+
+func TestInvalidPayloadLosesItsWeight(t *testing.T) {
+	s, tip := newPayloadStore(optimistic)
+	s.vote(t, 4, tip, 0, 1, 2)
+	s.vote(t, 4, other, 3)
+	s.proposerBoost = tip
+	if err := s.InvalidatePayload(types.Hash32(parent), nil); err != nil {
+		t.Fatal(err)
+	}
+	w := s.attestationScores()
+	s.addProposerBoost(w)
+	if got := w[s.indices[parent]][Pending]; got != unit {
+		t.Errorf("parent weighs %d, want only the vote beside its payload, %d", got, unit)
+	}
+}
+
+func TestValidPayloadStaysValid(t *testing.T) {
+	s, tip := newPayloadStore(valid)
+	if err := s.InvalidatePayload(types.Hash32(tip), nil); err == nil {
+		t.Error("a valid payload became invalid")
+	}
+	if got := s.Head(); got != (Node{tip, Full}) {
+		t.Errorf("head %x/%d, want the tip's payload", got.Root[:1], got.Status)
 	}
 }
