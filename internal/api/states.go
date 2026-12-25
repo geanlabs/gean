@@ -15,6 +15,7 @@ import (
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 // findState returns the state that a request names by a slot, its root, head, finalized, justified or
@@ -22,12 +23,12 @@ import (
 func (a *api) findState(r *http.Request) (*izar.BeaconState, map[string]any, error) {
 	id, summary := r.PathValue("state_id"), a.Chain.Summary()
 	atSlot := func(slot types.Slot) (*izar.BeaconState, map[string]any, error) {
-		s, err := a.Chain.StateAt(r.Context(), slot)
+		s, err := versioned.IzarState(a.Chain.StateAt(r.Context(), slot))
 		return s, a.meta(slot, true), err
 	}
 	switch id {
 	case "head":
-		s, err := a.Chain.StateOf(r.Context(), summary.Head)
+		s, err := versioned.IzarState(a.Chain.StateOf(r.Context(), summary.Head))
 		return s, a.meta(summary.HeadSlot, true), err
 	case "finalized":
 		return atSlot(transition.ComputeStartSlotAtEpoch(a.config, summary.Finalized.Epoch))
@@ -41,7 +42,7 @@ func (a *api) findState(r *http.Request) (*izar.BeaconState, map[string]any, err
 		if err != nil {
 			return nil, nil, err
 		}
-		s, err := a.Chain.StateOf(r.Context(), block)
+		s, err := versioned.IzarState(a.Chain.StateOf(r.Context(), block))
 		return s, a.meta(slot, true), err
 	}
 	slot, err := strconv.ParseUint(id, 10, 64)

@@ -83,6 +83,28 @@ func ApplyBlock(c *types.Config, h *state.GloasHasher, cache *heze.CommitteeCach
 	return nil
 }
 
+// Seal applies a block that has no signature yet to its parent's post state advanced to the block's slot, and gives the
+// block its state root.
+func Seal(c *types.Config, h *state.GloasHasher, cache *heze.CommitteeCache, s *gloas.BeaconState, block *gloas.BeaconBlock,
+	verify heze.SignatureVerifier) error {
+	body, err := c.SSZ().HashTreeRoot(&block.Body)
+	if err != nil {
+		return err
+	}
+	shared := s.Heze()
+	p, err := heze.NewBlockProcessor(c, cache, shared, verify)
+	if err != nil {
+		return err
+	}
+	if err := p.ProcessUnsigned(block.Heze(), body); err != nil {
+		return err
+	}
+	s.SetHeze(shared)
+	processEth1Data(c, s, block.Body.Eth1Data)
+	block.StateRoot, err = h.Root(s)
+	return err
+}
+
 // processEth1Data runs after the rest of the block, as nothing else in a block reads what it changes.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#eth1-data

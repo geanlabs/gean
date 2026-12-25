@@ -32,6 +32,17 @@ func (b *BeaconBlock) Heze() *heze.BeaconBlock {
 	return h
 }
 
+// NewBeaconBlock returns a block of Heze as Gloas has it, with a vote for the deposit contract's state. The two share the
+// memory of their lists.
+func NewBeaconBlock(h *heze.BeaconBlock, vote Eth1Data) *BeaconBlock {
+	b := &BeaconBlock{}
+	copyShared(b, h)
+	copyShared(&b.Body, &h.Body)
+	copyShared(&b.Body.ParentExecutionRequests, &h.Body.ParentExecutionRequests)
+	b.Body.Eth1Data = vote
+	return b
+}
+
 // CheckLimits refuses a body with deposits. Decoding does not, as the encoder takes a limit of 0 for none, so what
 // decodes a block has to call this.
 //
@@ -48,6 +59,14 @@ func NewExecutionRequests(requests *izar.ExecutionRequests) *ExecutionRequests {
 	r := &ExecutionRequests{}
 	copyShared(r, requests)
 	return r
+}
+
+// NewExecutionPayloadEnvelope returns the envelope as Gloas has it. The two share the memory of their lists.
+func NewExecutionPayloadEnvelope(i *izar.ExecutionPayloadEnvelope) *ExecutionPayloadEnvelope {
+	e := &ExecutionPayloadEnvelope{}
+	copyShared(e, i)
+	copyShared(&e.ExecutionRequests, &i.ExecutionRequests)
+	return e
 }
 
 // Izar returns the envelope as Heze and Izar have it. The two share the memory of their lists.

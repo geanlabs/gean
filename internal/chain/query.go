@@ -95,7 +95,7 @@ type states struct {
 }
 
 // StateOf returns the post state of a stored block.
-func (c *Chain) StateOf(ctx context.Context, block types.Root) (*izar.BeaconState, error) {
+func (c *Chain) StateOf(ctx context.Context, block types.Root) (*versioned.State, error) {
 	signed, err := c.Store.EncodedBlock(block)
 	if err != nil {
 		return nil, err
@@ -103,11 +103,11 @@ func (c *Chain) StateOf(ctx context.Context, block types.Root) (*izar.BeaconStat
 	if signed == nil || signed.Slot < c.view.Load().finalizedSlot {
 		return nil, fmt.Errorf("block %x: %w", block, ErrNoState)
 	}
-	return versioned.IzarState(c.stateAt(ctx, block, signed.Slot))
+	return c.stateAt(ctx, block, signed.Slot)
 }
 
 // StateAt returns the state of the head's chain at a slot.
-func (c *Chain) StateAt(ctx context.Context, slot types.Slot) (*izar.BeaconState, error) {
+func (c *Chain) StateAt(ctx context.Context, slot types.Slot) (*versioned.State, error) {
 	finalized := c.view.Load().finalizedSlot
 	if slot < finalized || slot > c.CurrentSlot() {
 		return nil, fmt.Errorf("slot %d: %w", slot, ErrNoState)
@@ -119,7 +119,7 @@ func (c *Chain) StateAt(ctx context.Context, slot types.Slot) (*izar.BeaconState
 		}
 		last = block.Root
 	}
-	return versioned.IzarState(c.stateAt(ctx, last, slot))
+	return c.stateAt(ctx, last, slot)
 }
 
 // stateAt returns the post state of a block, brought forward to a slot if that is later.

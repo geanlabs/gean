@@ -28,6 +28,9 @@ type withdrawalSweep struct {
 	state       *heze.BeaconState
 	epoch       types.Epoch
 	withdrawals []izar.Withdrawal
+	// payments, partials and builders are how many builder payments, partial withdrawals and builders were looked at.
+	payments, partials int
+	builders           uint64
 }
 
 func (w *withdrawalSweep) add(index types.ValidatorIndex, address types.ExecutionAddress, amount types.Gwei) {
@@ -158,23 +161,30 @@ func applyWithdrawals(s *heze.BeaconState, withdrawals []izar.Withdrawal) error 
 	return nil
 }
 
+// sweepWithdrawals returns the withdrawals that the next payload has to have.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-get_expected_withdrawals
+func sweepWithdrawals(c *types.Config, s *heze.BeaconState) (*withdrawalSweep, error) {
+	w := &withdrawalSweep{config: c, state: s, epoch: getCurrentEpoch(c, s)}
+	w.payments = w.builderPayments()
+	var err error
+	if w.partials, err = w.partialWithdrawals(); err != nil {
+		return nil, err
+	}
+	if w.builders, err = w.sweepBuilders(); err != nil {
+		return nil, err
+	}
+	return w, w.sweepValidators()
+}
+
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-process_withdrawals
 func ProcessWithdrawals(c *types.Config, s *heze.BeaconState) error {
 	// The parent's payload was not revealed.
 	if s.LatestBlockHash != s.LatestExecutionPayloadBid.BlockHash {
 		return nil
 	}
-	w := &withdrawalSweep{config: c, state: s, epoch: getCurrentEpoch(c, s)}
-	builderPayments := w.builderPayments()
-	partials, err := w.partialWithdrawals()
+	w, err := sweepWithdrawals(c, s)
 	if err != nil {
-		return err
-	}
-	builders, err := w.sweepBuilders()
-	if err != nil {
-		return err
-	}
-	if err := w.sweepValidators(); err != nil {
 		return err
 	}
 	if err := applyWithdrawals(s, w.withdrawals); err != nil {
@@ -186,10 +196,10 @@ func ProcessWithdrawals(c *types.Config, s *heze.BeaconState) error {
 		return err
 	}
 	s.PayloadExpectedWithdrawals = w.withdrawals
-	s.BuilderPendingWithdrawals = s.BuilderPendingWithdrawals[builderPayments:]
-	s.PendingPartialWithdrawals = s.PendingPartialWithdrawals[partials:]
+	s.BuilderPendingWithdrawals = s.BuilderPendingWithdrawals[w.payments:]
+	s.PendingPartialWithdrawals = s.PendingPartialWithdrawals[w.partials:]
 	if len(s.Builders) > 0 {
-		s.NextWithdrawalBuilderIndex = (s.NextWithdrawalBuilderIndex + types.BuilderIndex(builders)) % types.BuilderIndex(len(s.Builders))
+		s.NextWithdrawalBuilderIndex = (s.NextWithdrawalBuilderIndex + types.BuilderIndex(w.builders)) % types.BuilderIndex(len(s.Builders))
 	}
 	return updateNextWithdrawalValidatorIndex(c, s)
 }
