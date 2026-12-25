@@ -2,6 +2,7 @@ package types
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -75,6 +76,12 @@ type Config struct {
 	ReorgMaxEpochsSinceFinalization         uint64
 	CoreSize                                uint64
 	OrbitSize                               uint64
+	NumberOfCustodyGroups                   uint64
+	DataColumnSidecarSubnetCount            uint64
+	SamplesPerSlot                          uint64
+	CustodyRequirement                      uint64
+	ValidatorCustodyRequirement             uint64
+	BalancePerAdditionalCustodyGroup        Gwei
 }
 
 type scheduledFork struct {
@@ -174,10 +181,20 @@ func ParseConfig(data []byte) (*Config, error) {
 		{"REORG_MAX_EPOCHS_SINCE_FINALIZATION", &c.ReorgMaxEpochsSinceFinalization},
 		{"CORE_SIZE", &c.CoreSize},
 		{"ORBIT_SIZE", &c.OrbitSize},
+		{"NUMBER_OF_CUSTODY_GROUPS", &c.NumberOfCustodyGroups},
+		{"DATA_COLUMN_SIDECAR_SUBNET_COUNT", &c.DataColumnSidecarSubnetCount},
+		{"SAMPLES_PER_SLOT", &c.SamplesPerSlot},
+		{"CUSTODY_REQUIREMENT", &c.CustodyRequirement},
+		{"VALIDATOR_CUSTODY_REQUIREMENT", &c.ValidatorCustodyRequirement},
+		{"BALANCE_PER_ADDITIONAL_CUSTODY_GROUP", &c.BalancePerAdditionalCustodyGroup},
 	} {
 		if err := raw.decode(v.name, v.out); err != nil {
 			return nil, err
 		}
+	}
+	if c.NumberOfCustodyGroups == 0 || c.DataColumnSidecarSubnetCount == 0 || c.BalancePerAdditionalCustodyGroup == 0 {
+		return nil, errors.New("config: NUMBER_OF_CUSTODY_GROUPS, DATA_COLUMN_SIDECAR_SUBNET_COUNT and " +
+			"BALANCE_PER_ADDITIONAL_CUSTODY_GROUP cannot be 0")
 	}
 	// An unscheduled fork is skipped in the order check, as a devnet may leave out a fork
 	// between two it runs.
