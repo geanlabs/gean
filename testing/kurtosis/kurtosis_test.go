@@ -142,6 +142,24 @@ func checkPeers(t *testing.T, names, urls []string) {
 	}
 }
 
+// checkCustody checks that a node, which was not told to keep more columns than all have to, does so for its validators,
+// of 32 ETH or more each.
+func checkCustody(t *testing.T, name, url string, validators int) {
+	t.Helper()
+	var identity struct {
+		MetaData struct {
+			Groups int `json:"custody_group_count,string"`
+		} `json:"metadata"`
+	}
+	if _, err := get(url+"/eth/v1/node/identity", &identity); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("%s keeps %d custody groups for %d validators", name, identity.MetaData.Groups, validators)
+	if identity.MetaData.Groups < validators || identity.MetaData.Groups == 128 {
+		t.Errorf("%s keeps %d custody groups for %d validators", name, identity.MetaData.Groups, validators)
+	}
+}
+
 // The nodes finalize one chain, with blocks and votes of the validators of each that has any.
 func TestNetworkFinalizes(t *testing.T) {
 	var names, urls []string
@@ -170,6 +188,7 @@ func TestNetworkFinalizes(t *testing.T) {
 
 	checkVotes(t, names, urls[0])
 	checkPeers(t, names, urls)
+	checkCustody(t, names[1], urls[1], validators[1])
 
 	proposed, withheld, empty := make([]int, len(validators)), make([]int, len(validators)), 0
 	var parent block
