@@ -42,26 +42,6 @@ func testNode(t *testing.T, entries ...enr.Entry) (*enode.Node, peer.ID) {
 	return local.Node(), id
 }
 
-func TestQUICAddr(t *testing.T) {
-	node, id := testNode(t, enr.IPv4(net.IPv4(10, 0, 0, 7)), enr.UDP(9001), enr.QUIC(9000))
-	addr, err := QUICAddr(node)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := "/ip4/10.0.0.7/udp/9000/quic-v1/p2p/" + id.String(); addr.String() != want {
-		t.Fatalf("addr=%s, want %s", addr, want)
-	}
-}
-
-// The udp entry is discv5's own port, so a record without quic has no address
-// to dial.
-func TestQUICAddrRequiresQUICEntry(t *testing.T) {
-	node, _ := testNode(t, enr.IPv4(net.IPv4(10, 0, 0, 7)), enr.UDP(9001))
-	if _, err := QUICAddr(node); err == nil {
-		t.Fatal("expected an error for a record without a quic entry")
-	}
-}
-
 func TestLoadENRsSkipsMultiaddrs(t *testing.T) {
 	node, _ := testNode(t, enr.IPv4(net.IPv4(10, 0, 0, 7)), enr.QUIC(9000))
 	content := strings.Join([]string{

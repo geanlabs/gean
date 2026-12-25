@@ -17,8 +17,8 @@ import (
 )
 
 // StartDiscovery runs discv5 on udpPort with the host's key, advertising its
-// QUIC address (at advertiseIP, when set) and the entries set so far, and
-// dials the peers it finds until Close.
+// QUIC and TCP addresses (at advertiseIP, when set) and the entries set so far,
+// and dials the peers it finds until Close.
 func (h *Host) StartDiscovery(udpPort int, advertiseIP net.IP, bootnodes []*enode.Node) error {
 	raw, err := h.host.Peerstore().PrivKey(h.host.ID()).Raw()
 	if err != nil {
@@ -28,7 +28,11 @@ func (h *Host) StartDiscovery(udpPort int, advertiseIP net.IP, bootnodes []*enod
 	if err != nil {
 		return fmt.Errorf("discv5 key: %w", err)
 	}
-	quicPort, err := h.quicPort()
+	quicPort, err := h.listenPort(multiaddr.P_QUIC_V1, multiaddr.P_UDP)
+	if err != nil {
+		return err
+	}
+	tcpPort, err := h.listenPort(multiaddr.P_TCP, multiaddr.P_TCP)
 	if err != nil {
 		return err
 	}
@@ -40,6 +44,7 @@ func (h *Host) StartDiscovery(udpPort int, advertiseIP net.IP, bootnodes []*enod
 		Port:        udpPort,
 		AdvertiseIP: advertiseIP,
 		QUICPort:    quicPort,
+		TCPPort:     tcpPort,
 		Bootnodes:   bootnodes,
 		Entries:     slices.Collect(maps.Values(h.enrEntries)),
 	})
@@ -88,18 +93,19 @@ func (h *Host) DeleteENREntry(entry enr.Entry) {
 	delete(h.enrEntries, entry.ENRKey())
 }
 
-// quicPort returns the UDP port the host's QUIC listener is bound to.
-func (h *Host) quicPort() (uint16, error) {
+// listenPort returns the port that the host listens on for transport, under the
+// protocol that has it.
+func (h *Host) listenPort(transport, protocol int) (uint16, error) {
 	for _, addr := range h.host.Network().ListenAddresses() {
-		if _, err := addr.ValueForProtocol(multiaddr.P_QUIC_V1); err != nil {
+		if _, err := addr.ValueForProtocol(transport); err != nil {
 			continue
 		}
-		port, err := addr.ValueForProtocol(multiaddr.P_UDP)
+		port, err := addr.ValueForProtocol(protocol)
 		if err != nil {
 			continue
 		}
 		n, err := strconv.ParseUint(port, 10, 16)
 		return uint16(n), err
 	}
-	return 0, fmt.Errorf("host has no QUIC listener")
+	return 0, fmt.Errorf("host has no %s listener", multiaddr.ProtocolWithCode(transport).Name)
 }

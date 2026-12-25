@@ -3,7 +3,9 @@ package discovery
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"net"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,80 +15,41 @@ import (
 	"github.com/ethereum/go-ethereum/rlp"
 )
 
-func TestParseENR(t *testing.T) {
-	ip4, ip4ID := testNode(t, enr.IPv4{127, 0, 0, 1}, enr.QUIC(9001))
-	both, bothID := testNode(t, enr.IPv4{10, 0, 0, 1}, enr.IPv6(net.ParseIP("2001:db8::1")), enr.QUIC(9001), enr.QUIC6(9002))
+func TestAddrInfo(t *testing.T) {
+	ip4, ip6 := enr.IPv4{10, 0, 0, 1}, enr.IPv6(net.ParseIP("2001:db8::1"))
 	tests := []struct {
-		name, enr, want, wantErr string
+		name    string
+		entries []enr.Entry
+		want    []string
 	}{
-		{"ip4 and quic", ip4.String(), "/ip4/127.0.0.1/udp/9001/quic-v1/p2p/" + ip4ID.String(), ""},
-		{"prefers ip4 over ip6", both.String(), "/ip4/10.0.0.1/udp/9001/quic-v1/p2p/" + bothID.String(), ""},
-		{"altered signature", withFlippedSignature(t, ip4.String()), "", "invalid signature"},
+		{"every address", []enr.Entry{ip4, ip6, enr.UDP(1), enr.UDP6(2), enr.QUIC(3), enr.QUIC6(4), enr.TCP(5), enr.TCP6(6)}, []string{
+			"/ip4/10.0.0.1/udp/3/quic-v1", "/ip4/10.0.0.1/tcp/5", "/ip6/2001:db8::1/udp/4/quic-v1", "/ip6/2001:db8::1/tcp/6",
+		}},
+		{"tcp only", []enr.Entry{ip4, enr.TCP(5)}, []string{"/ip4/10.0.0.1/tcp/5"}},
+		{"ports of another ip version", []enr.Entry{ip4, enr.QUIC6(4), enr.TCP6(6)}, nil},
+		{"no ip", []enr.Entry{enr.QUIC(3), enr.TCP(5)}, nil},
+		// The udp entry is discv5's own port.
+		{"discv5 only", []enr.Entry{ip4, enr.UDP(1)}, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ma, err := ParseENR(tt.enr)
-			if tt.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-					t.Fatalf("err = %v, want one containing %q", err, tt.wantErr)
+			node, id := testNode(t, tt.entries...)
+			info, err := AddrInfo(node)
+			if tt.want == nil {
+				if !errors.Is(err, errNoAddress) {
+					t.Fatalf("%v, %v, want %v", info, err, errNoAddress)
 				}
 				return
 			}
-			if err != nil {
-				t.Fatalf("ParseENR: %v", err)
+			if err != nil || info.ID != id {
+				t.Fatalf("peer %s, %v, want %s", info.ID, err, id)
 			}
-			if got := ma.String(); got != tt.want {
-				t.Fatalf("multiaddr = %q, want %q", got, tt.want)
+			var got []string
+			for _, addr := range info.Addrs {
+				got = append(got, addr.String())
 			}
-		})
-	}
-}
-
-// withFlippedSignature returns enrStr with one bit of its signature flipped.
-func withFlippedSignature(t *testing.T, enrStr string) string {
-	t.Helper()
-	data, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(enrStr, "enr:"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var elems []rlp.RawValue
-	if err := rlp.DecodeBytes(data, &elems); err != nil {
-		t.Fatal(err)
-	}
-	sig := elems[0]
-	sig[len(sig)-1] ^= 1
-	tampered, err := rlp.EncodeToBytes(elems)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return "enr:" + base64.RawURLEncoding.EncodeToString(tampered)
-}
-
-func TestBuildTransportMultiaddr(t *testing.T) {
-	ip4 := net.IPv4(10, 0, 0, 1).To4()
-	ip6 := net.ParseIP("2001:db8::1")
-
-	tests := []struct {
-		name                                   string
-		ip4, ip6                               net.IP
-		udpPort, quicPort, udp6Port, quic6Port uint16
-		want                                   string
-	}{
-		{"ip4 quic only", ip4, nil, 0, 9001, 0, 0, "/ip4/10.0.0.1/udp/9001/quic-v1"},
-		{"ip4 udp fallback", ip4, nil, 9001, 0, 0, 0, "/ip4/10.0.0.1/udp/9001/quic-v1"},
-		{"ip6 quic6 only", nil, ip6, 0, 0, 0, 9002, "/ip6/2001:db8::1/udp/9002/quic-v1"},
-		{"ip6 udp6 fallback", nil, ip6, 0, 0, 9002, 0, "/ip6/2001:db8::1/udp/9002/quic-v1"},
-		{"both present prefers ip4", ip4, ip6, 0, 9001, 0, 9002, "/ip4/10.0.0.1/udp/9001/quic-v1"},
-		{"ip6 reuses ip4 port when ip6 ports absent", nil, ip6, 0, 9001, 0, 0, "/ip6/2001:db8::1/udp/9001/quic-v1"},
-		{"no ports returns empty", ip4, nil, 0, 0, 0, 0, ""},
-		{"no ip returns empty", nil, nil, 9001, 9001, 0, 0, ""},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			rec := &enrRecord{ip4: tc.ip4, ip6: tc.ip6, udpPort: tc.udpPort, quicPort: tc.quicPort, udp6Port: tc.udp6Port, quic6Port: tc.quic6Port}
-			got := rec.transportMultiaddr()
-			if got != tc.want {
-				t.Errorf("got %q, want %q", got, tc.want)
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("addresses %v, want %v", got, tt.want)
 			}
 		})
 	}
@@ -95,11 +58,11 @@ func TestBuildTransportMultiaddr(t *testing.T) {
 // testENR is a record with an ip4 address and a quic port.
 const testENR = "enr:-IW4QGGifTt9ypyMtChDISUNX3z4z5iPdiEPOmBoILvnDuWIKbWVmKXxZERPnw0piQyaBNCENFEPoIi-vxsnsrBig9MBgmlkgnY0gmlwhH8AAAGEcXVpY4IjKYlzZWNwMjU2azGhAhMMnGF1rmIPQ9tWgqfkNmvsG-aIyc9EJU5JFo3Tegys"
 
-// FuzzParseENR feeds arbitrary records to the bootnode ENR parser, which must
-// not panic on a malformed bootnode file. The fuzzer mutates the record's RLP,
+// FuzzAddrInfo feeds arbitrary records to AddrInfo, which must not panic: any
+// node on the network can write one. The fuzzer mutates the record's RLP,
 // and the body signs what decodes, so mutations reach the entry parsing past
 // the signature check.
-func FuzzParseENR(f *testing.F) {
+func FuzzAddrInfo(f *testing.F) {
 	record, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(testENR, "enr:"))
 	if err != nil {
 		f.Fatal(err)
@@ -110,15 +73,12 @@ func FuzzParseENR(f *testing.F) {
 	}
 	f.Add(record)
 	f.Fuzz(func(t *testing.T, record []byte) {
-		_, _ = ParseENR("enr:" + base64.RawURLEncoding.EncodeToString(record))
 		var r enr.Record
 		if rlp.DecodeBytes(record, &r) != nil || enode.SignV4(&r, key) != nil {
 			return
 		}
-		signed, err := rlp.EncodeToBytes(&r)
-		if err != nil {
-			return
+		if node, err := enode.New(enode.ValidSchemes, &r); err == nil {
+			_, _ = AddrInfo(node)
 		}
-		_, _ = ParseENR("enr:" + base64.RawURLEncoding.EncodeToString(signed))
 	})
 }
