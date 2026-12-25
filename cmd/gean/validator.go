@@ -61,6 +61,8 @@ func parseValidator(name string, args []string, stderr io.Writer) (*validator.Co
 	flags.StringVar(&cfg.BeaconNode, "beacon-node", "http://127.0.0.1:5052", "`URL` of the beacon node's API")
 	flags.StringVar(&cfg.KeysDir, "keys-dir", "", "`directory` with a keystore per key, at 0x<public key>/voting-keystore.json (required)")
 	flags.StringVar(&cfg.SecretsDir, "secrets-dir", "", "`directory` with the keystores' passwords, in files named 0x<public key> (required)")
+	flags.StringVar(&cfg.XMSSCache, "xmss-cache-url", "", "`file or URL` of the network's XMSS tree caches, as eth2-val-tools pq-keys writes them: a record per account of the keystores' paths")
+	flags.StringVar(&cfg.VRFCache, "vrf-state-url", "", "`file or URL` of the network's VRF roots and caches, as eth2-val-tools pq-keys writes them: a record per account of the keystores' paths")
 	flags.BoolVar(&cfg.NewKeys, "new-keys", false, "start keys that have no signing history here. Only for keys that never signed anywhere: one that did may be slashed, and its signatures forged")
 	flags.Uint64Var(&cfg.GasLimit, "gas-limit", 60_000_000, "gas limit to ask for in payloads")
 	flags.Uint64Var(&cfg.Bids.Boost, "builder-boost-factor", 100, "`percentage` of a builder's bid to compare with the value of the node's own payload. With 0, a builder's payload is taken only if the node has none")

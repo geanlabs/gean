@@ -19,6 +19,17 @@ func KeyFromSeed(seed [32]byte, first, last uint32) (*Key, error) {
 	return &Key{key: key}, nil
 }
 
+// KeyFromCache derives the key of root from the cache of an earlier derivation, without hashing its
+// slots. It fails if the cache does not lead to root. The cache starts with the range, first then last,
+// as 4 little-endian bytes each.
+func KeyFromCache(seed [32]byte, root [40]byte, cache []byte) (*Key, error) {
+	key, err := leanpq.VrfKeyFromCacheBytes(seed, root, cache)
+	if err != nil {
+		return nil, err
+	}
+	return &Key{key: key}, nil
+}
+
 // Root returns the root of the key's tree, which the validator is registered with.
 func (k *Key) Root() ([40]byte, error) {
 	return k.key.Root()
