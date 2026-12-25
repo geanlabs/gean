@@ -380,7 +380,8 @@ type contents struct {
 func (b *beaconNode) produceBlock(ctx context.Context, fork types.Fork, slot types.Slot, reveal string, graffiti [32]byte, bids BidTerms) (*contents, error) {
 	path := fmt.Sprintf("/eth/v4/validator/blocks/%d?include_payload=true&graffiti=0x%x&randao_reveal=%s", slot, graffiti, reveal)
 	config := fmt.Sprintf(`{"min_bid":"%d","builder_boost_factor":"%d","builders":[]}`, bids.Min, bids.Boost)
-	response, data, err := b.call(ctx, "POST", path, map[string]string{"Accept": containers}, []byte(config))
+	headers := map[string]string{"Accept": containers, "Eth-Consensus-Version": fork.String()}
+	response, data, err := b.call(ctx, "POST", path, headers, []byte(config))
 	if err != nil {
 		return nil, err
 	}
