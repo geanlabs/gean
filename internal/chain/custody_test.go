@@ -51,6 +51,26 @@ func TestKeepMore(t *testing.T) {
 	}
 }
 
+// Peers ask for the metadata again when its number rises, so it only does with a change.
+func TestSetAttnets(t *testing.T) {
+	n := newNode(t, testchain.New(t), 1)
+	before := n.MetaData()
+	for _, attnets := range [][8]byte{{6}, {6}, {1}} {
+		if err := n.SetAttnets(t.Context(), attnets); err != nil {
+			t.Fatal(err)
+		}
+		if got := n.MetaData().Attnets; got != attnets {
+			t.Errorf("subnets %x, want %x", got, attnets)
+		}
+	}
+	if got := n.MetaData().SeqNumber; got != before.SeqNumber+2 {
+		t.Errorf("number %d, want %d", got, before.SeqNumber+2)
+	}
+	if stored, err := LoadCustody(n.Config, n.Store, 4); err != nil || stored != n.custody.Load().Custody {
+		t.Errorf("stored %+v, %v, want %+v", stored, err, n.custody.Load().Custody)
+	}
+}
+
 // A number that is refused is not stored.
 func TestTooManyCustodyGroups(t *testing.T) {
 	c := testchain.Config(t)

@@ -14,11 +14,15 @@ import (
 
 	"github.com/geanlabs/gean/internal/core/clock"
 	"github.com/geanlabs/gean/internal/core/logger"
+	"github.com/geanlabs/gean/internal/core/p2p/discovery"
 	"github.com/geanlabs/gean/internal/core/p2p/gossip"
 	"github.com/geanlabs/gean/internal/core/p2p/host"
 	"github.com/geanlabs/gean/internal/p2p/validate"
 	"github.com/geanlabs/gean/internal/telemetry"
+	transition "github.com/geanlabs/gean/internal/transition/heze"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/gloas"
+	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
 	"github.com/geanlabs/gean/internal/types/versioned"
 )
@@ -63,25 +67,25 @@ func NewGossip(c *types.Config, h *host.Host, genesisRoot types.Root, chain Chai
 }
 
 // Update joins and leaves topics so that the node is in those of epoch, with the columns of
-// columnSubnets. It joins the topics of another fork digest an epoch before that starts, and leaves
-// those of the last one two epochs after it ended.
+// columnSubnets. It joins the topics of another fork digest, or another attestation subnet, an epoch before that starts,
+// and leaves those of the last one two epochs after it ended.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/p2p-interface.md#transitioning-the-gossip
 func (g *Gossip) Update(epoch types.Epoch, columnSubnets []uint64) error {
 	g.epoch.Store(uint64(epoch))
 	g.telemetry.EpochStarted()
-	topics := g.topics(columnSubnets)
-	type topic struct {
-		validator pubsub.ValidatorEx
-		score     *pubsub.TopicScoreParams
+	type joining struct {
+		topic
+		score *pubsub.TopicScoreParams
 	}
-	wanted := map[string]*topic{}
+	wanted := map[string]*joining{}
 	for e := epoch - min(epoch, 2); e <= epoch+1; e++ {
-		if g.config.ForkAt(e) != types.Izar {
-			continue
+		topics, err := g.topics(e, columnSubnets)
+		if err != nil {
+			return err
 		}
-		for name, validator := range topics {
-			wanted[g.topicName(name, e)] = &topic{validator, topicScore(g.config, name)}
+		for name, topic := range topics {
+			wanted[g.topicName(name, e)] = &joining{topic, topicScore(g.config, g.config.ForkAt(e), name)}
 		}
 	}
 	var errs []error
@@ -89,7 +93,7 @@ func (g *Gossip) Update(epoch types.Epoch, columnSubnets []uint64) error {
 		if g.joined[name] {
 			continue
 		}
-		if err := g.host.JoinTopic(name, wanted[name].validator, wanted[name].score); err != nil {
+		if err := g.host.JoinTopic(name, g.validator(wanted[name].topic), wanted[name].score); err != nil {
 			errs = append(errs, err)
 			continue
 		}
@@ -123,85 +127,135 @@ const (
 	preferencesTopic        = "proposer_preferences"
 	proposerSlashingTopic   = "proposer_slashing"
 	attesterSlashingTopic   = "attester_slashing"
+
+	// These end with Izar.
+	aggregateTopic        = "beacon_aggregate_and_proof"
+	exitTopic             = "voluntary_exit"
+	credentialChangeTopic = "bls_to_execution_change"
+	contributionTopic     = "sync_committee_contribution_and_proof"
 )
 
 func attestationTopic(subnet uint64) string { return fmt.Sprintf("beacon_attestation_%d", subnet) }
 func columnTopic(subnet uint64) string      { return fmt.Sprintf("data_column_sidecar_%d", subnet) }
+func syncCommitteeTopic(part uint64) string { return fmt.Sprintf("sync_committee_%d", part) }
 
-// topics returns the validator of each topic to be in, by the topic's short name.
-func (g *Gossip) topics(columnSubnets []uint64) map[string]pubsub.ValidatorEx {
-	topics := map[string]pubsub.ValidatorEx{
-		blockTopic:              validator(g, checkBlock),
-		envelopeTopic:           validator(g, checkEnvelope),
-		payloadAttestationTopic: validator(g, checkPayloadAttestation),
-		bidTopic:                validator(g, checkBid),
-		preferencesTopic:        validator(g, checkPreferences),
-		proposerSlashingTopic:   validator(g, checkProposerSlashing),
-		attesterSlashingTopic:   validator(g, checkAttesterSlashing),
+// topic is what a node expects on a topic: messages in the container that message makes, for a subnet if the topic has
+// those.
+type topic struct {
+	message func() any
+	subnet  uint64
+}
+
+func of[T any]() func() any { return func() any { return new(T) } }
+
+// topics returns the topics to be in at an epoch, by short name. There are none in a fork that gean does not know.
+func (g *Gossip) topics(epoch types.Epoch, columnSubnets []uint64) (map[string]topic, error) {
+	fork := g.config.ForkAt(epoch)
+	if fork < types.Gloas {
+		return nil, nil
 	}
-	for subnet := range g.config.AttestationSubnetCountIzar {
-		topics[attestationTopic(subnet)] = validator(g, checkAttestation(subnet))
+	topics := map[string]topic{
+		blockTopic: {message: func() any {
+			block, _ := versioned.NewBlock(fork)
+			return block.Value()
+		}},
+		envelopeTopic: {message: func() any {
+			envelope, _ := versioned.NewEnvelope(fork)
+			return envelope.Value()
+		}},
+	}
+	attestation := of[izar.SingleAttestation]()
+	if fork == types.Izar {
+		topics[payloadAttestationTopic] = topic{message: of[izar.PayloadAttestationMessage]()}
+		topics[bidTopic] = topic{message: of[izar.SignedExecutionPayloadBid]()}
+		topics[preferencesTopic] = topic{message: of[izar.SignedProposerPreferences]()}
+		topics[proposerSlashingTopic] = topic{message: of[izar.ProposerSlashing]()}
+		topics[attesterSlashingTopic] = topic{message: of[izar.AttesterSlashing]()}
+	} else {
+		attestation = of[heze.SingleAttestation]()
+		topics[payloadAttestationTopic] = topic{message: of[heze.PayloadAttestationMessage]()}
+		topics[bidTopic] = topic{message: of[heze.SignedExecutionPayloadBid]()}
+		topics[preferencesTopic] = topic{message: of[heze.SignedProposerPreferences]()}
+		topics[proposerSlashingTopic] = topic{message: of[heze.ProposerSlashing]()}
+		topics[attesterSlashingTopic] = topic{message: of[heze.AttesterSlashing]()}
+		topics[aggregateTopic] = topic{message: of[heze.SignedAggregateAndProof]()}
+		topics[exitTopic] = topic{message: of[heze.SignedVoluntaryExit]()}
+		topics[credentialChangeTopic] = topic{message: of[heze.SignedBLSToExecutionChange]()}
+		topics[contributionTopic] = topic{message: of[heze.SignedContributionAndProof]()}
+		for subnet := range uint64(transition.SyncCommitteeSubnetCount) {
+			topics[syncCommitteeTopic(subnet)] = topic{of[heze.SyncCommitteeMessage](), subnet}
+		}
+	}
+	nodeID, err := discovery.NodeID(g.host.PeerID())
+	if err != nil {
+		return nil, err
+	}
+	for _, subnet := range AttestationSubnets(g.config, nodeID, epoch) {
+		topics[attestationTopic(subnet)] = topic{attestation, subnet}
 	}
 	for _, subnet := range columnSubnets {
-		topics[columnTopic(subnet)] = validator(g, onSubnet((*validate.Checker).DataColumnSidecar, subnet))
+		topics[columnTopic(subnet)] = topic{of[izar.DataColumnSidecar](), subnet}
 	}
-	return topics
+	return topics, nil
 }
 
 // check makes the cheap checks of a message at a Unix time in milliseconds.
-type check[T any] = func(c *validate.Checker, message *T, nowMs uint64) (*validate.Pending, error)
+type check = func(c *validate.Checker, message any, nowMs uint64) (*validate.Pending, error)
 
-// ofIzar returns the check of a container of Izar, given one of the message in any fork.
-func ofIzar[T, V any](wrap func(*T) *V, of check[V]) check[T] {
-	return func(c *validate.Checker, message *T, nowMs uint64) (*validate.Pending, error) {
-		return of(c, wrap(message), nowMs)
+// checkOn returns the check of messages that come on a subnet, which only matters to those that have subnets.
+func checkOn(subnet uint64) check {
+	return func(c *validate.Checker, message any, nowMs uint64) (*validate.Pending, error) {
+		switch m := message.(type) {
+		case *gloas.SignedBeaconBlock, *heze.SignedBeaconBlock, *izar.SignedBeaconBlock:
+			return c.BeaconBlock(versioned.BlockOf(m), nowMs)
+		case *gloas.SignedExecutionPayloadEnvelope, *heze.SignedExecutionPayloadEnvelope, *izar.SignedExecutionPayloadEnvelope:
+			return c.ExecutionPayloadEnvelope(versioned.EnvelopeOf(m))
+		case *izar.DataColumnSidecar:
+			return c.DataColumnSidecar(m, subnet, nowMs)
+		case *heze.SingleAttestation:
+			return c.Attestation(&versioned.SingleAttestation{BLS: m}, subnet, nowMs)
+		case *izar.SingleAttestation:
+			return c.Attestation(&versioned.SingleAttestation{Izar: m}, subnet, nowMs)
+		case *heze.PayloadAttestationMessage:
+			return c.PayloadAttestationMessage(&versioned.PayloadAttestationMessage{BLS: m}, nowMs)
+		case *izar.PayloadAttestationMessage:
+			return c.PayloadAttestationMessage(&versioned.PayloadAttestationMessage{Izar: m}, nowMs)
+		case *heze.SignedExecutionPayloadBid:
+			return c.ExecutionPayloadBid(&versioned.Bid{BLS: m}, nowMs)
+		case *izar.SignedExecutionPayloadBid:
+			return c.ExecutionPayloadBid(&versioned.Bid{Izar: m}, nowMs)
+		case *heze.SignedProposerPreferences:
+			return c.ProposerPreferences(&versioned.Preferences{BLS: m}, nowMs)
+		case *izar.SignedProposerPreferences:
+			return c.ProposerPreferences(&versioned.Preferences{Izar: m}, nowMs)
+		case *heze.ProposerSlashing:
+			return c.ProposerSlashing(&versioned.ProposerSlashing{BLS: m})
+		case *izar.ProposerSlashing:
+			return c.ProposerSlashing(&versioned.ProposerSlashing{Izar: m})
+		case *heze.AttesterSlashing:
+			return c.AttesterSlashing(&versioned.AttesterSlashing{BLS: m}, nowMs)
+		case *izar.AttesterSlashing:
+			return c.AttesterSlashing(&versioned.AttesterSlashing{Izar: m}, nowMs)
+		case *heze.SignedAggregateAndProof:
+			return c.AggregateAndProof(m, nowMs)
+		case *heze.SignedVoluntaryExit:
+			return c.VoluntaryExit(m, nowMs)
+		case *heze.SignedBLSToExecutionChange:
+			return c.BLSToExecutionChange(m)
+		case *heze.SyncCommitteeMessage:
+			return c.SyncCommitteeMessage(m, subnet, nowMs)
+		case *heze.SignedContributionAndProof:
+			return c.ContributionAndProof(m, nowMs)
+		}
+		return nil, fmt.Errorf("no check for %T", message)
 	}
 }
 
-var (
-	checkBlock = ofIzar(func(m *izar.SignedBeaconBlock) *versioned.Block { return &versioned.Block{Izar: m} },
-		(*validate.Checker).BeaconBlock)
-	checkEnvelope = ofIzar(func(m *izar.SignedExecutionPayloadEnvelope) *versioned.Envelope { return &versioned.Envelope{Izar: m} },
-		untimed((*validate.Checker).ExecutionPayloadEnvelope))
-	checkPayloadAttestation = ofIzar(func(m *izar.PayloadAttestationMessage) *versioned.PayloadAttestationMessage {
-		return &versioned.PayloadAttestationMessage{Izar: m}
-	}, (*validate.Checker).PayloadAttestationMessage)
-	checkBid = ofIzar(func(m *izar.SignedExecutionPayloadBid) *versioned.Bid { return &versioned.Bid{Izar: m} },
-		(*validate.Checker).ExecutionPayloadBid)
-	checkPreferences = ofIzar(func(m *izar.SignedProposerPreferences) *versioned.Preferences { return &versioned.Preferences{Izar: m} },
-		(*validate.Checker).ProposerPreferences)
-	checkProposerSlashing = ofIzar(func(m *izar.ProposerSlashing) *versioned.ProposerSlashing {
-		return &versioned.ProposerSlashing{Izar: m}
-	},
-		untimed((*validate.Checker).ProposerSlashing))
-	checkAttesterSlashing = ofIzar(func(m *izar.AttesterSlashing) *versioned.AttesterSlashing {
-		return &versioned.AttesterSlashing{Izar: m}
-	},
-		(*validate.Checker).AttesterSlashing)
-)
-
-func checkAttestation(subnet uint64) check[izar.SingleAttestation] {
-	return ofIzar(func(m *izar.SingleAttestation) *versioned.SingleAttestation {
-		return &versioned.SingleAttestation{Izar: m}
-	},
-		onSubnet((*validate.Checker).Attestation, subnet))
-}
-
-func untimed[T any](check func(*validate.Checker, *T) (*validate.Pending, error)) check[T] {
-	return func(c *validate.Checker, message *T, _ uint64) (*validate.Pending, error) { return check(c, message) }
-}
-
-func onSubnet[T any](check func(c *validate.Checker, message *T, subnet, nowMs uint64) (*validate.Pending, error), subnet uint64) check[T] {
-	return func(c *validate.Checker, message *T, nowMs uint64) (*validate.Pending, error) {
-		return check(c, message, subnet, nowMs)
-	}
-}
-
-// validator returns the validator of a topic whose messages are of T.
-func validator[T any](g *Gossip, check check[T]) pubsub.ValidatorEx {
+func (g *Gossip) validator(t topic) pubsub.ValidatorEx {
+	check := checkOn(t.subnet)
 	return func(ctx context.Context, from peer.ID, raw *pubsub.Message) pubsub.ValidationResult {
-		message := new(T)
-		result, err := judge(ctx, g, from, raw.Data, message, check, g.telemetry.Received(message, raw.GetTopic(), raw.ID))
+		message := t.message()
+		result, err := g.judge(ctx, from, raw.Data, message, check, g.telemetry.Received(message, raw.GetTopic(), raw.ID))
 		if result == pubsub.ValidationReject {
 			logger.Warn(logger.Gossip, "rejected a message on %s from %s: %v", raw.GetTopic(), from, err)
 		}
@@ -210,7 +264,7 @@ func validator[T any](g *Gossip, check check[T]) pubsub.ValidatorEx {
 }
 
 // judge decodes a message and checks it.
-func judge[T any](ctx context.Context, g *Gossip, from peer.ID, data []byte, message *T, check check[T], attempt *telemetry.Attempt) (
+func (g *Gossip) judge(ctx context.Context, from peer.ID, data []byte, message any, check check, attempt *telemetry.Attempt) (
 	pubsub.ValidationResult, error,
 ) {
 	nowMs := clock.UnixMilli(g.clock)
@@ -222,14 +276,14 @@ func judge[T any](ctx context.Context, g *Gossip, from peer.ID, data []byte, mes
 	if err != nil {
 		return pubsub.ValidationReject, err
 	}
-	result, err := receive(ctx, g, from, message, nowMs, check)
+	result, err := g.receive(ctx, from, message, nowMs, check)
 	attempt.Judged(result == pubsub.ValidationReject, err)
 	return result, err
 }
 
 // receive checks a message, and has the chain take it if it is good. The message is from no peer if this
 // node's validators made it.
-func receive[T any](ctx context.Context, g *Gossip, from peer.ID, message *T, nowMs uint64, check check[T]) (pubsub.ValidationResult, error) {
+func (g *Gossip) receive(ctx context.Context, from peer.ID, message any, nowMs uint64, check check) (pubsub.ValidationResult, error) {
 	var pending *validate.Pending
 	var refusal error
 	if err := g.chain.Do(ctx, func(c *validate.Checker) {
@@ -278,75 +332,108 @@ func receive[T any](ctx context.Context, g *Gossip, from peer.ID, message *T, no
 func (g *Gossip) Submit(ctx context.Context, message any) error {
 	publication := g.telemetry.Publishing(message)
 	nowMs := clock.UnixMilli(g.clock)
-	var result pubsub.ValidationResult
-	var err error
-	switch m := message.(type) {
-	case *izar.SignedBeaconBlock:
-		result, err = receive(ctx, g, "", m, nowMs, checkBlock)
-	case *izar.SignedExecutionPayloadEnvelope:
-		result, err = receive(ctx, g, "", m, nowMs, checkEnvelope)
-	case *izar.DataColumnSidecar:
-		subnet := uint64(m.Index) % g.config.DataColumnSidecarSubnetCount
-		result, err = receive(ctx, g, "", m, nowMs, onSubnet((*validate.Checker).DataColumnSidecar, subnet))
-	case *izar.SingleAttestation:
-		result, err = receive(ctx, g, "", m, nowMs, checkAttestation(0))
-	case *izar.PayloadAttestationMessage:
-		result, err = receive(ctx, g, "", m, nowMs, checkPayloadAttestation)
-	case *izar.SignedProposerPreferences:
-		result, err = receive(ctx, g, "", m, nowMs, checkPreferences)
-	case *izar.ProposerSlashing:
-		result, err = receive(ctx, g, "", m, nowMs, checkProposerSlashing)
-	case *izar.AttesterSlashing:
-		result, err = receive(ctx, g, "", m, nowMs, checkAttesterSlashing)
-	default:
-		return fmt.Errorf("%T is not for validators to send", message)
-	}
-	if result != pubsub.ValidationAccept {
-		publication.Refused(result == pubsub.ValidationReject, err)
+	subnets, err := g.subnetsOf(ctx, message, nowMs)
+	if err != nil {
+		publication.Refused(validate.Rejected(err), err)
 		return err
 	}
-	return g.publish(ctx, message, publication)
+	for _, subnet := range subnets {
+		result, err := g.receive(ctx, "", message, nowMs, checkOn(subnet))
+		if result != pubsub.ValidationAccept {
+			publication.Refused(result == pubsub.ValidationReject, err)
+			return err
+		}
+		if err := g.publish(ctx, message, subnet, publication); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// subnetsOf returns the subnets that a message is for. A message without subnets has one, whose number means nothing.
+func (g *Gossip) subnetsOf(ctx context.Context, message any, nowMs uint64) (subnets []uint64, err error) {
+	switch m := message.(type) {
+	case *izar.DataColumnSidecar:
+		return []uint64{uint64(m.Index) % g.config.DataColumnSidecarSubnetCount}, nil
+	case *heze.SingleAttestation, *heze.SyncCommitteeMessage:
+		if doErr := g.chain.Do(ctx, func(c *validate.Checker) { subnets, err = c.Subnets(message, nowMs) }); doErr != nil {
+			return nil, doErr
+		}
+		return subnets, err
+	}
+	return []uint64{0}, nil
 }
 
 // Publish gossips a message that this node made, given as a pointer to its container. It is not checked
 // or received here. It goes out under the fork digest of its slot, which for the preferences of a later
-// epoch may not be today's, and a slashing under that of the epoch last given to Update.
+// epoch may not be today's, and one without a slot under that of the epoch last given to Update.
 func (g *Gossip) Publish(ctx context.Context, message any) error {
-	return g.publish(ctx, message, nil)
+	subnets, err := g.subnetsOf(ctx, message, clock.UnixMilli(g.clock))
+	if err != nil {
+		return err
+	}
+	for _, subnet := range subnets {
+		if err := g.publish(ctx, message, subnet, nil); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-func (g *Gossip) publish(ctx context.Context, message any, publication *telemetry.Publication) error {
-	epoch := types.Epoch(g.epoch.Load())
-	var name string
-	var slot types.Slot
+// address returns the short name of a message's topic and the slot that it is of.
+func (g *Gossip) address(message any, subnet uint64) (name string, slot types.Slot, err error) {
+	today := types.Slot(g.epoch.Load() * g.config.SlotsPerEpoch)
 	switch m := message.(type) {
-	case *izar.SignedBeaconBlock:
-		name, slot = blockTopic, m.Message.Slot
-	case *izar.SignedExecutionPayloadEnvelope:
-		name, slot = envelopeTopic, types.Slot(m.Message.Payload.SlotNumber)
+	case *gloas.SignedBeaconBlock, *heze.SignedBeaconBlock, *izar.SignedBeaconBlock:
+		return blockTopic, versioned.BlockOf(m).Slot(), nil
+	case *gloas.SignedExecutionPayloadEnvelope, *heze.SignedExecutionPayloadEnvelope, *izar.SignedExecutionPayloadEnvelope:
+		return envelopeTopic, versioned.EnvelopeOf(m).Slot(), nil
 	case *izar.DataColumnSidecar:
-		name, slot = columnTopic(uint64(m.Index)%g.config.DataColumnSidecarSubnetCount), m.Slot
+		return columnTopic(subnet), m.Slot, nil
+	case *heze.SingleAttestation:
+		return attestationTopic(subnet), m.Data.Slot, nil
 	case *izar.SingleAttestation:
-		name, slot = attestationTopic(0), m.Data.Slot
+		return attestationTopic(subnet), m.Data.Slot, nil
+	case *heze.PayloadAttestationMessage:
+		return payloadAttestationTopic, m.Data.Slot, nil
 	case *izar.PayloadAttestationMessage:
-		name, slot = payloadAttestationTopic, m.Data.Slot
+		return payloadAttestationTopic, m.Data.Slot, nil
+	case *heze.SignedExecutionPayloadBid:
+		return bidTopic, m.Message.Slot, nil
 	case *izar.SignedExecutionPayloadBid:
-		name, slot = bidTopic, m.Message.Slot
+		return bidTopic, m.Message.Slot, nil
+	case *heze.SignedProposerPreferences:
+		return preferencesTopic, m.Message.ProposalSlot, nil
 	case *izar.SignedProposerPreferences:
-		name, slot = preferencesTopic, m.Message.ProposalSlot
-	case *izar.ProposerSlashing:
-		name, slot = proposerSlashingTopic, types.Slot(uint64(epoch)*g.config.SlotsPerEpoch)
-	case *izar.AttesterSlashing:
-		name, slot = attesterSlashingTopic, types.Slot(uint64(epoch)*g.config.SlotsPerEpoch)
-	default:
-		return fmt.Errorf("no topic for %T", message)
+		return preferencesTopic, m.Message.ProposalSlot, nil
+	case *heze.ProposerSlashing, *izar.ProposerSlashing:
+		return proposerSlashingTopic, today, nil
+	case *heze.AttesterSlashing, *izar.AttesterSlashing:
+		return attesterSlashingTopic, today, nil
+	case *heze.SignedAggregateAndProof:
+		return aggregateTopic, m.Message.Aggregate.Data.Slot, nil
+	case *heze.SignedVoluntaryExit:
+		return exitTopic, today, nil
+	case *heze.SignedBLSToExecutionChange:
+		return credentialChangeTopic, today, nil
+	case *heze.SyncCommitteeMessage:
+		return syncCommitteeTopic(subnet), m.Slot, nil
+	case *heze.SignedContributionAndProof:
+		return contributionTopic, m.Message.Contribution.Slot, nil
+	}
+	return "", 0, fmt.Errorf("no topic for %T", message)
+}
+
+func (g *Gossip) publish(ctx context.Context, message any, subnet uint64, publication *telemetry.Publication) error {
+	name, slot, err := g.address(message, subnet)
+	if err != nil {
+		return err
 	}
 	encoded, err := g.config.SSZ().MarshalSSZ(message)
 	if err != nil {
 		return err
 	}
-	epoch = types.Epoch(uint64(slot) / g.config.SlotsPerEpoch)
-	topic, data := g.topicName(name, epoch), gossip.Compress(encoded)
+	topic, data := g.topicName(name, types.Epoch(uint64(slot)/g.config.SlotsPerEpoch)), gossip.Compress(encoded)
 	publication.Sending(topic, data)
 	err = g.host.Publish(ctx, topic, data)
 	publication.Sent(err)

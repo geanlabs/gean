@@ -23,13 +23,19 @@ func TestInvalidMessagesOutweighAnything(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, c := range map[string]*types.Config{"mainnet": mainnet, "minimal": testConfig(t)} {
+	for name, tt := range map[string]struct {
+		config *types.Config
+		fork   types.Fork
+	}{
+		"mainnet": {mainnet, types.Izar}, "minimal": {testConfig(t), types.Izar}, "mainnet before Izar": {mainnet, types.Heze},
+	} {
+		c := tt.config
 		earned := Scoring(c).Params.TopicScoreCap
 		for _, topic := range []string{
 			blockTopic, envelopeTopic, attestationTopic(0), payloadAttestationTopic, bidTopic, preferencesTopic,
-			proposerSlashingTopic, attesterSlashingTopic, columnTopic(3),
+			proposerSlashingTopic, attesterSlashingTopic, columnTopic(3), aggregateTopic,
 		} {
-			score := topicScore(c, topic)
+			score := topicScore(c, tt.fork, topic)
 			after := func(invalid float64) float64 {
 				return earned + invalid*invalid*score.InvalidMessageDeliveriesWeight*score.TopicWeight
 			}
@@ -42,13 +48,23 @@ func TestInvalidMessagesOutweighAnything(t *testing.T) {
 			if score.TimeInMeshQuantum <= 0 {
 				t.Errorf("%s: %s: no time quantum, by which gossipsub divides", name, topic)
 			}
-			if topicTraffics(c)[topic].weight == 0 {
+			if topicTraffics(c, tt.fork)[topic].weight == 0 {
 				continue
 			}
 			got := score.TimeInMeshCap*score.TimeInMeshWeight + score.FirstMessageDeliveriesCap*score.FirstMessageDeliveriesWeight
 			if want := float64(maxTimeInMeshScore + maxFirstDeliveryScore); got < want-1e-6 || got > want+1e-6 {
 				t.Errorf("%s: %s: a peer can earn %f, want %f", name, topic, got, want)
 			}
+		}
+	}
+}
+
+// Before Izar an attestation subnet carries as much as there are validators, so peers earn nothing on any of them.
+func TestScoreOfSubnetsBeforeIzar(t *testing.T) {
+	c := testConfig(t)
+	for _, subnet := range []uint64{0, 9} {
+		if score := topicScore(c, types.Heze, attestationTopic(subnet)); score.TimeInMeshCap != 0 || score.FirstMessageDeliveriesCap != 0 {
+			t.Errorf("peers earn on subnet %d: %+v", subnet, *score)
 		}
 	}
 }

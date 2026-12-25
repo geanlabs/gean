@@ -612,6 +612,26 @@ func TestMetaDataBeforeIzar(t *testing.T) {
 	}
 }
 
+// Until Izar a node says that it is in all sync committee subnets.
+func TestSyncnets(t *testing.T) {
+	config := configWith(t, map[string]string{"IZAR": "2"})
+	s := New(t.Context(), config, newHosts(t, config)[0], genesisRoot, newTestNodeOf(t, config))
+	for epoch, want := range []byte{0x0f, 0x0f, 0} {
+		if err := s.UpdateRecord(types.Epoch(epoch)); err != nil { //nolint:gosec // It is small.
+			t.Fatal(err)
+		}
+		var got metaDataV3
+		for object, err := range s.answerMetaDataV3("", nil) {
+			if err := errors.Join(err, config.SSZ().UnmarshalSSZ(&got, object.SSZ)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got.Syncnets != [1]byte{want} {
+			t.Errorf("epoch %d: sync subnets %x, want %x", epoch, got.Syncnets, want)
+		}
+	}
+}
+
 // FuzzRequests feeds arbitrary requests to every protocol, none of which may panic.
 func FuzzRequests(f *testing.F) {
 	node := newTestNode(f, testConfig(f))
