@@ -35,6 +35,9 @@ func TestHook(t *testing.T) {
 		{"another repository", "echo two > f", `cd "WORKTREE/../other" && git commit -m x`, clean},
 		{"prepared", "echo two > f; " + changeID + ` > "$(git rev-parse --git-dir)/prep-commit-done"`, "git -C 'WORKTREE' commit -m x", clean},
 		{"staged and changed back", "echo two > f; git add f; echo one > f", "git -C 'WORKTREE' commit -m x", differs},
+		// The times are the same if it is quick. The time of a file's status cannot be set, so git is not to look at it.
+		{"staged and changed back at once", `git config core.trustctime false; echo two > f; touch -t 202001010000 f; git add f
+			touch -t 202001010000 "$(git rev-parse --git-path index)"; echo one > f; touch -t 202001010000 f`, "git -C 'WORKTREE' commit -m x", differs},
 		{"staged as deleted and made again", "git rm -q --cached f", "git -C 'WORKTREE' commit -m x", differs},
 		{"staged as deleted", "git rm -q f", "git -C 'WORKTREE' commit -m x", unprepared},
 	} {
