@@ -7,7 +7,6 @@ import (
 
 	"github.com/geanlabs/gean/internal/da"
 	"github.com/geanlabs/gean/internal/execution"
-	"github.com/geanlabs/gean/internal/state"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
@@ -16,30 +15,34 @@ import (
 
 // BeaconBlock checks a message of the beacon_block topic.
 //
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#modified-beacon_block
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/p2p-interface.md#modified-beacon_block
-func (c *Checker) BeaconBlock(signed *izar.SignedBeaconBlock, nowMs uint64) (*Pending, error) {
-	block := &signed.Message
-	bid := &block.Body.SignedExecutionPayloadBid.Message
+func (c *Checker) BeaconBlock(signed *versioned.Block, nowMs uint64) (*Pending, error) {
+	block, bid := signed.Header(), signed.Bid()
 	store := c.chain.ForkChoice()
 	key := proposal{block.Slot, block.ProposerIndex}
+	epoch := transition.ComputeEpochAtSlot(c.config, block.Slot)
 	switch {
 	case c.blocks[key]:
 		return nil, ErrSeen
+	case signed.Izar == nil && epoch >= c.config.AttesterSlashingsDisabledEpoch && len(signed.AttesterSlashings()) > 0:
+		return nil, reject("block has attester slashings, which are disabled")
 	case !c.hasStarted(block.Slot, nowMs):
 		return nil, fmt.Errorf("block of future slot %d", block.Slot)
 	case block.Slot <= transition.ComputeStartSlotAtEpoch(c.config, store.Finalized().Epoch):
 		return nil, fmt.Errorf("block slot %d is finalized", block.Slot)
 	}
-	if err := c.checkSignatureCounts(&block.Body); err != nil {
-		return nil, err
+	if signed.Izar != nil {
+		if err := c.checkSignatureCounts(&signed.Izar.Message.Body); err != nil {
+			return nil, err
+		}
 	}
 	parent, err := c.block(block.ParentRoot)
 	if err != nil {
 		return nil, fmt.Errorf("parent: %w", err)
 	}
-	epoch := transition.ComputeEpochAtSlot(c.config, block.Slot)
 	parentSlot, _ := store.Slot(block.ParentRoot)
-	parentFull := bid.ParentBlockHash == parent.LatestExecutionPayloadBid.BlockHash
+	parentFull := bid.ParentBlockHash == parent.LatestBid().BlockHash
 	switch {
 	case block.Slot <= parentSlot:
 		return nil, reject("block of slot %d on a block of slot %d", block.Slot, parentSlot)
@@ -49,25 +52,25 @@ func (c *Checker) BeaconBlock(signed *izar.SignedBeaconBlock, nowMs uint64) (*Pe
 		return nil, reject("block has %d blobs, over the limit", len(bid.BlobKZGCommitments))
 	case bid.ParentBlockRoot != block.ParentRoot:
 		return nil, reject("bid's parent is not the block's")
-	case !parentFull && bid.ParentBlockHash != parent.LatestBlockHash:
+	case !parentFull && bid.ParentBlockHash != parent.LatestBlockHash():
 		return nil, reject("bid does not build on a payload of the parent's chain")
 	case parentFull && !store.PayloadVerified(block.ParentRoot):
 		return nil, &Missing{Block: block.ParentRoot, Payload: true}
 	}
 	return &Pending{
 		Verify: func() error {
-			if err := transition.VerifyProposer(c.config, parent, signed, c.verify); err != nil {
+			if err := c.rules.VerifyProposer(parent, signed, c.verify); err != nil {
 				return err
 			}
-			if _, ok := transition.ProposerAt(c.config, parent, block.Slot); ok {
+			if _, ok := c.rules.ProposerAt(parent, block.Slot); ok {
 				return nil
 			}
 			// The parent is too old to know the proposer.
-			s := state.Copy(parent)
-			if err := transition.ProcessSlots(c.config, state.NewHasher(c.config), s, block.Slot); err != nil {
+			s, err := c.rules.Advance(parent, block.Slot)
+			if err != nil {
 				return err
 			}
-			if want, _ := transition.ProposerAt(c.config, s, block.Slot); block.ProposerIndex != want {
+			if want, _ := c.rules.ProposerAt(s, block.Slot); block.ProposerIndex != want {
 				return fmt.Errorf("block proposer %d, want %d", block.ProposerIndex, want)
 			}
 			return nil
@@ -106,8 +109,8 @@ func (c *Checker) checkSignatureCounts(body *izar.BeaconBlockBody) error {
 // ExecutionPayloadEnvelope checks a message of the execution_payload topic.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#new-execution_payload
-func (c *Checker) ExecutionPayloadEnvelope(signed *izar.SignedExecutionPayloadEnvelope) (*Pending, error) {
-	envelope := &signed.Message
+func (c *Checker) ExecutionPayloadEnvelope(signed *versioned.Envelope) (*Pending, error) {
+	envelope := signed.Message()
 	payload, root := &envelope.Payload, envelope.BeaconBlockRoot
 	// A block's bid names one builder, so the envelopes of a block need no key by builder.
 	if c.envelopes[root] {
@@ -121,7 +124,7 @@ func (c *Checker) ExecutionPayloadEnvelope(signed *izar.SignedExecutionPayloadEn
 		transition.ComputeStartSlotAtEpoch(c.config, finalized) {
 		return nil, fmt.Errorf("payload of slot %d is finalized", payload.SlotNumber)
 	}
-	if err := transition.CheckExecutionPayloadEnvelope(c.config, s, envelope); err != nil {
+	if err := c.rules.CheckEnvelope(s, signed, nil); err != nil {
 		return nil, rejection{err}
 	}
 	gasLimit, err := c.maxGasLimit(root)
@@ -137,7 +140,7 @@ func (c *Checker) ExecutionPayloadEnvelope(signed *izar.SignedExecutionPayloadEn
 	return &Pending{
 		Verify: func() error {
 			// Signed by the builder, so that nobody else can have gean hash a payload.
-			if err := transition.VerifyExecutionPayloadEnvelopeSignature(c.config, s, signed, c.verify); err != nil {
+			if err := c.rules.CheckEnvelope(s, signed, &c.verify); err != nil {
 				return err
 			}
 			hash, err := execution.BlockHash(c.config, envelope)
@@ -164,12 +167,12 @@ func (c *Checker) maxGasLimit(root types.Root) (uint64, error) {
 	if !ok {
 		parent = root
 	}
-	s, err := versioned.IzarState(c.chain.State(parent))
+	s, err := c.chain.State(parent)
 	if err != nil {
 		return 0, err
 	}
 	// The payload is imported, so its gas limit is its bid's.
-	limit := s.LatestExecutionPayloadBid.GasLimit
+	limit := s.LatestBid().GasLimit
 	if !ok {
 		return limit, nil
 	}
@@ -198,7 +201,7 @@ func (c *Checker) DataColumnSidecar(sidecar *izar.DataColumnSidecar, subnet, now
 	if slot, _ := c.chain.ForkChoice().Slot(sidecar.BeaconBlockRoot); sidecar.Slot != slot {
 		return nil, reject("column of slot %d for a block of slot %d", sidecar.Slot, slot)
 	}
-	commitments := s.LatestExecutionPayloadBid.BlobKZGCommitments
+	commitments := s.LatestBid().BlobKZGCommitments
 	if err := da.CheckSidecar(sidecar, commitments); err != nil {
 		return nil, rejection{err}
 	}

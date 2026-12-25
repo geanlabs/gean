@@ -202,27 +202,66 @@ func (p *BlockProcessor) ProcessExecutionPayloadBid(signed *heze.SignedExecution
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-process_execution_payload_bid
 func (p *BlockProcessor) checkBuilderBid(signed *heze.SignedExecutionPayloadBid) error {
-	c, s, index := p.config, p.state, signed.Message.BuilderIndex
+	index := signed.Message.BuilderIndex
+	if err := CheckBuilder(p.state, index); err != nil {
+		return err
+	}
+	covered, err := CanBuilderCoverBid(p.config, p.state, index, signed.Message.Value)
+	if err != nil {
+		return err
+	}
+	if !covered {
+		return fmt.Errorf("builder %d cannot cover its bid of %d", index, signed.Message.Value)
+	}
+	return VerifyExecutionPayloadBidSignature(p.config, p.state, signed, p.verify)
+}
+
+// CheckBuilder checks that index is a builder whose bids for payloads count.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-process_execution_payload_bid
+func CheckBuilder(s *heze.BeaconState, index types.BuilderIndex) error {
 	if uint64(index) >= uint64(len(s.Builders)) {
 		return fmt.Errorf("unknown builder %d", index)
 	}
-	builder := &s.Builders[index]
-	if !isActiveBuilder(s, builder) || builder.Version != payloadBuilderVersion {
+	if builder := &s.Builders[index]; !isActiveBuilder(s, builder) || builder.Version != payloadBuilderVersion {
 		return fmt.Errorf("builder %d is not active, or not a payload builder", index)
 	}
+	return nil
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-can_builder_cover_bid
+func CanBuilderCoverBid(c *types.Config, s *heze.BeaconState, index types.BuilderIndex, amount types.Gwei) (bool, error) {
 	pending, err := getPendingBalanceToWithdrawForBuilder(s, index)
 	if err != nil {
-		return err
+		return false, err
 	}
-	// This is the spec's can_builder_cover_bid.
 	kept, err := transition.CheckedAdd(c.MinDepositAmount, pending, "builder's minimum balance")
 	if err != nil {
-		return err
+		return false, err
 	}
-	if builder.Balance < kept || builder.Balance-kept < signed.Message.Value {
-		return fmt.Errorf("builder %d cannot cover its bid of %d", index, signed.Message.Value)
+	balance := s.Builders[index].Balance
+	return balance >= kept && balance-kept >= amount, nil
+}
+
+// BuilderBidLimit returns the number of bids that a builder may submit for each slot and parent.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#new-get_builder_bid_limit
+func BuilderBidLimit(s *heze.BeaconState, index types.BuilderIndex) (uint64, error) {
+	pending, err := getPendingBalanceToWithdrawForBuilder(s, index)
+	if err != nil {
+		return 0, err
 	}
-	return p.verifyOne(builder.Pubkey, &signed.Message, getDomain(s, domainBeaconBuilder, getCurrentEpoch(c, s)), signed.Signature)
+	const ethToGwei = 1_000_000_000
+	balance := s.Builders[index].Balance
+	return uint64(balance-min(balance, pending)) / ethToGwei, nil
+}
+
+// VerifyExecutionPayloadBidSignature verifies the signature of a bid of a builder that the state has.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-verify_execution_payload_bid_signature
+func VerifyExecutionPayloadBidSignature(c *types.Config, s *heze.BeaconState, signed *heze.SignedExecutionPayloadBid, verify SignatureVerifier) error {
+	domain := getDomain(s, domainBeaconBuilder, getCurrentEpoch(c, s))
+	return reader(c, s, verify).verifyOne(s.Builders[signed.Message.BuilderIndex].Pubkey, &signed.Message, domain, signed.Signature)
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#randao
@@ -271,7 +310,19 @@ func each[T any](operations []T, process func(*T) error) error {
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#proposer-slashings
 func (p *BlockProcessor) ProcessProposerSlashing(slashing *heze.ProposerSlashing) error {
-	c, s := p.config, p.state
+	if err := CheckProposerSlashing(p.config, p.state, slashing); err != nil {
+		return err
+	}
+	if err := VerifyProposerSlashingSignatures(p.config, p.state, slashing, p.verify); err != nil {
+		return err
+	}
+	return p.slashValidator(slashing.SignedHeader1.Message.ProposerIndex)
+}
+
+// CheckProposerSlashing makes process_proposer_slashing's checks that need no signature.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#proposer-slashings
+func CheckProposerSlashing(c *types.Config, s *heze.BeaconState, slashing *heze.ProposerSlashing) error {
 	header1, header2 := &slashing.SignedHeader1.Message, &slashing.SignedHeader2.Message
 	proposer := header1.ProposerIndex
 	switch {
@@ -286,39 +337,69 @@ func (p *BlockProcessor) ProcessProposerSlashing(slashing *heze.ProposerSlashing
 	case !isSlashableValidator(&s.Validators[proposer], getCurrentEpoch(c, s)):
 		return fmt.Errorf("proposer %d is not slashable", proposer)
 	}
-	domain := getDomain(s, domainBeaconProposer, computeEpochAtSlot(c, header1.Slot))
+	return nil
+}
+
+// VerifyProposerSlashingSignatures verifies the signatures of a slashing that CheckProposerSlashing accepted.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#proposer-slashings
+func VerifyProposerSlashingSignatures(c *types.Config, s *heze.BeaconState, slashing *heze.ProposerSlashing, verify SignatureVerifier) error {
+	header := &slashing.SignedHeader1.Message
+	domain := getDomain(s, domainBeaconProposer, computeEpochAtSlot(c, header.Slot))
 	for _, signed := range []*heze.SignedBeaconBlockHeader{&slashing.SignedHeader1, &slashing.SignedHeader2} {
-		if err := p.verifyOne(s.Validators[proposer].Pubkey, &signed.Message, domain, signed.Signature); err != nil {
+		if err := reader(c, s, verify).verifyOne(s.Validators[header.ProposerIndex].Pubkey, &signed.Message, domain, signed.Signature); err != nil {
 			return err
 		}
 	}
-	return p.slashValidator(proposer)
+	return nil
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#attester-slashings
 func (p *BlockProcessor) ProcessAttesterSlashing(slashing *heze.AttesterSlashing) error {
+	slashable, err := CheckAttesterSlashing(p.config, p.state, slashing)
+	if err != nil {
+		return err
+	}
+	if err := VerifyAttesterSlashingSignatures(p.config, p.state, slashing, p.verify); err != nil {
+		return err
+	}
+	return each(slashable, func(index *types.ValidatorIndex) error { return p.slashValidator(*index) })
+}
+
+// CheckAttesterSlashing makes process_attester_slashing's checks that need no signature, and returns the validators it
+// slashes.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#attester-slashings
+func CheckAttesterSlashing(c *types.Config, s *heze.BeaconState, slashing *heze.AttesterSlashing) ([]types.ValidatorIndex, error) {
 	first, second := &slashing.Attestation1, &slashing.Attestation2
 	if !isSlashableAttestationData(&first.Data, &second.Data) {
-		return errors.New("attestations are not slashable")
+		return nil, errors.New("attestations are not slashable")
 	}
 	for _, attestation := range []*heze.IndexedAttestation{first, second} {
-		if err := p.checkIndexedAttestation(attestation); err != nil {
-			return err
+		if err := checkAttestingIndices(s, attestation.AttestingIndices); err != nil {
+			return nil, err
 		}
 	}
-	slashed, epoch := false, getCurrentEpoch(p.config, p.state)
+	var slashable []types.ValidatorIndex
 	for _, index := range first.AttestingIndices {
-		_, both := slices.BinarySearch(second.AttestingIndices, index)
-		if !both || !isSlashableValidator(&p.state.Validators[index], epoch) {
-			continue
+		if _, both := slices.BinarySearch(second.AttestingIndices, index); both && isSlashableValidator(&s.Validators[index], getCurrentEpoch(c, s)) {
+			slashable = append(slashable, index)
 		}
-		if err := p.slashValidator(index); err != nil {
+	}
+	if len(slashable) == 0 {
+		return nil, errors.New("no attester is slashable")
+	}
+	return slashable, nil
+}
+
+// VerifyAttesterSlashingSignatures verifies the signatures of a slashing that CheckAttesterSlashing accepted.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#attester-slashings
+func VerifyAttesterSlashingSignatures(c *types.Config, s *heze.BeaconState, slashing *heze.AttesterSlashing, verify SignatureVerifier) error {
+	for _, attestation := range []*heze.IndexedAttestation{&slashing.Attestation1, &slashing.Attestation2} {
+		if err := VerifyIndexedAttestation(c, s, attestation, verify); err != nil {
 			return err
 		}
-		slashed = true
-	}
-	if !slashed {
-		return errors.New("no attester is slashable")
 	}
 	return nil
 }
@@ -365,17 +446,19 @@ func (p *BlockProcessor) slashValidator(slashed types.ValidatorIndex) error {
 	return nil
 }
 
-// checkIndexedAttestation is is_valid_indexed_attestation.
+// checkAttestingIndices checks that indices are those of an indexed attestation: of validators, sorted, and each once.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#is_valid_indexed_attestation
-func (p *BlockProcessor) checkIndexedAttestation(attestation *heze.IndexedAttestation) error {
-	indices := attestation.AttestingIndices
-	for i := range indices {
-		if i > 0 && indices[i] <= indices[i-1] {
+func checkAttestingIndices(s *heze.BeaconState, indices []types.ValidatorIndex) error {
+	for i, index := range indices {
+		if i > 0 && index <= indices[i-1] {
 			return errors.New("attesting indices are not sorted, or not unique")
 		}
+		if uint64(index) >= uint64(len(s.Validators)) {
+			return fmt.Errorf("unknown validator %d", index)
+		}
 	}
-	return p.verifyAll(indices, &attestation.Data, domainBeaconAttester, attestation.Data.Target.Epoch, attestation.Signature)
+	return nil
 }
 
 // getCommittees returns the committees of the previous or the current epoch.
@@ -508,7 +591,7 @@ func (p *BlockProcessor) ProcessAttestation(attestation *heze.Attestation, paren
 	if err != nil {
 		return err
 	}
-	if err := p.checkIndexedAttestation(&heze.IndexedAttestation{AttestingIndices: attesters, Data: *data, Signature: attestation.Signature}); err != nil {
+	if err := VerifyIndexedAttestation(c, s, &heze.IndexedAttestation{AttestingIndices: attesters, Data: *data, Signature: attestation.Signature}, p.verify); err != nil {
 		return err
 	}
 
@@ -545,41 +628,65 @@ func (p *BlockProcessor) ProcessVoluntaryExit(signed *heze.SignedVoluntaryExit) 
 	if !canExit(c, v, epoch) || epoch < exit.Epoch {
 		return fmt.Errorf("validator %d cannot exit yet, or has already", exit.ValidatorIndex)
 	}
-	pending, err := getPendingBalanceToWithdraw(s, exit.ValidatorIndex)
+	pending, err := GetPendingBalanceToWithdraw(s, exit.ValidatorIndex)
 	if err != nil {
 		return err
 	}
 	if pending != 0 {
 		return fmt.Errorf("validator %d has pending withdrawals", exit.ValidatorIndex)
 	}
-	// Exits stay valid in later forks, so their domain is always of Capella.
-	domain := transition.ComputeDomain(domainVoluntaryExit, c.ForkVersion(types.Capella), s.GenesisValidatorsRoot)
-	if err := p.verifyOne(v.Pubkey, exit, domain, signed.Signature); err != nil {
+	if err := VerifyVoluntaryExitSignature(c, s, signed, p.verify); err != nil {
 		return err
 	}
 	return initiateValidatorExit(c, s, p.active, exit.ValidatorIndex)
 }
 
+// VerifyVoluntaryExitSignature verifies the signature of an exit of a validator that the state has.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/deneb/beacon-chain.md#modified-process_voluntary_exit
+func VerifyVoluntaryExitSignature(c *types.Config, s *heze.BeaconState, signed *heze.SignedVoluntaryExit, verify SignatureVerifier) error {
+	// Exits stay valid in later forks, so their domain is always of Capella.
+	domain := transition.ComputeDomain(domainVoluntaryExit, c.ForkVersion(types.Capella), s.GenesisValidatorsRoot)
+	return reader(c, s, verify).verifyOne(s.Validators[signed.Message.ValidatorIndex].Pubkey, &signed.Message, domain, signed.Signature)
+}
+
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/capella/beacon-chain.md#new-process_bls_to_execution_change
 func (p *BlockProcessor) ProcessBLSToExecutionChange(signed *heze.SignedBLSToExecutionChange) error {
-	c, s, change := p.config, p.state, &signed.Message
-	if uint64(change.ValidatorIndex) >= uint64(len(s.Validators)) {
-		return fmt.Errorf("unknown validator %d", change.ValidatorIndex)
-	}
-	credentials := &s.Validators[change.ValidatorIndex].WithdrawalCredentials
-	want := sha256.Sum256(change.FromBLSPubkey[:])
-	want[0] = blsWithdrawalPrefix
-	if *credentials != want {
-		return fmt.Errorf("validator %d does not withdraw with this BLS key", change.ValidatorIndex)
-	}
-	// The changes are valid in every fork, so their domain is of the first.
-	domain := transition.ComputeDomain(domainBLSToExecutionChange, c.ForkVersion(types.Phase0), s.GenesisValidatorsRoot)
-	if err := p.verifyOne(change.FromBLSPubkey, change, domain, signed.Signature); err != nil {
+	change := &signed.Message
+	if err := CheckBLSToExecutionChange(p.state, change); err != nil {
 		return err
 	}
+	if err := VerifyBLSToExecutionChangeSignature(p.config, p.state, signed, p.verify); err != nil {
+		return err
+	}
+	credentials := &p.state.Validators[change.ValidatorIndex].WithdrawalCredentials
 	*credentials = [32]byte{eth1WithdrawalPrefix}
 	copy(credentials[12:], change.ToExecutionAddress[:])
 	return nil
+}
+
+// CheckBLSToExecutionChange makes process_bls_to_execution_change's checks that need no signature.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/capella/beacon-chain.md#new-process_bls_to_execution_change
+func CheckBLSToExecutionChange(s *heze.BeaconState, change *heze.BLSToExecutionChange) error {
+	if uint64(change.ValidatorIndex) >= uint64(len(s.Validators)) {
+		return fmt.Errorf("unknown validator %d", change.ValidatorIndex)
+	}
+	want := sha256.Sum256(change.FromBLSPubkey[:])
+	want[0] = blsWithdrawalPrefix
+	if s.Validators[change.ValidatorIndex].WithdrawalCredentials != want {
+		return fmt.Errorf("validator %d does not withdraw with this BLS key", change.ValidatorIndex)
+	}
+	return nil
+}
+
+// VerifyBLSToExecutionChangeSignature verifies the signature of a change.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/capella/beacon-chain.md#new-process_bls_to_execution_change
+func VerifyBLSToExecutionChangeSignature(c *types.Config, s *heze.BeaconState, signed *heze.SignedBLSToExecutionChange, verify SignatureVerifier) error {
+	// The changes are valid in every fork, so their domain is of the first.
+	domain := transition.ComputeDomain(domainBLSToExecutionChange, c.ForkVersion(types.Phase0), s.GenesisValidatorsRoot)
+	return reader(c, s, verify).verifyOne(signed.Message.FromBLSPubkey, &signed.Message, domain, signed.Signature)
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-process_payload_attestation

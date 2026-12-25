@@ -2,30 +2,25 @@ package validate
 
 import (
 	"errors"
-	"os"
 	"testing"
 
 	"github.com/geanlabs/gean/internal/core/crypto/xmss"
 	"github.com/geanlabs/gean/internal/core/storage"
 	"github.com/geanlabs/gean/internal/importer"
 	"github.com/geanlabs/gean/internal/store"
+	"github.com/geanlabs/gean/internal/transition/rules"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
 	"github.com/geanlabs/gean/internal/types/versioned"
+	"github.com/geanlabs/gean/testing/testchain"
 )
 
 // newChecker returns a checker of a chain that is one block, of slot 0, whose payload timeliness
 // committee has validators 0 and 1. It takes any signature.
 func newChecker(t *testing.T) (*Checker, types.Root) {
 	t.Helper()
-	data, err := os.ReadFile("../../../testing/spectest/configs/minimal.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	c, err := types.ParseConfig(data)
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := testchain.Config(t)
 	window := make([][]types.ValidatorIndex, 3*c.SlotsPerEpoch)
 	for slot := range window {
 		window[slot] = make([]types.ValidatorIndex, c.PTCSizeIzar)
@@ -36,6 +31,7 @@ func newChecker(t *testing.T) (*Checker, types.Root) {
 		AttestingSets: []izar.AttestingSet{{Core: []types.ValidatorIndex{0, 1}}}, PTCWindow: window,
 	}
 	block := &izar.SignedBeaconBlock{}
+	var err error
 	if block.Message.StateRoot, err = c.SSZ().HashTreeRoot(anchor); err != nil {
 		t.Fatal(err)
 	}
@@ -48,14 +44,16 @@ func newChecker(t *testing.T) (*Checker, types.Root) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return New(c, chain, anySignature), root
+	return New(c, chain, rules.Verifiers{XMSS: anySignature}), root
 }
 
 // Two votes of a validator may both be with a worker at once. Only the first to come back counts, and
 // one that fails there leaves the other its place.
 func TestAcceptOnce(t *testing.T) {
 	c, root := newChecker(t)
-	message := &izar.PayloadAttestationMessage{ValidatorIndex: 1, Data: izar.PayloadAttestationData{BeaconBlockRoot: root}}
+	message := &versioned.PayloadAttestationMessage{Izar: &izar.PayloadAttestationMessage{
+		ValidatorIndex: 1, Data: izar.PayloadAttestationData{BeaconBlockRoot: root},
+	}}
 	first, err := c.PayloadAttestationMessage(message, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -86,11 +84,133 @@ func TestPruneKeepsWhatStillCounts(t *testing.T) {
 	for _, s := range []types.Slot{slot, slot - 1, slot - 20} {
 		c.payloadAttestations[slotVote{slot: s}] = true
 		c.preferences[preferencesKey{slot: s}] = &izar.ProposerPreferences{}
-		c.attestations[epochVote{epoch: types.Epoch(uint64(s) / c.config.SlotsPerEpoch)}] = true
+		epoch := types.Epoch(uint64(s) / c.config.SlotsPerEpoch)
+		c.attestations[epochVote{epoch: epoch}] = true
+		c.aggregators[epochVote{epoch: epoch}] = true
+		c.aggregates[committeeVote{data: izar.AttestationData{Slot: s, Target: izar.Checkpoint{Epoch: epoch}}}] = seenBits{{1}}
+		c.syncMessages[syncVote{slot: s}] = true
+		c.contributionAggregators[syncVote{slot: s}] = true
+		c.contributions[syncPart{slot: s}] = seenBits{{1}}
 	}
 	c.Prune()
 	if len(c.payloadAttestations) != 2 || len(c.preferences) != 2 || len(c.attestations) != 2 || len(c.payloads) != 1 {
 		t.Errorf("%d payload votes, %d preferences, %d attestations and %d payloads left, want 2, 2, 2 and 1",
 			len(c.payloadAttestations), len(c.preferences), len(c.attestations), len(c.payloads))
+	}
+	for name, left := range map[string]int{
+		"aggregators": len(c.aggregators), "aggregates": len(c.aggregates), "sync committee messages": len(c.syncMessages),
+		"contribution aggregators": len(c.contributionAggregators), "contributions": len(c.contributions),
+	} {
+		if left != 2 {
+			t.Errorf("%d %s left, want 2", left, name)
+		}
+	}
+}
+
+// What is signed with BLS has nothing to say in Izar. Who sends it for a slot of Izar breaks the rules if the message
+// has a topic there, but what comes a little late does not.
+func TestBLSInIzar(t *testing.T) {
+	c, root := newChecker(t)
+	var genesisMs uint64
+	// The vote is good but for its fork. With two validators, most slots have an empty committee.
+	vote := izar.AttestationData{BeaconBlockRoot: root, Target: izar.Checkpoint{Root: root}}
+	var attester types.ValidatorIndex
+	for ; ; vote.Slot++ {
+		committees, err := c.rules.Committees(c.chain.RecentState(root), vote.Slot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(committees) != 1 {
+			t.Fatalf("%d committees, want 1", len(committees))
+		}
+		if len(committees[0]) > 0 {
+			attester = committees[0][0]
+			break
+		}
+	}
+	voteMs := uint64(vote.Slot) * c.config.SlotDurationMs
+	for _, tt := range []struct {
+		name     string
+		check    func() (*Pending, error)
+		rejected bool
+	}{
+		{"attestation", func() (*Pending, error) {
+			return c.Attestation(&versioned.SingleAttestation{BLS: &heze.SingleAttestation{AttesterIndex: attester, Data: vote}}, uint64(vote.Slot), voteMs)
+		}, true},
+		{"aggregate", func() (*Pending, error) {
+			signed := &heze.SignedAggregateAndProof{}
+			signed.Message.Aggregate = heze.Attestation{Data: vote, CommitteeBits: []byte{1}}
+			return c.AggregateAndProof(signed, voteMs)
+		}, true},
+		{"bid", func() (*Pending, error) {
+			return c.ExecutionPayloadBid(&versioned.Bid{BLS: &heze.SignedExecutionPayloadBid{}}, genesisMs)
+		}, true},
+		{"preferences", func() (*Pending, error) {
+			signed := &heze.SignedProposerPreferences{}
+			signed.Message.ProposalSlot = 1
+			return c.ProposerPreferences(&versioned.Preferences{BLS: signed}, genesisMs)
+		}, false},
+		{"proposer slashing", func() (*Pending, error) {
+			return c.ProposerSlashing(&versioned.ProposerSlashing{BLS: &heze.ProposerSlashing{}})
+		}, false},
+		{"attester slashing", func() (*Pending, error) {
+			slashing := &heze.AttesterSlashing{}
+			slashing.Attestation1.AttestingIndices = []types.ValidatorIndex{0}
+			slashing.Attestation2.AttestingIndices = []types.ValidatorIndex{0}
+			return c.AttesterSlashing(&versioned.AttesterSlashing{BLS: slashing}, genesisMs)
+		}, false},
+		{"exit", func() (*Pending, error) { return c.VoluntaryExit(&heze.SignedVoluntaryExit{}, genesisMs) }, false},
+		{"credential change", func() (*Pending, error) { return c.BLSToExecutionChange(&heze.SignedBLSToExecutionChange{}) }, false},
+		{"sync committee message", func() (*Pending, error) {
+			return c.SyncCommitteeMessage(&heze.SyncCommitteeMessage{BeaconBlockRoot: root}, 0, genesisMs)
+		}, false},
+		{"contribution", func() (*Pending, error) {
+			return c.ContributionAndProof(&heze.SignedContributionAndProof{}, genesisMs)
+		}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := tt.check()
+			if err == nil || errors.Is(err, ErrSeen) || Rejected(err) != tt.rejected {
+				t.Errorf("err = %v, want one that rejects the message: %t", err, tt.rejected)
+			}
+		})
+	}
+}
+
+func TestCovers(t *testing.T) {
+	seen := seenBits{{0b0011, 0}, {0b1100, 1}}
+	for _, tt := range []struct {
+		voters []byte
+		want   bool
+	}{
+		{[]byte{0b0001, 0}, true},
+		{[]byte{0b1100, 1}, true},
+		{[]byte{0b0111, 0}, false}, // no single one has them all
+		{[]byte{0b0011, 1}, false},
+		{[]byte{0b0001}, false},
+	} {
+		if got := seen.covers(tt.voters); got != tt.want {
+			t.Errorf("covers(%b) = %t, want %t", tt.voters, got, tt.want)
+		}
+	}
+}
+
+func TestMarkAggregate(t *testing.T) {
+	aggregators, aggregates := map[string]bool{}, map[string]seenBits{}
+	for _, tt := range []struct {
+		by, vote string
+		voters   byte
+		want     error
+	}{
+		{"a", "v", 0b0011, nil},
+		{"a", "v", 0b0111, ErrSeen},
+		{"b", "v", 0b0001, ErrSeen},
+		{"b", "v", 0b0110, nil},
+		{"c", "v", 0b0110, ErrSeen},
+		{"c", "w", 0b0110, nil},
+	} {
+		if err := markAggregate(aggregators, tt.by, aggregates, tt.vote, []byte{tt.voters}); !errors.Is(err, tt.want) {
+			t.Errorf("aggregate %04b of %s by %s: %v, want %v", tt.voters, tt.vote, tt.by, err, tt.want)
+		}
 	}
 }

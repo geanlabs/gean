@@ -82,7 +82,7 @@ func TestMessagesOfAnotherFork(t *testing.T) {
 			if izarMessage {
 				e = &versioned.Envelope{Izar: &izar.SignedExecutionPayloadEnvelope{}}
 			}
-			return r.VerifyEnvelope(s, e, Verifiers{})
+			return r.CheckEnvelope(s, e, nil)
 		},
 		"payload vote": func(s *versioned.State, izarMessage bool) error {
 			m := &versioned.PayloadAttestationMessage{BLS: &heze.PayloadAttestationMessage{}}

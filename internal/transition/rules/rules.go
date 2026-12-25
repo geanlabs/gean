@@ -188,6 +188,18 @@ func (r *Rules) Apply(parent *versioned.State, b *versioned.Block, v Verifiers) 
 	return s, nil
 }
 
+// ProposerAt returns the proposer of a slot in the state's epoch or the next, or false if the state does not know it. A
+// state from before Izar knows none in it, as the upgrade draws them anew.
+func (r *Rules) ProposerAt(s *versioned.State, slot types.Slot) (types.ValidatorIndex, bool) {
+	if s.Izar != nil {
+		return izar.ProposerAt(r.config, s.Izar, slot)
+	}
+	if r.config.ForkAt(types.Epoch(uint64(slot)/r.config.SlotsPerEpoch)) == types.Izar {
+		return 0, false
+	}
+	return heze.ProposerAt(r.config, s.AsHeze(), slot)
+}
+
 // Committees returns the committees of a slot, which are not to be changed.
 func (r *Rules) Committees(s *versioned.State, slot types.Slot) ([][]types.ValidatorIndex, error) {
 	if s.Izar != nil {
@@ -300,13 +312,16 @@ func common(first, second []types.ValidatorIndex) []types.ValidatorIndex {
 	return both
 }
 
-// VerifyEnvelope checks a payload envelope against the post state of its block, and leaves the payload itself to the
-// execution engine.
-func (r *Rules) VerifyEnvelope(s *versioned.State, e *versioned.Envelope, v Verifiers) error {
+// CheckEnvelope checks a payload envelope against the post state of its block, and leaves the payload itself to the
+// execution engine. It verifies no signature if v is nil.
+func (r *Rules) CheckEnvelope(s *versioned.State, e *versioned.Envelope, v *Verifiers) error {
 	var envelope, requests any
 	var signature types.BLSSignature
 	switch {
 	case e.Izar != nil && s.Izar != nil:
+		if v == nil {
+			return izar.CheckExecutionPayloadEnvelope(r.config, s.Izar, &e.Izar.Message)
+		}
 		return izar.VerifyExecutionPayloadEnvelope(r.config, s.Izar, e.Izar, v.XMSS)
 	case e.Heze != nil && s.Heze != nil:
 		envelope, requests, signature = &e.Heze.Message, &e.Heze.Message.ExecutionRequests, e.Heze.Signature
@@ -323,7 +338,11 @@ func (r *Rules) VerifyEnvelope(s *versioned.State, e *versioned.Envelope, v Veri
 	if err != nil {
 		return err
 	}
-	return heze.VerifyExecutionPayloadEnvelope(r.config, s.AsHeze(), e.Message(), root, requestsRoot, signature, v.BLS)
+	var verify heze.SignatureVerifier
+	if v != nil {
+		verify = v.BLS
+	}
+	return heze.VerifyExecutionPayloadEnvelope(r.config, s.AsHeze(), e.Message(), root, requestsRoot, signature, verify)
 }
 
 // VerifyPayloadVote verifies the signature of a payload vote.
@@ -335,4 +354,49 @@ func (r *Rules) VerifyPayloadVote(s *versioned.State, m *versioned.PayloadAttest
 		return izar.VerifyPayloadAttestationMessage(r.config, s.Izar, m.Izar, v.XMSS)
 	}
 	return heze.VerifyPayloadAttestationMessage(r.config, s.AsHeze(), m.BLS, v.BLS)
+}
+
+// CheckBuilder checks that index is a builder whose bids for payloads count.
+func (r *Rules) CheckBuilder(s *versioned.State, index types.BuilderIndex) error {
+	if s.Izar != nil {
+		return izar.CheckBuilder(s.Izar, index)
+	}
+	return heze.CheckBuilder(s.AsHeze(), index)
+}
+
+// The functions below are of a builder that CheckBuilder accepts.
+
+// BuilderBidLimit returns the number of bids that a builder may submit for each slot and parent.
+func (r *Rules) BuilderBidLimit(s *versioned.State, index types.BuilderIndex) (uint64, error) {
+	if s.Izar != nil {
+		return izar.BuilderBidLimit(s.Izar, index)
+	}
+	return heze.BuilderBidLimit(s.AsHeze(), index)
+}
+
+func (r *Rules) CanBuilderCoverBid(s *versioned.State, index types.BuilderIndex, amount types.Gwei) (bool, error) {
+	if s.Izar != nil {
+		return izar.CanBuilderCoverBid(r.config, s.Izar, index, amount)
+	}
+	return heze.CanBuilderCoverBid(r.config, s.AsHeze(), index, amount)
+}
+
+// NamesBuilder reports whether an exit request is one that the builder's owner can make.
+func (r *Rules) NamesBuilder(s *versioned.State, request *izartypes.BuilderExitRequest, index types.BuilderIndex) bool {
+	if s.Izar != nil {
+		return izar.NamesBuilder(request, &s.Izar.Builders[index])
+	}
+	builder := &s.AsHeze().Builders[index]
+	return request.Pubkey == builder.Pubkey && request.SourceAddress == builder.ExecutionAddress
+}
+
+// VerifyBid verifies the signature of a bid.
+func (r *Rules) VerifyBid(s *versioned.State, b *versioned.Bid, v Verifiers) error {
+	if (s.Izar == nil) != (b.Izar == nil) {
+		return errOtherFork
+	}
+	if b.Izar != nil {
+		return izar.VerifyExecutionPayloadBidSignature(r.config, s.Izar, b.Izar, v.XMSS)
+	}
+	return heze.VerifyExecutionPayloadBidSignature(r.config, s.AsHeze(), b.BLS, v.BLS)
 }
