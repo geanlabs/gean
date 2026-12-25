@@ -1,0 +1,77 @@
+# A chain that starts with Heze and gets to Izar in epoch 4. All validators are gean's: besides its validator client, the
+# package gives only ethlambda's both kinds of keys, and that signs with keys of another leanVM than the genesis has. The
+# other clients follow the chain through the upgrade, but not Lighthouse, whose version for the devnet cannot decode the
+# genesis state of Heze.
+participants:
+  - cl_type: prysm
+    cl_image: ethpandaops/prysm-beacon-chain:orb-devnet-1-minimal-940976c
+    vc_type: gean
+    vc_image: gean:ci
+    el_type: geth
+    el_image: ethpandaops/geth:hegota-devnet-1-137e737
+    validator_count: 32
+    supernode: true
+  - cl_type: gean
+    cl_image: gean:ci
+    el_type: geth
+    el_image: ethpandaops/geth:hegota-devnet-1-137e737
+    validator_count: 32
+    # It finds out from its validators how many columns to keep.
+    supernode: false
+  - cl_type: gean
+    cl_image: gean:ci
+    el_type: geth
+    el_image: ethpandaops/geth:hegota-devnet-1-137e737
+    validator_count: 32
+    supernode: true
+  - cl_type: teku
+    cl_image: ethpandaops/teku:orb-devnet-1-b9d974a
+    el_type: geth
+    el_image: ethpandaops/geth:hegota-devnet-1-137e737
+    validator_count: 0
+    supernode: true
+  - cl_type: lodestar
+    cl_image: ethpandaops/lodestar:orb-devnet-1-d8f49b4
+    el_type: geth
+    el_image: ethpandaops/geth:hegota-devnet-1-137e737
+    validator_count: 0
+    supernode: true
+  - cl_type: nimbus
+    cl_image: ethpandaops/nimbus-eth2:orb-devnet-1-minimal-91c2272
+    el_type: geth
+    el_image: ethpandaops/geth:hegota-devnet-1-137e737
+    validator_count: 0
+    supernode: true
+  - cl_type: silver
+    cl_image: ethpandaops/silver:orb-devnet-1-minimal-6481e30
+    el_type: geth
+    el_image: ethpandaops/geth:hegota-devnet-1-137e737
+    validator_count: 0
+    supernode: true
+  - cl_type: ethlambda
+    cl_image: ethpandaops/ethlambda:orb-devnet-1-a835cfa
+    el_type: geth
+    el_image: ethpandaops/geth:hegota-devnet-1-137e737
+    validator_count: 0
+    supernode: true
+
+network_params:
+  preset: minimal
+  gloas_fork_epoch: 0
+  heze_fork_epoch: 0
+  # This makes the package give clients their post-quantum flags and keys. The chain has Izar in its place.
+  pq_fork_epoch: 4
+  # Validators without keys for Izar leave the chain there.
+  seed_pq_registrations: true
+  # Every validator client derives its keys first, all on one machine.
+  genesis_delay: 360
+  withdrawal_type: "0x02"
+  # The keys that are published for the package's own mnemonic are of an older leanVM.
+  preregistered_validator_keys_mnemonic: "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+
+ethereum_genesis_generator_params:
+  image: ethpandaops/ethereum-genesis-generator:spec-v1.7.3
+  extra_env:
+    IZAR_FORK_EPOCH: "4"
+
+additional_services: []

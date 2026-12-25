@@ -5,8 +5,10 @@ package kurtosis
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math/bits"
 	"net/http"
 	"os"
 	"strconv"
@@ -21,8 +23,18 @@ const (
 	wantFinalized = 8
 )
 
-// validators has the number of validators of each of the first nodes of BEACON_NODES, in order. The rest follow.
-var validators = []int{32, 32, 32, 12, 12, 12}
+// validators has the number of validators of each of the first nodes of BEACON_NODES, in order, as VALIDATORS gives them.
+// The rest follow.
+var validators = func() (counts []int) {
+	for text := range strings.SplitSeq(os.Getenv("VALIDATORS"), ",") {
+		n, err := strconv.Atoi(text)
+		if err != nil {
+			panic(err)
+		}
+		counts = append(counts, n)
+	}
+	return counts
+}()
 
 // node returns the index in BEACON_NODES of the node of a validator.
 func node(validator int) int {
@@ -71,6 +83,10 @@ type block struct {
 	Message struct {
 		Proposer int `json:"proposer_index,string"`
 		Body     struct {
+			// SyncAggregate is there until Izar.
+			SyncAggregate *struct {
+				Bits string `json:"sync_committee_bits"`
+			} `json:"sync_aggregate"`
 			Bid struct {
 				Message struct {
 					ParentHash string `json:"parent_block_hash"`
@@ -190,6 +206,14 @@ func TestNetworkFinalizes(t *testing.T) {
 	checkPeers(t, names, urls)
 	checkCustody(t, names[1], urls[1], validators[1])
 
+	var spec struct {
+		Izar int `json:"IZAR_FORK_EPOCH,string"`
+	}
+	if _, err := get(urls[1]+"/eth/v1/config/spec", &spec); err != nil {
+		t.Fatal(err)
+	}
+	// signers has how many of the sync committee signed, and members how many could have.
+	signers, members := 0, 0
 	proposed, withheld, empty := make([]int, len(validators)), make([]int, len(validators)), 0
 	var parent block
 	for slot := 1; slot <= wantFinalized*slotsPerEpoch; slot++ {
@@ -214,6 +238,20 @@ func TestNetworkFinalizes(t *testing.T) {
 		if _, err := get(fmt.Sprintf("%s/eth/v2/beacon/blocks/%s", urls[0], first.Root), &b); err != nil {
 			t.Fatal(err)
 		}
+		sync := b.Message.Body.SyncAggregate
+		if isIzar := slot >= spec.Izar*slotsPerEpoch; isIzar != (sync == nil) {
+			t.Errorf("slot %d: a block of Izar: %t, want %t", slot, sync == nil, isIzar)
+		}
+		if sync != nil {
+			signed, err := hex.DecodeString(strings.TrimPrefix(sync.Bits, "0x"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			members += 8 * len(signed)
+			for _, eight := range signed {
+				signers += bits.OnesCount8(eight)
+			}
+		}
 		// A block builds on the payload of its parent, if that was revealed in time.
 		bid, parentBid := b.Message.Body.Bid.Message, parent.Message.Body.Bid.Message
 		if parentBid.Hash != "" && bid.ParentHash != parentBid.Hash {
@@ -225,6 +263,12 @@ func TestNetworkFinalizes(t *testing.T) {
 	}
 	if empty > wantFinalized*slotsPerEpoch/8 {
 		t.Errorf("%d of %d slots have no block", empty, wantFinalized*slotsPerEpoch)
+	}
+	if spec.Izar > 0 {
+		t.Logf("%d of %d signatures of sync committees are in blocks", signers, members)
+		if signers <= members/2 {
+			t.Errorf("only %d of %d signatures of sync committees are in blocks", signers, members)
+		}
 	}
 	for i, n := range proposed {
 		t.Logf("%s proposed %d of %d blocks", names[i], n, wantFinalized*slotsPerEpoch)
