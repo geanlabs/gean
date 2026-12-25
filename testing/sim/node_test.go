@@ -122,30 +122,73 @@ func waitForBlock(t *testing.T, address, slot, root string) {
 	t.Fatalf("waited in vain for block %s of slot %s, last %s", root, slot, body)
 }
 
+// network has the files of a chain's network, and an execution client.
+type network struct {
+	t            *testing.T
+	dir          string
+	secret       string
+	executionURL string
+	now          clock.Clock
+}
+
+func newNetwork(t *testing.T, chain *testchain.Chain, now clock.Clock) *network {
+	t.Helper()
+	n := &network{t: t, dir: t.TempDir(), now: now}
+	genesis, err := chain.Config.SSZ().MarshalSSZ(chain.Genesis.State)
+	check(t, err)
+	n.file("network/config.yaml", string(testchain.ConfigYAML(t)))
+	n.file("network/genesis.ssz", string(genesis))
+	n.secret = n.file("jwt", strings.Repeat("ab", 32))
+	executionClient := httptest.NewServer(http.HandlerFunc(engine))
+	t.Cleanup(executionClient.Close)
+	n.executionURL = executionClient.URL
+	return n
+}
+
+func (n *network) file(name, content string) string {
+	n.t.Helper()
+	path := filepath.Join(n.dir, name)
+	check(n.t, os.MkdirAll(filepath.Dir(path), 0o700))
+	check(n.t, os.WriteFile(path, []byte(content), 0o600))
+	return path
+}
+
+// config returns the configuration of the node of a name.
+func (n *network) config(name string) node.Config {
+	n.t.Helper()
+	return node.Config{
+		NetworkDir: filepath.Join(n.dir, "network"), DataDir: filepath.Join(n.dir, name),
+		ExecutionURL: n.executionURL, JWTSecretFile: n.secret, Port: freePort(n.t), AdvertiseIP: net.IPv4(127, 0, 0, 1),
+		APIAddress: fmt.Sprintf("127.0.0.1:%d", freePort(n.t)), MetricsAddress: fmt.Sprintf("127.0.0.1:%d", freePort(n.t)),
+		Clock: n.now, Verify: testchain.AnySignature,
+	}
+}
+
+// address returns what a peer dials the node of a configuration at. It gives the node its key.
+func (n *network) address(cfg node.Config) string {
+	n.t.Helper()
+	key := strings.Repeat("0a", 32)
+	n.file(filepath.Base(cfg.DataDir)+"/node.key", key)
+	raw, err := hex.DecodeString(key)
+	check(n.t, err)
+	private, err := libp2pcrypto.UnmarshalSecp256k1PrivateKey(raw)
+	check(n.t, err)
+	id, err := peer.IDFromPrivateKey(private)
+	check(n.t, err)
+	return fmt.Sprintf("/ip4/127.0.0.1/udp/%d/quic-v1/p2p/%s", cfg.Port, id)
+}
+
 // A node with nothing but the network's files gets the chain from another over real sockets, and has it
 // after a restart.
 func TestNodesSync(t *testing.T) {
 	chain := testchain.New(t)
 	c := chain.Config
 	blocks := chain.Extend(chain.Genesis, 60)
-	dir := t.TempDir()
-	file := func(name, content string) string {
-		path := filepath.Join(dir, name)
-		check(t, os.MkdirAll(filepath.Dir(path), 0o700))
-		check(t, os.WriteFile(path, []byte(content), 0o600))
-		return path
-	}
-	genesis, err := c.SSZ().MarshalSSZ(chain.Genesis.State)
-	check(t, err)
-	file("network/config.yaml", string(testchain.ConfigYAML(t)))
-	file("network/genesis.ssz", string(genesis))
-	secret := file("jwt", strings.Repeat("ab", 32))
-	executionClient := httptest.NewServer(http.HandlerFunc(engine))
-	defer executionClient.Close()
 	now := clock.NewFake(clock.FromUnixMilli(chain.Genesis.State.GenesisTime*1000 + 61*c.SlotDurationMs))
+	n := newNetwork(t, chain, now)
 
 	// The first node's store has the chain.
-	backend, err := storage.NewPebbleBackend(filepath.Join(dir, "a", "chain"))
+	backend, err := storage.NewPebbleBackend(filepath.Join(n.dir, "a", "chain"))
 	check(t, err)
 	i, err := importer.New(c, store.New(c, backend), chain.Genesis.Signed, chain.Genesis.State, testchain.AnySignature)
 	check(t, err)
@@ -155,31 +198,16 @@ func TestNodesSync(t *testing.T) {
 		check(t, i.OnPayloadStatus(b.Envelope, execution.PayloadStatus{Validity: execution.Valid}))
 	}
 	check(t, backend.Close())
-	key := strings.Repeat("0a", 32)
-	file("a/node.key", key)
-	raw, err := hex.DecodeString(key)
-	check(t, err)
-	private, err := libp2pcrypto.UnmarshalSecp256k1PrivateKey(raw)
-	check(t, err)
-	id, err := peer.IDFromPrivateKey(private)
-	check(t, err)
 
-	config := func(name string) node.Config {
-		return node.Config{
-			NetworkDir: filepath.Join(dir, "network"), DataDir: filepath.Join(dir, name),
-			ExecutionURL: executionClient.URL, JWTSecretFile: secret, Port: freePort(t), AdvertiseIP: net.IPv4(127, 0, 0, 1),
-			APIAddress: fmt.Sprintf("127.0.0.1:%d", freePort(t)), MetricsAddress: fmt.Sprintf("127.0.0.1:%d", freePort(t)), Clock: now, Verify: testchain.AnySignature,
-		}
-	}
-	a, b := config("a"), config("b")
+	a, b := n.config("a"), n.config("b")
+	b.Bootnodes = []string{n.address(a)}
 	stopA := start(t, a)
 	waitForMetric(t, a.MetricsAddress, "beacon_head_slot 60")
-	b.Bootnodes = []string{fmt.Sprintf("/ip4/127.0.0.1/udp/%d/quic-v1/p2p/%s", a.Port, id)}
 	stopB := start(t, b)
 	waitForMetric(t, b.MetricsAddress, "beacon_head_slot 60")
 	waitForMetric(t, b.MetricsAddress, "libp2p_peers 1")
 	// A third starts from the finalized block of the first, and gets those before it too.
-	d := config("d")
+	d := n.config("d")
 	d.CheckpointURL, d.Bootnodes = "http://"+a.APIAddress, b.Bootnodes
 	start(t, d)
 	waitForMetric(t, d.MetricsAddress, "beacon_head_slot 60")

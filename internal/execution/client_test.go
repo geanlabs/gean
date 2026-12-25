@@ -106,13 +106,13 @@ func TestNewPayload(t *testing.T) {
 		want    PayloadStatus
 		wantErr string
 	}{
-		{answer: `"result":{"status":"VALID","latestValidHash":null,"validationError":null}`, want: PayloadStatus{Validity: Valid}},
-		{answer: `"result":{"status":"SYNCING"}`, want: PayloadStatus{Validity: Unknown}},
-		{answer: `"result":{"status":"ACCEPTED"}`, want: PayloadStatus{Validity: Unknown}},
-		{answer: `"result":{"status":"INVALID_BLOCK_HASH"}`, want: PayloadStatus{Validity: Invalid}},
+		{answer: `"result":{"status":"VALID","latestValidHash":null,"validationError":null}`, want: PayloadStatus{Status: "VALID", Validity: Valid}},
+		{answer: `"result":{"status":"SYNCING"}`, want: PayloadStatus{Status: "SYNCING", Validity: Unknown}},
+		{answer: `"result":{"status":"ACCEPTED"}`, want: PayloadStatus{Status: "ACCEPTED", Validity: Unknown}},
+		{answer: `"result":{"status":"INVALID_BLOCK_HASH"}`, want: PayloadStatus{Status: "INVALID_BLOCK_HASH", Validity: Invalid}},
 		{
 			answer: `"result":{"status":"INVALID","latestValidHash":"0xaa` + strings.Repeat("00", 31) + `","validationError":"bad gas"}`,
-			want:   PayloadStatus{Validity: Invalid, LatestValidHash: &valid, Reason: "bad gas"},
+			want:   PayloadStatus{Status: "INVALID", Validity: Invalid, LatestValidHash: &valid, Reason: "bad gas"},
 		},
 		{answer: `"result":{"status":"MAYBE"}`, wantErr: "MAYBE"},
 		{answer: `"result":{}`, wantErr: "status"},

@@ -251,6 +251,7 @@ func (c *Chain) Produce(ctx context.Context, slot types.Slot, reveal izar.VRFPro
 }
 
 func (c *Chain) keep(produced *Produced) {
+	c.Telemetry.Built(produced.Envelope.BeaconBlockRoot, produced.Block.Slot, produced.Block.ProposerIndex)
 	c.proposals.mu.Lock()
 	defer c.proposals.mu.Unlock()
 	maps.DeleteFunc(c.proposals.made, func(_ types.Root, old *Produced) bool { return old.Block.Slot+1 < produced.Block.Slot })
