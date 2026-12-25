@@ -91,11 +91,6 @@ func (s *Service) Set(entry enr.Entry) {
 	s.local.Set(entry)
 }
 
-// Delete is the inverse of Set.
-func (s *Service) Delete(entry enr.Entry) {
-	s.local.Delete(entry)
-}
-
 // Self returns this node's current record.
 func (s *Service) Self() *enode.Node {
 	return s.udp.Self()

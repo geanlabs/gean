@@ -37,6 +37,8 @@ const (
 	GoodbyeShutdown          GoodbyeReason = 1
 	GoodbyeIrrelevantNetwork GoodbyeReason = 2
 	GoodbyeFault             GoodbyeReason = 3
+	// GoodbyeTooManyPeers is not in the spec, which leaves codes from 128 on to clients, but they share it.
+	GoodbyeTooManyPeers GoodbyeReason = 129
 )
 
 type (

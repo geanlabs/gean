@@ -75,3 +75,20 @@ func peerIDFromPubkey(pub *ecdsa.PublicKey) (peer.ID, error) {
 	}
 	return peer.IDFromPublicKey(key)
 }
+
+// NodeID returns the discv5 ID of the node with a libp2p identity.
+func NodeID(id peer.ID) (enode.ID, error) {
+	key, err := id.ExtractPublicKey()
+	if err != nil {
+		return enode.ID{}, fmt.Errorf("key of %s: %w", id, err)
+	}
+	raw, err := key.Raw()
+	if err != nil {
+		return enode.ID{}, fmt.Errorf("key of %s: %w", id, err)
+	}
+	pub, err := gethcrypto.DecompressPubkey(raw)
+	if err != nil {
+		return enode.ID{}, fmt.Errorf("key of %s: %w", id, err)
+	}
+	return enode.PubkeyToIDV4(pub), nil
+}
