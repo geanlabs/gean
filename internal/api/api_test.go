@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -280,5 +281,45 @@ func TestPosts(t *testing.T) {
 		if response.Code != tt.status || !strings.Contains(response.Body.String(), tt.want) {
 			t.Errorf("%s %s: status %d, %.200s, want %d, %s", tt.path, tt.body, response.Code, response.Body, tt.status, tt.want)
 		}
+	}
+}
+
+// Fork choice holds the blocks from the finalized one, slot 24, on: each as a pending, an empty and a
+// full node.
+func TestForkChoice(t *testing.T) {
+	f := newFixture(t)
+	code, got := f.get("GET", "/eth/v2/debug/fork_choice", "")
+	if code != 200 {
+		t.Fatalf("status %d: %v", code, got)
+	}
+	finalized, head := f.blocks[23], f.blocks[40]
+	if at(t, got, "data.finalized_checkpoint.root") != hexRoot(finalized.Root) {
+		t.Errorf("finalized %v, want block 24", at(t, got, "data.finalized_checkpoint"))
+	}
+	nodes := at(t, got, "data.fork_choice_nodes").([]any)
+	if len(nodes) != 3*18 {
+		t.Fatalf("%d nodes, want 3 for each of 18 blocks", len(nodes))
+	}
+	for _, tt := range []struct {
+		node                                   any
+		root, status, parentRoot, parentStatus any
+	}{
+		{nodes[0], hexRoot(finalized.Root), "pending", hexRoot(f.blocks[22].Root), nil},
+		{nodes[1], hexRoot(finalized.Root), "empty", hexRoot(finalized.Root), "pending"},
+		{nodes[51], hexRoot(head.Root), "pending", hexRoot(f.blocks[39].Root), "full"},
+		{nodes[53], hexRoot(head.Root), "full", hexRoot(head.Root), "pending"},
+	} {
+		got := []any{at(t, tt.node, "block_root"), at(t, tt.node, "payload_status"), at(t, tt.node, "parent_root"), at(t, tt.node, "parent_payload_status")}
+		if want := []any{tt.root, tt.status, tt.parentRoot, tt.parentStatus}; !slices.Equal(got, want) {
+			t.Errorf("node %v, want %v", got, want)
+		}
+	}
+	if at(t, nodes[53], "execution_block_hash") != fmt.Sprintf("0x%x", head.Envelope.Message.Payload.BlockHash) ||
+		at(t, nodes[53], "validity") != "valid" {
+		t.Errorf("full node of the head %v", nodes[53])
+	}
+	// Votes reach block 40 and its chain, and none the head yet.
+	if at(t, nodes[48], "weight") == "0" || at(t, nodes[51], "weight") != "0" {
+		t.Errorf("weights %v and %v", at(t, nodes[48], "weight"), at(t, nodes[51], "weight"))
 	}
 }

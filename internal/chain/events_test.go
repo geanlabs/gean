@@ -4,7 +4,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/geanlabs/gean/internal/forkchoice"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/izar"
 	"github.com/geanlabs/gean/testing/testchain"
 )
 
@@ -62,13 +64,24 @@ func TestEventsOfALongChain(t *testing.T) {
 	defer stop()
 	list := blocks.Extend(blocks.Genesis, 40)
 	n.importAll(list...)
-	transitions := map[types.Slot]bool{}
+	transitions, payloads := map[types.Slot]bool{}, 0
 	for {
 		event := nextEvent[HeadEvent](t, events)
+		// The head's payload comes after its block.
+		if event.PayloadChanged {
+			if event.Status != forkchoice.Full || event.EpochTransition {
+				t.Errorf("payload of the head %+v", event)
+			}
+			payloads++
+			continue
+		}
 		transitions[event.Slot] = event.EpochTransition
 		if event.Root == list[39].Root {
 			break
 		}
+	}
+	if payloads == 0 {
+		t.Error("no payload of the head")
 	}
 	for slot, transition := range transitions {
 		if want := slot%8 == 0; transition != want {
@@ -108,5 +121,34 @@ func TestSubscriptionsEnd(t *testing.T) {
 	stop()
 	if _, ok := <-stopped; ok {
 		t.Error("an event after the subscription ended")
+	}
+}
+
+// Gossip goes only to those who ask for it, as it may be a thousand messages a slot.
+func TestGossipSubscriptions(t *testing.T) {
+	n := newNode(t, testchain.New(t), 1)
+	plain, stop := n.Subscribe()
+	defer stop()
+	gossip, stopGossip := n.SubscribeGossip()
+	defer stopGossip()
+	vote := &izar.SingleAttestation{AttesterIndex: 7}
+	n.events.sendGossip(vote)
+	n.events.send(HeadEvent{})
+	if got := <-plain; got != (HeadEvent{}) {
+		t.Errorf("without gossip: %v first, want the head", got)
+	}
+	if got := <-gossip; got != vote {
+		t.Errorf("with gossip: %v first, want the vote", got)
+	}
+	<-gossip
+	// A slot's votes come faster than they can be sent on.
+	const votes = 10_000
+	for range votes {
+		n.events.sendGossip(vote)
+	}
+	for i := range votes {
+		if got := <-gossip; got != vote {
+			t.Fatalf("message %d is %v, want a vote", i, got)
+		}
 	}
 }
