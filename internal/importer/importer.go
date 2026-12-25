@@ -281,14 +281,10 @@ func (i *Importer) OnPayloadStatus(root types.Root, status execution.PayloadStat
 	if status.Validity != execution.Invalid {
 		return i.forkChoice.OnPayload(root, status.Validity == execution.Valid)
 	}
-	s, ok := i.states[root]
-	if !ok {
-		return fmt.Errorf("payload: %w %x", forkchoice.ErrUnknownBlock, root)
-	}
 	// Without a last valid ancestor the fault may be in what this block's bid commits to rather than
 	// in the payload, which another block may commit to as well.
 	if status.LatestValidHash != nil {
-		if err := i.forkChoice.InvalidatePayload(s.LatestExecutionPayloadBid.BlockHash, status.LatestValidHash); err != nil {
+		if err := i.forkChoice.OnInvalidPayload(root, *status.LatestValidHash); err != nil {
 			return err
 		}
 	}

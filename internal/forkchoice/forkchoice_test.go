@@ -37,6 +37,7 @@ func newStore(slot types.Slot) *Store {
 		votersTotal:  8 * unit,
 		messages:     make([]message, 8),
 		equivocating: map[types.ValidatorIndex]bool{},
+		payloads:     map[types.Hash32]payloadState{},
 		blocks: []block{
 			{root: genesis, parent: -1},
 			{root: parent, slot: 1, proposer: 1},
@@ -194,7 +195,7 @@ func TestShouldBuildOnFull(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newStore(tc.slot)
 			b := &s.blocks[s.indices[child]]
-			b.payload, b.timeliness, b.dataAvailable = valid, tc.timeliness, tc.dataAvailable
+			b.imported, b.timeliness, b.dataAvailable = true, tc.timeliness, tc.dataAvailable
 			if got := s.ShouldBuildOnFull(Node{child, tc.status}, tc.slot); got != tc.want {
 				t.Errorf("got %t, want %t", got, tc.want)
 			}
@@ -315,13 +316,16 @@ func newPayloadStore(state payloadState) (s *Store, tip types.Root) {
 	s = newStore(8)
 	hash := func(root types.Root) types.Hash32 { return types.Hash32(root) }
 	s.blocks = []block{
-		{root: genesis, parent: -1, payload: valid, blockHash: hash(genesis), parentHash: types.Hash32{0xff}},
-		{root: parent, slot: 1, parentStatus: Full, payload: state, blockHash: hash(parent), parentHash: hash(genesis)},
-		{root: child, slot: 2, parent: 1, parentStatus: Full, payload: state, blockHash: hash(child), parentHash: hash(parent)},
-		{root: tip, slot: 3, parent: 2, parentStatus: Full, payload: state, blockHash: hash(tip), parentHash: hash(child)},
-		{root: other, slot: 3, parent: 1, payload: unverified, blockHash: hash(other), parentHash: hash(genesis)},
+		{root: genesis, parent: -1, imported: true, blockHash: hash(genesis), parentHash: types.Hash32{0xff}},
+		{root: parent, slot: 1, parentStatus: Full, imported: true, blockHash: hash(parent), parentHash: hash(genesis)},
+		{root: child, slot: 2, parent: 1, parentStatus: Full, imported: true, blockHash: hash(child), parentHash: hash(parent)},
+		{root: tip, slot: 3, parent: 2, parentStatus: Full, imported: true, blockHash: hash(tip), parentHash: hash(child)},
+		{root: other, slot: 3, parent: 1, blockHash: hash(other), parentHash: hash(genesis)},
 	}
 	s.indices = map[types.Root]int{genesis: 0, parent: 1, child: 2, tip: 3, other: 4}
+	s.payloads = map[types.Hash32]payloadState{
+		hash(genesis): valid, hash(parent): state, hash(child): state, hash(tip): state,
+	}
 	return s, tip
 }
 
@@ -367,7 +371,7 @@ func TestInvalidatePayload(t *testing.T) {
 		}
 		for _, root := range []types.Root{parent, child, tip} {
 			want := root == tip || slices.Contains(tt.want, root)
-			if got := s.blocks[s.indices[root]].payload == invalid; got != want {
+			if got := s.payloads[types.Hash32(root)] == invalid; got != want {
 				t.Errorf("%s: payload of %x invalid: %t, want %t", tt.name, root[:1], got, want)
 			}
 		}
@@ -412,5 +416,119 @@ func TestValidPayloadStaysValid(t *testing.T) {
 	}
 	if got := s.Head(); got != (Node{tip, Full}) {
 		t.Errorf("head %x/%d, want the tip's payload", got.Root[:1], got.Status)
+	}
+	// The payloads that were not judged valid are invalid all the same.
+	s.payloads[types.Hash32(tip)] = optimistic
+	after := types.Hash32(genesis)
+	if err := s.InvalidatePayload(types.Hash32(tip), &after); err == nil {
+		t.Error("a valid payload became invalid")
+	}
+	if got := s.Head(); got != (Node{tip, Empty}) {
+		t.Errorf("head %x/%d, want the tip without its payload", got.Root[:1], got.Status)
+	}
+}
+
+// The status belongs to the payload, whichever blocks commit to it and in whatever order verdicts come.
+func TestInvalidatePayloadByHash(t *testing.T) {
+	afterGenesis, none := types.Hash32(genesis), types.Hash32{}
+	twin := types.Root{9}
+	for _, tt := range []struct {
+		name string
+		do   func(s *Store, tip types.Hash32) error
+		head Node
+	}{
+		{"a second verdict that reaches further back", func(s *Store, tip types.Hash32) error {
+			if err := s.InvalidatePayload(tip, nil); err != nil {
+				return err
+			}
+			return s.InvalidatePayload(tip, &afterGenesis)
+		}, Node{other, Empty}},
+		{"a verdict on arrival", func(s *Store, tip types.Hash32) error {
+			s.blocks[3].imported = false
+			delete(s.payloads, tip)
+			return s.OnInvalidPayload(types.Root(tip), afterGenesis)
+		}, Node{other, Empty}},
+		{"no valid ancestor", func(s *Store, tip types.Hash32) error {
+			delete(s.payloads, afterGenesis) // nothing is known of the anchor's payload
+			return s.InvalidatePayload(tip, &none)
+		}, Node{other, Empty}},
+		{"two blocks with one payload", func(s *Store, tip types.Hash32) error {
+			s.blocks = append(s.blocks, block{root: twin, slot: 1, parentStatus: Full, imported: true,
+				blockHash: types.Hash32(parent), parentHash: afterGenesis})
+			s.indices[twin] = 5
+			err := s.OnAttestation(&izar.AttestationData{Slot: 4, Index: 1, BeaconBlockRoot: twin},
+				[]types.ValidatorIndex{4, 5, 6, 7})
+			if err != nil {
+				return err
+			}
+			return s.InvalidatePayload(tip, &afterGenesis)
+		}, Node{twin, Empty}},
+	} {
+		s, tip := newPayloadStore(optimistic)
+		s.vote(t, 4, tip, 0, 1, 2)
+		if err := tt.do(s, types.Hash32(tip)); err != nil {
+			t.Fatalf("%s: %v", tt.name, err)
+		}
+		if got := s.Head(); got != tt.head {
+			t.Errorf("%s: head %x/%d, want %x/%d", tt.name, got.Root[:1], got.Status, tt.head.Root[:1], tt.head.Status)
+		}
+	}
+}
+
+// Before a block's payload arrives its hash is only a claim. A block on an invalid payload that claims
+// the hash of another chain's must not take that chain down with it.
+func TestClaimedPayloadHash(t *testing.T) {
+	s, tip := newPayloadStore(optimistic)
+	bad, claimant := types.Root{8}, types.Root{9}
+	s.blocks = append(s.blocks,
+		block{root: bad, slot: 1, parentStatus: Full, imported: true, blockHash: types.Hash32(bad), parentHash: types.Hash32(genesis)},
+		block{root: claimant, slot: 2, parent: 5, parentStatus: Full, blockHash: types.Hash32(child), parentHash: types.Hash32(bad)})
+	s.indices[bad], s.indices[claimant] = 5, 6
+	s.payloads[types.Hash32(bad)] = optimistic
+	if err := s.InvalidatePayload(types.Hash32(bad), nil); err != nil {
+		t.Fatal(err)
+	}
+	s.vote(t, 4, tip, 0)
+	if head := s.Head(); head != (Node{tip, Empty}) {
+		t.Errorf("head %x/%d, want the tip", head.Root[:1], head.Status)
+	}
+	if err := s.OnPayload(claimant, true); !errors.Is(err, ErrInvalidPayload) {
+		t.Errorf("payload of a block on an invalid one: %v", err)
+	}
+}
+
+func TestOptimisticAfterPruning(t *testing.T) {
+	s, _ := newPayloadStore(optimistic)
+	s.justified.Root, s.finalized.Root = child, child
+	s.Prune()
+	if !s.Optimistic(Node{child, Empty}) {
+		t.Error("the finalized block's chain is no longer optimistic")
+	}
+	s.ValidatePayload(types.Hash32(child))
+	if s.Optimistic(Node{child, Empty}) {
+		t.Error("the finalized block's chain is still optimistic")
+	}
+}
+
+func TestOptimisticWithNoViableBranch(t *testing.T) {
+	s, _ := newPayloadStore(valid)
+	s.payloads[types.Hash32(child)], s.payloads[types.Hash32{5}] = optimistic, optimistic
+	s.justified.Root = child
+	if err := s.InvalidatePayload(types.Hash32(child), nil); err != nil {
+		t.Fatal(err)
+	}
+	if head := s.Head(); head != (Node{child, Empty}) || s.Optimistic(head) {
+		t.Errorf("head %x/%d, want the justified block, on a valid payload", head.Root[:1], head.Status)
+	}
+	s, _ = newPayloadStore(optimistic)
+	s.justified.Root = child
+	if err := s.InvalidatePayload(types.Hash32(parent), nil); err != nil {
+		t.Fatal(err)
+	}
+	if !s.Optimistic(s.Head()) {
+		t.Error("the head is not optimistic with every branch invalid")
+	}
+	if _, ok := s.ExecutionHash(s.Head()); ok {
+		t.Error("the head's last payload is an invalid one")
 	}
 }
