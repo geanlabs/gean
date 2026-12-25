@@ -67,9 +67,26 @@ func (b *beaconNode) send(ctx context.Context, method, path string, headers map[
 	if response.StatusCode < 200 || response.StatusCode > 299 {
 		defer response.Body.Close() //nolint:errcheck // It is only read.
 		text, _ := io.ReadAll(io.LimitReader(response.Body, 2000))
-		return nil, fmt.Errorf("%s %s: status %d: %s", method, path, response.StatusCode, text)
+		return nil, &statusError{method + " " + path, response.StatusCode, string(text)}
 	}
 	return response, nil
+}
+
+// statusError is an answer of the node that it did not do what it was asked.
+type statusError struct {
+	request string
+	status  int
+	text    string
+}
+
+func (e *statusError) Error() string {
+	return fmt.Sprintf("%s: status %d: %s", e.request, e.status, e.text)
+}
+
+// refused reports whether the node said that it did not take a request, rather than fail at an unknown point.
+func refused(err error) bool {
+	answer := (*statusError)(nil)
+	return errors.As(err, &answer) && (answer.status < 500 || answer.status == http.StatusServiceUnavailable)
 }
 
 func (b *beaconNode) call(ctx context.Context, method, path string, headers map[string]string, body []byte) (*http.Response, []byte, error) {

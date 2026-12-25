@@ -106,6 +106,10 @@ func parseBeacon(args []string, stderr io.Writer) (*node.Config, error) {
 	if *apiPort != 0 {
 		cfg.APIAddress = net.JoinHostPort(*apiAddress, strconv.Itoa(*apiPort))
 	}
+	if *metricsPort == 0 && !cfg.Telemetry.None() {
+		fmt.Fprintln(stderr, "--telemetry-events needs a --metrics-port, where records that are lost are counted")
+		return nil, errUsage
+	}
 	if *metricsPort != 0 {
 		cfg.MetricsAddress = net.JoinHostPort(*metricsAddress, strconv.Itoa(*metricsPort))
 	}

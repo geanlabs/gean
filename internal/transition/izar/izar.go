@@ -201,21 +201,27 @@ func getBeaconProposerIndices(c *types.Config, s *izar.BeaconState, epoch types.
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/beacon-chain.md#new-get_total_active_stake
-func getTotalActiveStake(c *types.Config, s *izar.BeaconState) types.Gwei {
+func getTotalActiveStake(c *types.Config, s *izar.BeaconState) (types.Gwei, error) {
 	epoch := getCurrentEpoch(c, s)
 	var total types.Gwei
 	for i := range s.Validators {
 		if isActiveValidator(&s.Validators[i], epoch) {
-			total += s.Validators[i].EffectiveBalance
+			var err error
+			if total, err = checkedAdd(total, s.Validators[i].EffectiveBalance, "total active stake"); err != nil {
+				return 0, err
+			}
 		}
 	}
-	return max(c.EffectiveBalanceIncrement, total)
+	return max(c.EffectiveBalanceIncrement, total), nil
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/beacon-chain.md#modified-get_base_reward_per_increment
-func getBaseRewardPerIncrement(c *types.Config, s *izar.BeaconState) types.Gwei {
-	return c.EffectiveBalanceIncrement * types.Gwei(c.BaseRewardFactor) /
-		types.Gwei(integerSquareroot(uint64(getTotalActiveStake(c, s))))
+func getBaseRewardPerIncrement(c *types.Config, s *izar.BeaconState) (types.Gwei, error) {
+	total, err := getTotalActiveStake(c, s)
+	if err != nil {
+		return 0, err
+	}
+	return c.EffectiveBalanceIncrement * types.Gwei(c.BaseRewardFactor) / types.Gwei(integerSquareroot(uint64(total))), nil
 }
 
 // scaleOrbitReward multiplies an orbit validator's reward or penalty by how rarely its turn comes:
@@ -250,9 +256,19 @@ func GetFlagIndexDeltas(c *types.Config, s *izar.BeaconState, flagIndex int) (re
 		return nil, nil, err
 	}
 	weight := types.Gwei(participationFlagWeights[flagIndex])
-	participatingIncrements := getTotalBalance(c, s, participating) / c.EffectiveBalanceIncrement
-	activeIncrements := getTotalBalance(c, s, slices.Concat(set.Core, set.Orbit)) / c.EffectiveBalanceIncrement
-	perIncrement := getBaseRewardPerIncrement(c, s)
+	participatingBalance, err := getTotalBalance(c, s, participating)
+	if err != nil {
+		return nil, nil, err
+	}
+	activeBalance, err := getTotalBalance(c, s, slices.Concat(set.Core, set.Orbit))
+	if err != nil {
+		return nil, nil, err
+	}
+	participatingIncrements, activeIncrements := participatingBalance/c.EffectiveBalanceIncrement, activeBalance/c.EffectiveBalanceIncrement
+	perIncrement, err := getBaseRewardPerIncrement(c, s)
+	if err != nil {
+		return nil, nil, err
+	}
 	isParticipating := members(s, participating)
 	for _, index := range eligible {
 		baseReward := getBaseReward(c, s, index, perIncrement)
@@ -293,7 +309,7 @@ func getCoreTargetBalance(c *types.Config, s *izar.BeaconState, epoch types.Epoc
 	inCore := members(s, set.Core)
 	return getTotalBalance(c, s, slices.DeleteFunc(participants, func(index types.ValidatorIndex) bool {
 		return !inCore[index]
-	})), nil
+	}))
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/beacon-chain.md#modified-process_justification_and_finalization
@@ -316,7 +332,11 @@ func ProcessJustificationAndFinalization(c *types.Config, s *izar.BeaconState) e
 	if err != nil {
 		return err
 	}
-	return weighJustificationAndFinalization(c, s, getTotalBalance(c, s, set.Core), previous, current)
+	total, err := getTotalBalance(c, s, set.Core)
+	if err != nil {
+		return err
+	}
+	return weighJustificationAndFinalization(c, s, total, previous, current)
 }
 
 // sortByCoreRank sorts validators as get_core_rank ranks them for the core of epoch: by effective
@@ -771,7 +791,10 @@ func ProcessAttestation(c *types.Config, s *izar.BeaconState, attestation *izar.
 		paymentIndex += c.SlotsPerEpoch
 	}
 	payment := &s.BuilderPendingPayments[paymentIndex]
-	perIncrement := getBaseRewardPerIncrement(c, s)
+	perIncrement, err := getBaseRewardPerIncrement(c, s)
+	if err != nil {
+		return err
+	}
 	var proposerRewardNumerator types.Gwei
 	for _, index := range attesters {
 		hadNoParticipation := participation[index] == 0

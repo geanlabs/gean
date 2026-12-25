@@ -114,7 +114,8 @@ func newNode(t *testing.T, blocks *testchain.Chain, slot types.Slot) *testNode {
 	return n
 }
 
-func newNodeWith(t *testing.T, blocks *testchain.Chain, slot types.Slot, engine Engine, verify transition.SignatureVerifier) *testNode {
+func newNodeWith(t *testing.T, blocks *testchain.Chain, slot types.Slot, engine Engine, verify transition.SignatureVerifier,
+	change ...func(*Options)) *testNode {
 	t.Helper()
 	config, genesis := blocks.Config, blocks.Genesis
 	genesisMs := genesis.State.GenesisTime * 1000
@@ -129,12 +130,16 @@ func newNodeWith(t *testing.T, blocks *testchain.Chain, slot types.Slot, engine 
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
-	n.Chain, err = New(ctx, Options{
+	options := Options{
 		Config: config, Importer: i, Store: st, Engine: engine, Clock: n.clock,
 		GenesisRoot: genesis.State.GenesisValidatorsRoot, GenesisTimeMs: genesisMs, Sampled: []types.ColumnIndex{0, 1, 2, 3},
 		Wanted: func(_ peer.ID, missing validate.Missing) { n.wanted <- missing },
 		Submit: func(_ context.Context, column any) error { return n.gossip(column) },
-	})
+	}
+	for _, f := range change {
+		f(&options)
+	}
+	n.Chain, err = New(ctx, options)
 	if err != nil {
 		t.Fatal(err)
 	}

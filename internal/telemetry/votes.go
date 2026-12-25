@@ -169,8 +169,12 @@ func (r *Recorder) changed(topic string, joined bool) {
 	s := r.subscribed[digest]
 	if s == nil {
 		s = &subscriptions{subnets: map[uint64]bool{}}
+		if joined {
+			s.subnets[subnet] = true
+		}
 		r.subscribed[digest] = s
 		r.snapshot(digest, s)
+		return
 	}
 	operation := "subscribe"
 	if s.subnets[subnet] = joined; !joined {

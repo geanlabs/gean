@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -133,4 +134,26 @@ func TestWindow(t *testing.T) {
 	if _, ok := w.get(2, start.Add(62*time.Second)); ok || evicted != 1 {
 		t.Errorf("an old entry is there: %t, with %d evicted", ok, evicted)
 	}
+}
+
+// What comes of an object names an attempt only if there are records of that.
+func TestTooManyAttempts(t *testing.T) {
+	r := newTestRecorder(t, &testcollector.Collector{}, Events{Objects: true})
+	r.mu.Lock()
+	for range maxOpen {
+		r.open[&Attempt{start: time.Now()}] = true
+	}
+	r.mu.Unlock()
+	block := &izar.SignedBeaconBlock{}
+	if r.Again(block) != nil {
+		t.Error("measures an attempt too many")
+	}
+	_, _, key := object(block, notExposed)
+	if got := r.owner(key, time.Now()); !reflect.DeepEqual(got, unknownDelivery) {
+		t.Errorf("the block is of %+v", got)
+	}
+	r.mu.Lock()
+	clear(r.open)
+	r.mu.Unlock()
+	r.Close()
 }

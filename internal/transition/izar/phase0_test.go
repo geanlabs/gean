@@ -46,3 +46,17 @@ func TestGetSeedMixEpoch(t *testing.T) {
 		t.Errorf("seed %x, want %x", got, want)
 	}
 }
+
+// The spec's sums are of uint64s, so one that does not fit makes the block invalid.
+func TestBalanceSumOverflows(t *testing.T) {
+	c := &types.Config{SlotsPerEpoch: 8, EffectiveBalanceIncrement: 1}
+	s := &izar.BeaconState{Validators: []izar.Validator{
+		{EffectiveBalance: 1 << 63, ExitEpoch: types.FarFutureEpoch}, {EffectiveBalance: 1 << 63, ExitEpoch: types.FarFutureEpoch},
+	}}
+	if total, err := getTotalBalance(c, s, []types.ValidatorIndex{0, 1}); err == nil {
+		t.Errorf("total balance %d", total)
+	}
+	if perIncrement, err := getBaseRewardPerIncrement(c, s); err == nil {
+		t.Errorf("base reward per increment %d", perIncrement)
+	}
+}

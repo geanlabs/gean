@@ -31,7 +31,10 @@ func computeWeakSubjectivityPeriod(c *types.Config, s *izar.BeaconState) (types.
 	if err != nil {
 		return 0, err
 	}
-	total := getTotalBalance(c, s, set.Core)
+	total, err := getTotalBalance(c, s, set.Core)
+	if err != nil {
+		return 0, err
+	}
 	// The limit for entry to the core is that for exits.
 	exit, err := getExitChurnLimit(c, s)
 	if err != nil {
