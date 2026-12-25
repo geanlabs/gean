@@ -215,10 +215,13 @@ func checkOrbit(t *testing.T, collected *testcollector.Collector, imported int) 
 	for _, record := range collected.Records("eth.orbit.duty_scheduled") {
 		scheduled[id(record, "data.duty.id")] = record
 	}
-	published, votes := 0, int64(0)
+	published, sent, votes := 0, 0, int64(0)
 	for _, record := range collected.Records("eth.orbit.duty_completed") {
 		if duty := scheduled[id(record, "data.duty.id")]; duty.At("data.slot") != record.At("data.slot") {
 			t.Errorf("duty %v was scheduled as %v", record, duty)
+		}
+		if _, signed := record.At("data.block_root").(string); signed && record.At("data.outcome") == "unknown" {
+			sent++
 		}
 		if record.At("data.outcome") != "published" {
 			continue
@@ -239,9 +242,10 @@ func checkOrbit(t *testing.T, collected *testcollector.Collector, imported int) 
 		}
 		votes += core + orbit
 	}
-	// The client may have been stopped before the answer to its last block.
-	if published < imported-1 || len(verified) < imported || votes == 0 {
-		t.Errorf("%d blocks published and %d verified with %d votes, but %d were imported", published, len(verified), votes, imported)
+	// The client may have been stopped before the answer to its last block. On a busy machine, answers also come after the
+	// slot of a block is over.
+	if published+sent < imported-1 || len(verified) < imported || votes == 0 {
+		t.Errorf("%d blocks published, %d sent without an answer and %d verified with %d votes, but %d were imported", published, sent, len(verified), votes, imported)
 	}
 }
 

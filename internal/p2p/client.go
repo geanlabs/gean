@@ -10,6 +10,8 @@ import (
 	"slices"
 
 	"github.com/libp2p/go-libp2p/core/peer"
+	libp2pprotocol "github.com/libp2p/go-libp2p/core/protocol"
+	"github.com/multiformats/go-multistream"
 
 	"github.com/geanlabs/gean/internal/core/p2p/reqresp"
 	"github.com/geanlabs/gean/internal/types"
@@ -133,6 +135,9 @@ func (s *Service) Status(ctx context.Context, id peer.ID) (Status, error) {
 // MetaData asks for a peer's metadata.
 func (s *Service) MetaData(ctx context.Context, id peer.ID) (MetaData, error) {
 	response, err := s.requestOne(ctx, id, &metaDataProtocol, nil)
+	if errors.Is(err, multistream.ErrNotSupported[libp2pprotocol.ID]{}) {
+		return s.metaDataV3(ctx, id)
+	}
 	if err != nil {
 		return MetaData{}, err
 	}
@@ -141,6 +146,18 @@ func (s *Service) MetaData(ctx context.Context, id peer.ID) (MetaData, error) {
 		return MetaData{}, bad("metadata: %v", err)
 	}
 	return metaData, nil
+}
+
+func (s *Service) metaDataV3(ctx context.Context, id peer.ID) (MetaData, error) {
+	response, err := s.requestOne(ctx, id, &metaDataV3Protocol, nil)
+	if err != nil {
+		return MetaData{}, err
+	}
+	var metaData metaDataV3
+	if err := s.config.SSZ().UnmarshalSSZ(&metaData, response); err != nil {
+		return MetaData{}, bad("metadata: %v", err)
+	}
+	return MetaData{SeqNumber: metaData.SeqNumber, Attnets: metaData.Attnets, CustodyGroupCount: metaData.CustodyGroupCount}, nil
 }
 
 // Ping tells a peer our metadata's sequence number and returns the peer's.
