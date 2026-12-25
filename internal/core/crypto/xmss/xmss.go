@@ -37,6 +37,27 @@ func SecretKeyFromSeed(seed [32]byte, first, last uint32) (*SecretKey, error) {
 	return &SecretKey{key: key}, nil
 }
 
+// SecretKeyFromCache derives the key of publicKey from the cache of an earlier derivation, without
+// hashing its leaves. The public key has to come from elsewhere than the cache: a cache of another tree
+// that agrees with its own public key would make the key sign wrongly.
+func SecretKeyFromCache(seed [32]byte, publicKey PublicKey, cache []byte) (*SecretKey, error) {
+	key, err := leanpq.XmssSecretKeyFromCacheBytes(seed, publicKey, cache)
+	if err != nil {
+		return nil, err
+	}
+	return &SecretKey{key: key}, nil
+}
+
+// Cache returns what SecretKeyFromCache takes. It holds no secret.
+func (k *SecretKey) Cache() ([]byte, error) {
+	return k.key.CacheBytes()
+}
+
+// Leaves returns the first and last leaf of the key's range.
+func (k *SecretKey) Leaves() (first, last uint32, err error) {
+	return k.key.LeafIndices()
+}
+
 // PublicKey returns the key's public key.
 func (k *SecretKey) PublicKey() (PublicKey, error) {
 	return k.key.PublicKey()
