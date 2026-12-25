@@ -1,0 +1,335 @@
+// Package execution speaks the Engine API to the execution client: it has payloads checked and
+// built, and tells it the chain's head.
+package execution
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/geanlabs/gean/internal/core/clock"
+	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/izar"
+)
+
+// How long each method may take, as the Engine API sets them. It sets none for getPayload.
+const (
+	newPayloadTimeout        = 6 * time.Second
+	forkchoiceUpdatedTimeout = 8 * time.Second
+	getPayloadTimeout        = time.Second
+)
+
+// maxResponseBytes bounds what is read of a response. The largest, a built payload, carries its
+// blobs, which hex doubles.
+const maxResponseBytes = 256 << 20
+
+// Client calls one execution client over HTTP. It is safe for concurrent use.
+type Client struct {
+	config *types.Config
+	url    string
+	secret [32]byte
+	clock  clock.Clock
+	http   http.Client
+	id     atomic.Uint64
+}
+
+// NewClient returns a client for the authenticated endpoint at url.
+func NewClient(c *types.Config, url string, secret [32]byte, clk clock.Clock) *Client {
+	return &Client{config: c, url: url, secret: secret, clock: clk}
+}
+
+// ReadSecret reads the hex-encoded 32-byte key that both clients are given as a file.
+func ReadSecret(path string) (secret [32]byte, err error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return secret, err
+	}
+	text := strings.TrimPrefix(strings.TrimSpace(string(data)), "0x")
+	if len(text) != hex.EncodedLen(len(secret)) {
+		return secret, fmt.Errorf("%s: the JWT secret is %d characters, want 64 of hex", path, len(text))
+	}
+	if _, err := hex.Decode(secret[:], []byte(text)); err != nil {
+		// The error would quote a character of the secret.
+		return secret, fmt.Errorf("%s: the JWT secret is not hex", path)
+	}
+	return secret, nil
+}
+
+// token returns a JWT issued now, which the execution client accepts for a minute.
+//
+// https://github.com/ethereum/execution-apis/blob/main/src/engine/authentication.md#jwt-specifications
+func (c *Client) token() string {
+	encode := base64.RawURLEncoding.EncodeToString
+	claims := fmt.Sprintf(`{"iat":%d}`, c.clock.Now().Unix())
+	unsigned := encode([]byte(`{"alg":"HS256","typ":"JWT"}`)) + "." + encode([]byte(claims))
+	mac := hmac.New(sha256.New, c.secret[:])
+	mac.Write([]byte(unsigned))
+	return unsigned + "." + encode(mac.Sum(nil))
+}
+
+// Error is an error the execution client answered with.
+type Error struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+func (e *Error) Error() string { return fmt.Sprintf("execution client: %s (%d)", e.Message, e.Code) }
+
+// call sends one request and decodes its result.
+func (c *Client) call(ctx context.Context, timeout time.Duration, method string, result any, params ...any) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	body, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": c.id.Add(1), "method": method, "params": params,
+	})
+	if err != nil {
+		return err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer "+c.token())
+	response, err := c.http.Do(request)
+	if err != nil {
+		return fmt.Errorf("%s: %w", method, err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	if response.StatusCode != http.StatusOK {
+		text, _ := io.ReadAll(io.LimitReader(response.Body, 200))
+		return fmt.Errorf("%s: HTTP status %d: %s", method, response.StatusCode, bytes.TrimSpace(text))
+	}
+	var answer struct {
+		Result json.RawMessage `json:"result"`
+		Error  *Error          `json:"error"`
+	}
+	if err := json.NewDecoder(io.LimitReader(response.Body, maxResponseBytes)).Decode(&answer); err != nil {
+		return fmt.Errorf("%s: %w", method, err)
+	}
+	if answer.Error != nil {
+		return fmt.Errorf("%s: %w", method, answer.Error)
+	}
+	if len(answer.Result) == 0 || string(answer.Result) == "null" {
+		return fmt.Errorf("%s: no result", method)
+	}
+	if err := json.Unmarshal(answer.Result, result); err != nil {
+		return fmt.Errorf("%s: %w", method, err)
+	}
+	return nil
+}
+
+// Validity is what the execution client makes of a payload.
+type Validity int
+
+const (
+	// Unknown is a payload the client cannot judge yet, as it is still syncing or the payload is on
+	// a branch it does not follow.
+	Unknown Validity = iota
+	Valid
+	Invalid
+)
+
+// PayloadStatus is the execution client's judgement of a payload.
+//
+// https://github.com/ethereum/execution-apis/blob/main/src/engine/paris.md#payloadstatusv1
+type PayloadStatus struct {
+	Validity Validity
+	// LatestValidHash is, for an invalid payload, its last valid ancestor if the client knows it.
+	LatestValidHash *types.Hash32
+	// Reason says why a payload is invalid.
+	Reason string
+}
+
+type payloadStatusJSON struct {
+	Status          string  `json:"status"`
+	LatestValidHash *hash   `json:"latestValidHash"`
+	ValidationError *string `json:"validationError"`
+}
+
+func (j *payloadStatusJSON) status() (PayloadStatus, error) {
+	var s PayloadStatus
+	switch j.Status {
+	case "VALID":
+		s.Validity = Valid
+	case "INVALID", "INVALID_BLOCK_HASH":
+		s.Validity = Invalid
+	case "SYNCING", "ACCEPTED":
+		s.Validity = Unknown
+	default:
+		return s, fmt.Errorf("unknown payload status %q", j.Status)
+	}
+	if j.LatestValidHash != nil {
+		h := types.Hash32(*j.LatestValidHash)
+		s.LatestValidHash = &h
+	}
+	if j.ValidationError != nil {
+		s.Reason = *j.ValidationError
+	}
+	return s, nil
+}
+
+// NewPayload has a payload executed and checked against what its block committed to.
+//
+// https://github.com/ethereum/execution-apis/blob/main/src/engine/amsterdam.md#engine_newpayloadv5
+func (c *Client) NewPayload(ctx context.Context, request *izar.NewPayloadRequest) (PayloadStatus, error) {
+	requests, err := encodeRequests(c.config, &request.ExecutionRequests)
+	if err != nil {
+		return PayloadStatus{}, err
+	}
+	hashes := make([]hash, len(request.VersionedHashes))
+	for i, h := range request.VersionedHashes {
+		hashes[i] = hash(h)
+	}
+	var status payloadStatusJSON
+	if err := c.call(ctx, newPayloadTimeout, "engine_newPayloadV5", &status,
+		payloadToJSON(&request.ExecutionPayload), hashes, hash(request.ParentBeaconBlockRoot), requests); err != nil {
+		return PayloadStatus{}, err
+	}
+	return status.status()
+}
+
+// ForkchoiceState names the blocks the execution client is to follow.
+type ForkchoiceState struct {
+	Head, Safe, Finalized types.Hash32
+}
+
+// PayloadAttributes describes a payload to build on the head.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-payloadattributes
+type PayloadAttributes struct {
+	Timestamp             uint64
+	PrevRandao            [32]byte
+	SuggestedFeeRecipient types.ExecutionAddress
+	Withdrawals           []izar.Withdrawal
+	ParentBeaconBlockRoot types.Root
+	SlotNumber            types.Slot
+	TargetGasLimit        uint64
+}
+
+// PayloadID names a payload the execution client is building.
+type PayloadID [8]byte
+
+// ForkchoiceUpdated tells the execution client the chain's head and, given attributes, has it start
+// a payload. The returned ID is nil if it started none. Given custody columns, it also samples blob
+// transactions by them.
+//
+// https://github.com/ethereum/execution-apis/blob/main/src/engine/amsterdam.md#engine_forkchoiceupdatedv4
+func (c *Client) ForkchoiceUpdated(ctx context.Context, state ForkchoiceState, attributes *PayloadAttributes,
+	custodyColumns *[16]byte) (PayloadStatus, *PayloadID, error) {
+	var attributesParam, custodyParam any
+	if attributes != nil {
+		attributesParam = map[string]any{
+			"timestamp":             quantity(attributes.Timestamp),
+			"prevRandao":            hash(attributes.PrevRandao),
+			"suggestedFeeRecipient": data(attributes.SuggestedFeeRecipient[:]),
+			"withdrawals":           withdrawalsToJSON(attributes.Withdrawals),
+			"parentBeaconBlockRoot": hash(attributes.ParentBeaconBlockRoot),
+			"slotNumber":            quantity(attributes.SlotNumber),
+			"targetGasLimit":        quantity(attributes.TargetGasLimit),
+		}
+	}
+	if custodyColumns != nil {
+		custodyParam = data(custodyColumns[:])
+	}
+	var result struct {
+		PayloadStatus payloadStatusJSON `json:"payloadStatus"`
+		PayloadID     *data             `json:"payloadId"`
+	}
+	if err := c.call(ctx, forkchoiceUpdatedTimeout, "engine_forkchoiceUpdatedV4", &result, map[string]hash{
+		"headBlockHash":      hash(state.Head),
+		"safeBlockHash":      hash(state.Safe),
+		"finalizedBlockHash": hash(state.Finalized),
+	}, attributesParam, custodyParam); err != nil {
+		return PayloadStatus{}, nil, err
+	}
+	status, err := result.PayloadStatus.status()
+	if err != nil || result.PayloadID == nil {
+		return status, nil, err
+	}
+	if len(*result.PayloadID) != len(PayloadID{}) {
+		return status, nil, fmt.Errorf("payload ID of %d bytes", len(*result.PayloadID))
+	}
+	id := PayloadID(*result.PayloadID)
+	return status, &id, nil
+}
+
+// BlobsBundle holds the blobs of a built payload, with the proof of each of their cells.
+type BlobsBundle struct {
+	Commitments []types.KZGCommitment
+	Proofs      []types.KZGProof
+	Blobs       [][]byte
+}
+
+// BuiltPayload is a payload the execution client built.
+type BuiltPayload struct {
+	Payload  izar.ExecutionPayload
+	Requests izar.ExecutionRequests
+	Blobs    BlobsBundle
+}
+
+// GetPayload returns the payload a ForkchoiceUpdated started, as far as it has been built.
+//
+// https://github.com/ethereum/execution-apis/blob/main/src/engine/amsterdam.md#engine_getpayloadv6
+func (c *Client) GetPayload(ctx context.Context, id PayloadID) (*BuiltPayload, error) {
+	var result struct {
+		ExecutionPayload *payloadJSON `json:"executionPayload"`
+		BlobsBundle      struct {
+			Commitments []data `json:"commitments"`
+			Proofs      []data `json:"proofs"`
+			Blobs       []data `json:"blobs"`
+		} `json:"blobsBundle"`
+		ExecutionRequests []data `json:"executionRequests"`
+	}
+	if err := c.call(ctx, getPayloadTimeout, "engine_getPayloadV6", &result, data(id[:])); err != nil {
+		return nil, err
+	}
+	if result.ExecutionPayload == nil {
+		return nil, errors.New("engine_getPayloadV6: no payload")
+	}
+	payload, err := result.ExecutionPayload.payload()
+	if err != nil {
+		return nil, err
+	}
+	requests, err := decodeRequests(c.config, result.ExecutionRequests)
+	if err != nil {
+		return nil, err
+	}
+	built := &BuiltPayload{Payload: *payload, Requests: *requests}
+	bundle := &result.BlobsBundle
+	if built.Blobs.Commitments, err = fixed[types.KZGCommitment](bundle.Commitments); err != nil {
+		return nil, fmt.Errorf("blob commitments: %w", err)
+	}
+	if built.Blobs.Proofs, err = fixed[types.KZGProof](bundle.Proofs); err != nil {
+		return nil, fmt.Errorf("cell proofs: %w", err)
+	}
+	for _, blob := range bundle.Blobs {
+		built.Blobs.Blobs = append(built.Blobs.Blobs, blob)
+	}
+	if len(built.Blobs.Blobs) != len(built.Blobs.Commitments) {
+		return nil, fmt.Errorf("%d blobs with %d commitments", len(built.Blobs.Blobs), len(built.Blobs.Commitments))
+	}
+	return built, nil
+}
+
+// VersionedHash returns the hash by which the execution chain names a blob commitment.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/deneb/beacon-chain.md#kzg_commitment_to_versioned_hash
+func VersionedHash(commitment types.KZGCommitment) types.VersionedHash {
+	const versionedHashVersionKZG = 0x01
+	h := sha256.Sum256(commitment[:])
+	h[0] = versionedHashVersionKZG
+	return h
+}
