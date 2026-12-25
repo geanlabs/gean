@@ -391,3 +391,31 @@ func TestBackfillRefusesForgedPayloads(t *testing.T) {
 		t.Errorf("payloads of slots %v, want 1 to 31", payloads)
 	}
 }
+
+// The slot at which the epoch of the checkpoint starts is empty, so its block is of the epoch before, of
+// which another block is the checkpoint.
+func TestSyncFromCheckpointBeforeEmptySlot(t *testing.T) {
+	blocks := testchain.New(t)
+	good := blocks.Extend(blocks.Genesis, 15)
+	good = append(good, blocks.Build(good[14], 17, testchain.Options{}))
+	good = append(good, blocks.Extend(good[15], 30)...)
+	s := newSimulation(t, blocks, 48)
+	server := s.newNode(options{})
+	server.importAll(good...)
+
+	backend := storage.NewInMemoryBackend()
+	for range 2 { // The second time from the store.
+		client := s.newNode(options{backend: backend, anchor: good[14]})
+		if status := client.chain.Status(); status.FinalizedEpoch != 2 || status.FinalizedRoot != good[14].Root {
+			t.Fatalf("finalized epoch %d, block %x, want 2, %x", status.FinalizedEpoch, status.FinalizedRoot, good[14].Root)
+		}
+		if server.chain.Conflicts(client.chain.Status().FinalizedEpoch, client.chain.Status().FinalizedRoot) {
+			t.Fatal("the server takes the client to be on another chain")
+		}
+		client.stop()
+	}
+	client := s.newNode(options{backend: backend})
+	client.connect(server)
+	client.sync()
+	client.waitForHead(good[len(good)-1])
+}

@@ -23,6 +23,7 @@ internal/importer/     block, envelope and column import
 internal/p2p/          topics, protocols and message handling
 internal/chain/        the goroutine that owns the chain, and what it answers peers
 internal/syncer/       range and by-root sync
+internal/checkpoint/   the block that an empty store starts from
 internal/api/          the Beacon API
 internal/node/         wires the node together; only cmd/gean imports it
 testing/spectest/      consensus-spec reference tests

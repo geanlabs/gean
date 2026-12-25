@@ -92,7 +92,7 @@ func New(t testing.TB) *Chain {
 	config := c.Config
 	s := &izar.BeaconState{
 		GenesisTime: genesisTime, GenesisValidatorsRoot: types.Root{0x99},
-		Fork:                         izar.Fork{PreviousVersion: config.ForkVersion(0), CurrentVersion: config.ForkVersion(0)},
+		Fork:                         izar.Fork{PreviousVersion: config.ForkVersion(types.Izar), CurrentVersion: config.ForkVersion(types.Izar)},
 		BlockRoots:                   make([]types.Root, config.SlotsPerHistoricalRoot),
 		StateRoots:                   make([]types.Root, config.SlotsPerHistoricalRoot),
 		RandaoMixes:                  make([][32]byte, config.EpochsPerHistoricalVector),
