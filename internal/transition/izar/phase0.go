@@ -11,6 +11,7 @@ import (
 	"math"
 	"slices"
 
+	"github.com/geanlabs/gean/internal/state"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
 )
@@ -125,9 +126,10 @@ func GetBeaconCommittees(c *types.Config, s *izar.BeaconState, slot types.Slot) 
 	}
 	seed := getSeed(c, s, epoch, domainBeaconAttester)
 	perSlot := getCommitteeCountPerSlot(c, uint64(len(indices)))
+	shuffle := newShuffler(c, uint64(len(indices)), seed)
 	committees := make([][]types.ValidatorIndex, perSlot)
 	for i := range committees {
-		committees[i] = computeCommittee(c, indices, seed,
+		committees[i] = computeCommittee(shuffle, indices,
 			uint64(slot)%c.SlotsPerEpoch*perSlot+uint64(i), perSlot*c.SlotsPerEpoch)
 	}
 	return committees, nil
@@ -249,24 +251,50 @@ func getSeed(c *types.Config, s *izar.BeaconState, epoch types.Epoch, domain [4]
 	return sha256.Sum256(input[:])
 }
 
-// computeShuffledIndex runs the swap-or-not rounds on index alone. The spec writes it as one entry
+// shuffler computes shuffled indices of one list, keeping the hashes that one index shares with the
+// others. An empty list has no index to shuffle.
+type shuffler struct {
+	count  uint64
+	input  [32 + 1 + 8]byte
+	rounds []shuffleRound
+}
+
+type shuffleRound struct {
+	number byte
+	pivot  uint64
+	// sources holds the hash of each bucket of 256 positions once it is needed.
+	sources []*[32]byte
+}
+
+func newShuffler(c *types.Config, count uint64, seed [32]byte) *shuffler {
+	if count == 0 {
+		return &shuffler{}
+	}
+	s := &shuffler{count: count, rounds: make([]shuffleRound, c.ShuffleRoundCount)}
+	copy(s.input[:32], seed[:])
+	for n := range c.ShuffleRoundCount {
+		s.input[32] = byte(n)
+		hash := sha256.Sum256(s.input[:33])
+		s.rounds[n] = shuffleRound{
+			number:  byte(n),
+			pivot:   binary.LittleEndian.Uint64(hash[:8]) % count,
+			sources: make([]*[32]byte, (count+255)/256),
+		}
+	}
+	return s
+}
+
+// shuffledIndex runs the swap-or-not rounds on index alone. The spec writes it as one entry
 // of compute_shuffled_permutation, which gives the same position but shuffles every index to find
-// it. Callers pass an index below indexCount, as the spec asserts.
+// it. Callers pass an index below the count, as the spec asserts.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#compute_shuffled_index
-func computeShuffledIndex(c *types.Config, index, indexCount uint64, seed [32]byte) uint64 {
-	// The source hash takes the bucket as 4 bytes. Positions are below VALIDATOR_REGISTRY_LIMIT,
-	// 2**40, so the bucket fits; it is written as 8 bytes and the low 4 hashed.
-	var input [32 + 1 + 8]byte
-	copy(input[:32], seed[:])
-	for round := range c.ShuffleRoundCount {
-		input[32] = byte(round)
-		pivotHash := sha256.Sum256(input[:33])
-		pivot := binary.LittleEndian.Uint64(pivotHash[:8]) % indexCount
-		flip := (pivot + indexCount - index) % indexCount
+func (s *shuffler) shuffledIndex(index uint64) uint64 {
+	for i := range s.rounds {
+		round := &s.rounds[i]
+		flip := (round.pivot + s.count - index) % s.count
 		position := max(index, flip)
-		binary.LittleEndian.PutUint64(input[33:], position/256)
-		source := sha256.Sum256(input[:37])
+		source := s.source(round, position/256)
 		if source[(position%256)/8]>>(position%8)&1 == 1 {
 			index = flip
 		}
@@ -274,15 +302,27 @@ func computeShuffledIndex(c *types.Config, index, indexCount uint64, seed [32]by
 	return index
 }
 
+func (s *shuffler) source(round *shuffleRound, bucket uint64) *[32]byte {
+	hash := &round.sources[bucket]
+	if *hash == nil {
+		s.input[32] = round.number
+		// The hash takes the bucket as 4 bytes. Positions are below VALIDATOR_REGISTRY_LIMIT,
+		// 2**40, so the bucket fits; it is written as 8 bytes and the low 4 hashed.
+		binary.LittleEndian.PutUint64(s.input[33:], bucket)
+		sum := sha256.Sum256(s.input[:37])
+		*hash = &sum
+	}
+	return *hash
+}
+
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#compute_committee
-func computeCommittee(c *types.Config, indices []types.ValidatorIndex, seed [32]byte,
-	index, count uint64) []types.ValidatorIndex {
+func computeCommittee(shuffle *shuffler, indices []types.ValidatorIndex, index, count uint64) []types.ValidatorIndex {
 	n := uint64(len(indices))
 	start := n * index / count
 	end := n * (index + 1) / count
 	committee := make([]types.ValidatorIndex, 0, end-start)
 	for i := start; i < end; i++ {
-		committee = append(committee, indices[computeShuffledIndex(c, i, n, seed)])
+		committee = append(committee, indices[shuffle.shuffledIndex(i)])
 	}
 	return committee
 }
@@ -339,12 +379,12 @@ func getDomain(s *izar.BeaconState, domainType [4]byte, epoch types.Epoch) types
 // ProcessSlots advances the state to slot, running epoch processing at each epoch's last slot.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#beacon-chain-state-transition-function
-func ProcessSlots(c *types.Config, s *izar.BeaconState, slot types.Slot) error {
+func ProcessSlots(c *types.Config, h *state.Hasher, s *izar.BeaconState, slot types.Slot) error {
 	if s.Slot >= slot {
 		return fmt.Errorf("process slots to %d from slot %d", slot, s.Slot)
 	}
 	for s.Slot < slot {
-		if err := processSlot(c, s); err != nil {
+		if err := processSlot(c, h, s); err != nil {
 			return err
 		}
 		if (uint64(s.Slot)+1)%c.SlotsPerEpoch == 0 {
@@ -364,9 +404,9 @@ func ProcessSlots(c *types.Config, s *izar.BeaconState, slot types.Slot) error {
 // refuse a block from the future.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#beacon-chain-state-transition-function
-func StateTransition(c *types.Config, s *izar.BeaconState, signed *izar.SignedBeaconBlock, verify SignatureVerifier) error {
+func StateTransition(c *types.Config, h *state.Hasher, s *izar.BeaconState, signed *izar.SignedBeaconBlock, verify SignatureVerifier) error {
 	block := &signed.Message
-	if err := ProcessSlots(c, s, block.Slot); err != nil {
+	if err := ProcessSlots(c, h, s, block.Slot); err != nil {
 		return err
 	}
 	if err := verifyBlockSignature(c, s, signed, verify); err != nil {
@@ -375,7 +415,7 @@ func StateTransition(c *types.Config, s *izar.BeaconState, signed *izar.SignedBe
 	if err := ProcessBlock(c, s, block, verify); err != nil {
 		return err
 	}
-	root, err := c.SSZ().HashTreeRoot(s)
+	root, err := h.Root(s)
 	if err != nil {
 		return err
 	}
