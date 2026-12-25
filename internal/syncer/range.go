@@ -188,7 +188,7 @@ func (s *Syncer) downloadParts(g *segment) error {
 	wanted := map[types.Root]chain.Lacking{}
 	for n, root := range g.roots {
 		if g.envelopes[root] != nil && len(commitments(g.blocks[n])) > 0 && !s.chain.ColumnsExpired(g.blocks[n].Message.Slot) {
-			wanted[root] = chain.Lacking{Slot: g.blocks[n].Message.Slot, Commitments: commitments(g.blocks[n]), Columns: s.chain.Sampled}
+			wanted[root] = chain.Lacking{Slot: g.blocks[n].Message.Slot, Commitments: commitments(g.blocks[n]), Columns: s.chain.Sampled(g.blocks[n].Message.Slot)}
 		}
 	}
 	var err error

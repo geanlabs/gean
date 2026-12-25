@@ -171,7 +171,7 @@ func (c *Chain) startBuild(ctx context.Context, p *proposal) (*build, error) {
 	if last := c.proposals.last; last != nil && last.parent == p.forkchoice.Head && reflect.DeepEqual(last.attributes, p.attributes) {
 		return last, nil
 	}
-	status, id, err := c.Engine.ForkchoiceUpdated(ctx, p.forkchoice, &p.attributes, c.custody())
+	status, id, err := c.Engine.ForkchoiceUpdated(ctx, p.forkchoice, &p.attributes, c.sampling())
 	if err != nil {
 		return nil, fmt.Errorf("start a payload: %w", err)
 	}

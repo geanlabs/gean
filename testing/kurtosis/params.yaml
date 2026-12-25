@@ -19,7 +19,8 @@ participants:
     el_type: geth
     el_image: ethpandaops/geth:hegota-devnet-1-137e737
     validator_count: 32
-    supernode: true
+    # It finds out from its validators how many columns to keep.
+    supernode: false
   - cl_type: gean
     cl_image: gean:ci
     vc_type: prysm

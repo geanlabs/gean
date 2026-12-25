@@ -19,7 +19,6 @@ import (
 	"github.com/geanlabs/gean/internal/execution"
 	"github.com/geanlabs/gean/internal/forkchoice"
 	"github.com/geanlabs/gean/internal/importer"
-	"github.com/geanlabs/gean/internal/p2p"
 	"github.com/geanlabs/gean/internal/p2p/validate"
 	"github.com/geanlabs/gean/internal/pool"
 	"github.com/geanlabs/gean/internal/state"
@@ -50,9 +49,9 @@ type Options struct {
 	// GenesisRoot is the genesis validators root.
 	GenesisRoot   types.Root
 	GenesisTimeMs uint64
-	// Sampled has the columns that a block's data has to have, and MetaData what peers are told of them.
-	Sampled  []types.ColumnIndex
-	MetaData p2p.MetaData
+	// Sampled has the columns that a block's data has to have, and Custody what peers are told of them.
+	Sampled []types.ColumnIndex
+	Custody Custody
 	// Wanted is called with each block and payload that something from a peer was found to need. It must
 	// not wait.
 	Wanted func(from peer.ID, missing validate.Missing)
@@ -93,6 +92,8 @@ type Chain struct {
 	// sent is what the execution client was last told, or zero if that has to be repeated.
 	sent execution.ForkchoiceState
 	view atomic.Pointer[view]
+	// custody is changed by the chain's goroutine only.
+	custody atomic.Pointer[custody]
 	// engineAway is set while the execution client does not answer.
 	engineAway atomic.Bool
 	states     states
@@ -105,7 +106,7 @@ func New(ctx context.Context, o Options) (*Chain, error) {
 	c := &Chain{
 		Options: o, ctx: ctx, calls: make(chan func()),
 		checker:   validate.New(o.Config, o.Importer, o.Importer.Verify),
-		columns:   da.NewTracker(o.Sampled),
+		columns:   da.NewTracker(),
 		parked:    parking{},
 		votes:     map[izar.AttestationData][]types.ValidatorIndex{},
 		live:      map[types.Epoch]map[types.ValidatorIndex]bool{},
@@ -116,6 +117,7 @@ func New(ctx context.Context, o Options) (*Chain, error) {
 		verifying: make(chan struct{}, runtime.GOMAXPROCS(0)),
 	}
 	c.transitions.chain, c.engine.chain = c, c
+	c.custody.Store(&custody{Custody: o.Custody, sampled: o.Sampled})
 	if slot := c.CurrentSlot(); slot > 0 {
 		c.watching = transition.ComputeEpochAtSlot(o.Config, slot) + 1
 	}
@@ -295,7 +297,7 @@ func (c *Chain) tellEngine() {
 	}
 	c.sent = state
 	c.engine.add(func() func() {
-		status, _, err := c.Engine.ForkchoiceUpdated(c.ctx, state, nil, c.custody())
+		status, _, err := c.Engine.ForkchoiceUpdated(c.ctx, state, nil, c.sampling())
 		return func() {
 			c.onHeadStatus(head, status, err)
 			// The head may have changed in the meantime.
@@ -313,8 +315,8 @@ func (c *Chain) forkchoiceState(head types.Hash32) execution.ForkchoiceState {
 	return execution.ForkchoiceState{Head: head, Safe: safe, Finalized: finalized}
 }
 
-// custody returns the sampled columns as a bitmap.
-func (c *Chain) custody() *[16]byte { return execution.ColumnMask(c.Sampled) }
+// sampling returns the sampled columns as a bitmap.
+func (c *Chain) sampling() *[16]byte { return execution.ColumnMask(c.custody.Load().sampled) }
 
 func (c *Chain) onHeadStatus(head types.Hash32, status execution.PayloadStatus, err error) {
 	store := c.Importer.ForkChoice()

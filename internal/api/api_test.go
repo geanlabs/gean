@@ -63,7 +63,7 @@ func newFixture(t *testing.T) *fixture {
 	engine := testchain.NewEngine(c)
 	n, err := chain.New(ctx, chain.Options{
 		Config: c, Importer: i, Store: st, Engine: engine, Clock: now,
-		GenesisRoot: genesis.State.GenesisValidatorsRoot, GenesisTimeMs: genesisMs, MetaData: p2p.MetaData{SeqNumber: 7},
+		GenesisRoot: genesis.State.GenesisValidatorsRoot, GenesisTimeMs: genesisMs, Custody: chain.Custody{MetaData: p2p.MetaData{SeqNumber: 7}},
 	})
 	if err != nil {
 		t.Fatal(err)

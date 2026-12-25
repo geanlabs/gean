@@ -80,7 +80,7 @@ func parseBeacon(args []string, stderr io.Writer) (*node.Config, error) {
 		cfg.Bootnodes = append(cfg.Bootnodes, strings.Split(value, ",")...)
 		return nil
 	})
-	flags.Uint64Var(&cfg.CustodyGroups, "custody-group-count", 0, "how many groups of data columns to keep, if more than nodes have to")
+	flags.Uint64Var(&cfg.CustodyGroups, "custody-group-count", 0, "how many groups of data columns to keep, if more than the attached validators call for. A node never goes back to fewer")
 	flags.Func("telemetry-events", "comma-separated `list` of the events to send to the OpenTelemetry collector that OTEL_EXPORTER_OTLP_LOGS_ENDPOINT names: "+
 		"cl is of when blocks and payloads are published, received and imported, cl-attestation of when attestations are published and received, "+
 		"cl-ptc of payload attestations, and orbit of making blocks and verifying their attestations. OTEL_RESOURCE_ATTRIBUTES has to have eth.node.id=<name>", cfg.Telemetry.Select)
