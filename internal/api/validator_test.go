@@ -11,6 +11,7 @@ import (
 
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/izar"
 )
 
 // get returns the JSON of an answer.
@@ -279,12 +280,15 @@ func TestProduceBlock(t *testing.T) {
 func TestBlockContentsSSZ(t *testing.T) {
 	f := newFixture(t)
 	block := f.blocks[0]
-	contents := &blockContents{&block.Signed.Message, &block.Envelope.Message, make([]types.KZGProof, 128), [][]byte{make([]byte, 131072)}}
+	contents := &izar.BlockContents{
+		Block: &block.Signed.Message, ExecutionPayloadEnvelope: &block.Envelope.Message,
+		KZGProofs: make([]types.KZGProof, 128), Blobs: [][]byte{make([]byte, 131072)},
+	}
 	encoded, err := f.config.SSZ().MarshalSSZ(contents)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var decoded blockContents
+	var decoded izar.BlockContents
 	if err := f.config.SSZ().UnmarshalSSZ(&decoded, encoded); err != nil || len(decoded.Blobs) != 1 || len(decoded.KZGProofs) != 128 || decoded.Block.Slot != 1 {
 		t.Errorf("%d blobs, %d proofs, %v", len(decoded.Blobs), len(decoded.KZGProofs), err)
 	}

@@ -98,8 +98,19 @@ func TestValidatorsFinalize(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer h.Close()
-	server := httptest.NewServer(api.Handler(api.Options{
+	handler := api.Handler(api.Options{
 		Chain: n, Host: h, Gossip: p2p.NewGossip(c, h, genesis.State.GenesisValidatorsRoot, n, cfg.Clock), Behind: func() bool { return false },
+	})
+	// Other nodes do not hand out a payload apart from its block, and some answer in JSON only.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/eth/v1/validator/execution_payload_envelopes/") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/eth/v4/validator/blocks/") && strings.ContainsAny(r.URL.Path[len(r.URL.Path)-1:], "13579") {
+			r.Header.Set("Accept", "application/json")
+		}
+		handler.ServeHTTP(w, r)
 	}))
 	defer server.Close()
 	cfg.BeaconNode = server.URL
