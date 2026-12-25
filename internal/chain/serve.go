@@ -37,6 +37,11 @@ func (c *Chain) updateView() error {
 	}
 	v.headSlot, _ = store.Slot(head.Root)
 	v.finalizedSlot, _ = store.Slot(v.finalized.Root)
+	// Until finality moves on, fork choice has the block it started from in that block's epoch. But it was
+	// finalized as the last block before the start of an epoch, and peers that have another block at the
+	// start of its own would take this node to be on another chain.
+	perEpoch := types.Slot(c.Config.SlotsPerEpoch)
+	v.finalized.Epoch = max(v.finalized.Epoch, types.Epoch((v.finalizedSlot+perEpoch-1)/perEpoch))
 	for root := range store.Ancestors(head.Root) {
 		v.recent[root] = true
 	}
