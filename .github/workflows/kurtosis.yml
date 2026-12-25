@@ -38,7 +38,7 @@ jobs:
       - run: docker build -t gean:ci .
       - name: Install Kurtosis
         run: |
-          curl -fsSL "$KURTOSIS_URL" -o "$RUNNER_TEMP/kurtosis.tar.gz"
+          curl -fsSL --retry 3 "$KURTOSIS_URL" -o "$RUNNER_TEMP/kurtosis.tar.gz"
           echo "$KURTOSIS_SHA256  $RUNNER_TEMP/kurtosis.tar.gz" | sha256sum -c
           mkdir "$RUNNER_TEMP/bin"
           tar -xzf "$RUNNER_TEMP/kurtosis.tar.gz" -C "$RUNNER_TEMP/bin" kurtosis
