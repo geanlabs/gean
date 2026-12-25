@@ -82,11 +82,11 @@ func TestParseBeacon(t *testing.T) {
 
 func TestParseValidator(t *testing.T) {
 	args := append(requiredValidator[1:len(requiredValidator):len(requiredValidator)], "--graffiti", "gean", "--vrf-slots", "8:15", "--builder-min-bid", "9",
-		"--xmss-cache-url", "set.xmss", "--vrf-state-url", "http://keys/set.vrf", "--new-keys", "--first-unused-leaf", "9")
+		"--xmss-cache-url", "set.xmss", "--vrf-state-url", "http://keys/set.vrf", "--new-keys", "--first-unused-leaf", "9", "--enable-doppelganger-protection")
 	got, err := parseValidator("gean validator", args, t.Output())
 	want := &validator.Config{
 		NetworkDir: "net", DataDir: "data", KeysDir: "keys", SecretsDir: "secrets", BeaconNode: "http://127.0.0.1:5052", MetricsAddress: "127.0.0.1:5064",
-		XMSSCache: "set.xmss", VRFCache: "http://keys/set.vrf", NewKeys: true, FirstUnusedLeaf: 9,
+		XMSSCache: "set.xmss", VRFCache: "http://keys/set.vrf", NewKeys: true, FirstUnusedLeaf: 9, Doppelganger: true,
 		Leaves: keys.Range{Last: 1048575}, Slots: keys.Range{First: 8, Last: 15}, GasLimit: 60_000_000, Graffiti: [32]byte{'g', 'e', 'a', 'n'},
 		Bids: validator.BidTerms{Min: 9, Boost: 100},
 	}

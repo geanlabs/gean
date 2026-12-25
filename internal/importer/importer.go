@@ -22,6 +22,9 @@ import (
 
 // Importer holds the chain since finality. It is not safe for concurrent use.
 type Importer struct {
+	// Voted is told of the validators whose votes are in a block that is imported, unless it is nil.
+	Voted func(voters []types.ValidatorIndex, slot types.Slot)
+
 	config *types.Config
 	verify *verifier
 	hasher *state.Hasher
@@ -515,6 +518,9 @@ func (i *Importer) onAttestation(attestation *izar.Attestation, fromBlock bool, 
 	}
 	if err := i.verifyIndexedAttestation(s, indexed, verify); err != nil {
 		return err
+	}
+	if fromBlock && i.Voted != nil {
+		i.Voted(attesters, attestation.Data.Slot)
 	}
 	return i.forkChoice.OnAttestation(&attestation.Data, attesters)
 }
