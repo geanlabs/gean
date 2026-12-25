@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -14,11 +15,11 @@ import (
 	"github.com/geanlabs/gean/testing/testcollector"
 )
 
-func newTestRecorder(t *testing.T, c *testcollector.Collector) *Recorder {
+func newTestRecorder(t *testing.T, c *testcollector.Collector, events Events) *Recorder {
 	t.Helper()
 	t.Setenv("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", c.GRPC(t))
 	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "eth.node.id=node-1")
-	r, err := New(Options{Events: Events{Objects: true}, Config: testchain.Config(t), Version: "gean", Registry: prometheus.NewRegistry()})
+	r, err := New(Options{Events: events, Config: testchain.Config(t), Version: "gean", Registry: prometheus.NewRegistry()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +30,7 @@ func newTestRecorder(t *testing.T, c *testcollector.Collector) *Recorder {
 
 func TestAttempts(t *testing.T) {
 	c := &testcollector.Collector{}
-	r := newTestRecorder(t, c)
+	r := newTestRecorder(t, c, Events{Objects: true})
 	block := &izar.SignedBeaconBlock{}
 	block.Message.Slot = 5
 	if r.Received(new(izar.SingleAttestation), "votes", "1") != nil {
@@ -82,7 +83,7 @@ func TestAttempts(t *testing.T) {
 
 func TestPublications(t *testing.T) {
 	c := &testcollector.Collector{}
-	r := newTestRecorder(t, c)
+	r := newTestRecorder(t, c, Events{Objects: true})
 	block := &izar.SignedBeaconBlock{}
 	block.Message.Slot, block.Message.ProposerIndex = 5, 6
 	root, err := r.options.Config.SSZ().HashTreeRoot(&block.Message)
@@ -133,4 +134,26 @@ func TestWindow(t *testing.T) {
 	if _, ok := w.get(2, start.Add(62*time.Second)); ok || evicted != 1 {
 		t.Errorf("an old entry is there: %t, with %d evicted", ok, evicted)
 	}
+}
+
+// What comes of an object names an attempt only if there are records of that.
+func TestTooManyAttempts(t *testing.T) {
+	r := newTestRecorder(t, &testcollector.Collector{}, Events{Objects: true})
+	r.mu.Lock()
+	for range maxOpen {
+		r.open[&Attempt{start: time.Now()}] = true
+	}
+	r.mu.Unlock()
+	block := &izar.SignedBeaconBlock{}
+	if r.Again(block) != nil {
+		t.Error("measures an attempt too many")
+	}
+	_, _, key := object(block, notExposed)
+	if got := r.owner(key, time.Now()); !reflect.DeepEqual(got, unknownDelivery) {
+		t.Errorf("the block is of %+v", got)
+	}
+	r.mu.Lock()
+	clear(r.open)
+	r.mu.Unlock()
+	r.Close()
 }

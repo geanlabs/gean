@@ -3,6 +3,8 @@ package telemetry
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -16,28 +18,90 @@ import (
 type Events struct {
 	// Objects is of when blocks and payloads are published, received, checked and imported.
 	Objects bool
+	// Attestations is of when attestations are published and received, and PTC the same of payload attestations.
+	Attestations, PTC bool
+	// Orbit is of proposal duties in a validator client, and of making and verifying blocks in a beacon node.
+	Orbit bool
+	// AttestationSlots and PTCSlots are the slots of an epoch whose votes to measure, in order. All are if it is nil.
+	AttestationSlots, PTCSlots []uint64
 }
 
-// ParseEvents reads a list like that of other clients.
+// None reports whether nothing was asked for.
+func (e Events) None() bool {
+	return !e.Objects && !e.Attestations && !e.PTC && !e.Orbit && e.AttestationSlots == nil && e.PTCSlots == nil
+}
+
+// Select adds the events of a list like that of other clients.
 //
 // https://github.com/ethDreamer/pq-measurement-spec/blob/main/spec/common.md#common-enable-switch
-func ParseEvents(list string) (Events, error) {
-	var e Events
+func (e *Events) Select(list string) error {
+	if e.Objects || e.Attestations || e.PTC || e.Orbit {
+		return errors.New("given twice")
+	}
 	for name := range strings.SplitSeq(list, ",") {
 		switch name {
 		case "cl":
 			e.Objects = true
+		case "cl-attestation":
+			e.Attestations = true
+		case "cl-ptc":
+			e.PTC = true
+		case "orbit":
+			e.Orbit = true
 		default:
-			return e, fmt.Errorf("%q is not a kind of event: there is cl", name)
+			return fmt.Errorf("%q is not a kind of event: there are cl, cl-attestation, cl-ptc and orbit", name)
 		}
 	}
-	return e, nil
+	return nil
+}
+
+// ParseSlots reads a list of slots of an epoch into slots, which has to be nil.
+//
+// https://github.com/ethDreamer/pq-measurement-spec/blob/main/spec/cl.md#vote-slot-sampling
+func ParseSlots(slots *[]uint64, list string) error {
+	if *slots != nil {
+		return errors.New("given twice")
+	}
+	for text := range strings.SplitSeq(list, ",") {
+		slot, err := strconv.ParseUint(text, 10, 64)
+		if err != nil {
+			return fmt.Errorf("%q is not a slot", text)
+		}
+		if slices.Contains(*slots, slot) {
+			return fmt.Errorf("slot %d is given twice", slot)
+		}
+		*slots = append(*slots, slot)
+	}
+	slices.Sort(*slots)
+	return nil
+}
+
+// check reports events that a chain cannot have.
+func (e Events) check(slotsPerEpoch uint64) error {
+	for _, votes := range []struct {
+		name     string
+		selected bool
+		slots    []uint64
+	}{{"attestation", e.Attestations, e.AttestationSlots}, {"ptc", e.PTC, e.PTCSlots}} {
+		if votes.slots == nil {
+			continue
+		}
+		if !votes.selected {
+			return fmt.Errorf("slots are given for cl-%s, which is not among the events", votes.name)
+		}
+		if last := votes.slots[len(votes.slots)-1]; last >= slotsPerEpoch {
+			return fmt.Errorf("slot %d is given for cl-%s, and an epoch has %d", last, votes.name, slotsPerEpoch)
+		}
+	}
+	return nil
 }
 
 // Options say what to measure, and of which chain.
 type Options struct {
-	Events Events
-	Config *types.Config
+	// Validator is set in a validator client, and not in a beacon node.
+	Validator bool
+	Events    Events
+	Config    *types.Config
 	// GenesisRoot is the genesis validators root, and GenesisTime in Unix seconds.
 	GenesisRoot types.Root
 	GenesisTime uint64
@@ -46,22 +110,31 @@ type Options struct {
 	Registry prometheus.Registerer
 }
 
-// Recorder records what a beacon node does. A nil one records nothing. Its methods may be called from any goroutine,
+// Recorder records what a beacon node or validator client does. A nil one records nothing. Its methods may be called from any goroutine,
 // and never wait for the collector.
 type Recorder struct {
 	*recorder
 	options Options
 	slot    time.Duration
+	// contextOf has the names of the contexts by the kinds of objects that are measured.
+	contextOf map[string]string
 
 	mu sync.Mutex
 	// open are the attempts and publications that have not ended.
 	open map[expiring]bool
 	// receipts are of gossip messages, by topic and id.
-	receipts window[[2]string, ref]
+	receipts window[message, ref]
+	// attestations and ptcVotes are the votes that came.
+	attestations, ptcVotes window[message, struct{}]
+	// subscribed is by fork digest.
+	subscribed map[string]*subscriptions
 	// owners are the deliveries that the blocks and envelopes being imported came with, by weak pointer.
 	owners window[any, delivery]
 	// built are the blocks that this node made.
 	built window[types.Root, proposal]
+	// forks are those with a context of the Orbit events, and duties the proposals to come.
+	forks  map[types.ForkDigest]bool
+	duties map[types.Slot]duty
 }
 
 type proposal struct {
@@ -86,26 +159,57 @@ const (
 // New returns a recorder that Run starts. It reads where to send the records from the standard variables of
 // OpenTelemetry.
 func New(o Options) (*Recorder, error) {
-	if !o.Events.Objects {
-		return nil, errors.New("no events to record")
+	if err := o.Events.check(o.Config.SlotsPerEpoch); err != nil {
+		return nil, err
 	}
-	sender, err := newRecorder("gean-bn", objectEvents, o.Registry)
+	cl := o.Events.Objects || o.Events.Attestations || o.Events.PTC
+	if o.Validator && cl {
+		return nil, errors.New("the cl events are of the beacon node")
+	}
+	var events []string
+	if cl {
+		events = append(events, eventContext, eventPublication, eventReceived)
+	}
+	if o.Events.Objects {
+		events = append(events, eventProcessed, eventStage)
+	}
+	if o.Events.Attestations {
+		events = append(events, eventSubscription)
+	}
+	service := "gean-bn"
+	if o.Validator {
+		service = "gean-vc"
+		events = append(events, eventOrbitContext, eventScheduled, eventDuty)
+	} else if o.Events.Orbit {
+		events = append(events, eventOrbitContext, eventProposal, eventVerification)
+	}
+	sender, err := newRecorder(service, events, o.Registry)
 	if err != nil {
 		return nil, err
 	}
 	r := &Recorder{
 		recorder: sender, options: o, slot: time.Duration(o.Config.SlotDurationMs) * time.Millisecond, //nolint:gosec // It is seconds.
-		open: map[expiring]bool{},
+		contextOf: map[string]string{}, open: map[expiring]bool{}, subscribed: map[string]*subscriptions{},
+		forks: map[types.ForkDigest]bool{}, duties: map[types.Slot]duty{},
 	}
-	r.receipts = newWindow[[2]string, ref](maxReceipts, receiptSlots*r.slot, func() {
-		r.health.evictions.WithLabelValues(eventReceived).Inc()
-	})
+	forgotten := func() { r.health.evictions.WithLabelValues(eventReceived).Inc() }
+	r.receipts = newWindow[message, ref](maxReceipts, receiptSlots*r.slot, forgotten)
+	r.attestations = newWindow[message, struct{}](maxAttestations, voteSlots*r.slot, forgotten)
+	r.ptcVotes = newWindow[message, struct{}](maxPTCVotes, voteSlots*r.slot, forgotten)
 	r.owners = newWindow[any, delivery](maxOpen, receiptSlots*r.slot, func() {
 		r.health.evictions.WithLabelValues(eventStage).Inc()
 	})
 	r.built = newWindow[types.Root, proposal](receiptSlots, receiptSlots*r.slot, func() {})
 	r.onTick = func() { r.expire(time.Now()) }
-	r.emit(eventContext, objectContext, r.started, r.objects)
+	if o.Events.Objects {
+		r.declare("cl", objectContext, receiptSlots, maxReceipts, objectCoverage()...)
+	}
+	if o.Events.Attestations {
+		r.declare("cl-attestation", attestationContext, voteSlots, maxAttestations, voteCoverage(attestationKind))
+	}
+	if o.Events.PTC {
+		r.declare("cl-ptc", ptcContext, voteSlots, maxPTCVotes, voteCoverage(ptcKind))
+	}
 	return r, nil
 }
 
@@ -116,6 +220,9 @@ func (r *Recorder) Run() { r.run() }
 func (r *Recorder) Close() {
 	for _, one := range r.unresolved(time.Time{}) {
 		one.expire("interrupted")
+	}
+	for slot, d := range r.takeDuties(func(types.Slot, duty) bool { return true }) {
+		r.complete(slot, d, dutyRecord{Outcome: "cancelled", Reason: "shutdown"}, "resolved")
 	}
 	r.close()
 }

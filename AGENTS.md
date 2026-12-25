@@ -31,6 +31,7 @@ internal/telemetry/    measurements for an OpenTelemetry collector, in the event
 internal/validator/    the validator client, which talks to a node by the Beacon API only
 internal/node/         wires the node together; only cmd/gean imports it
 testing/spectest/      consensus-spec reference tests
+testing/speclinks/     checks the links into the consensus specs
 testing/testchain/     makes valid chains for tests
 testing/testcollector/ takes telemetry for tests
 testing/testkeys/      writes validator keys for tests
@@ -52,6 +53,7 @@ make fmt              # gofmt
 make loc              # lines of code per package; BASE=origin/main compares
 make spec-tests       # download the reference tests for the pin
 make spectest         # run them
+make spec-links       # check the links into the consensus specs
 go test ./internal/forkchoice/ -run TestName -count=1   # one test
 ```
 

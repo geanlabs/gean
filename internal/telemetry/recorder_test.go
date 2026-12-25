@@ -100,7 +100,7 @@ func testRecorder(t *testing.T, url, protocol string) *recorder {
 	t.Setenv("OTEL_EXPORTER_OTLP_PROTOCOL", protocol)
 	t.Setenv("OTEL_EXPORTER_OTLP_COMPRESSION", "gzip")
 	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "eth.node.id=node%201")
-	r, err := newRecorder("test", objectEvents, prometheus.NewRegistry())
+	r, err := newRecorder("test", []string{eventContext, eventStage}, prometheus.NewRegistry())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func TestFullQueue(t *testing.T) {
 	if got := testutil.ToFloat64(r.health.dropped.WithLabelValues(eventStage, "queue_full")); got != 5 {
 		t.Errorf("%v records dropped, want 5", got)
 	}
-	if last := queued; int(r.seq) != last {
+	if last := queued + 5; int(r.seq) != last {
 		t.Errorf("next number %d, want %d", r.seq, last)
 	}
 	r.hangUp()

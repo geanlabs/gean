@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/geanlabs/gean/internal/crypto/keys"
+	"github.com/geanlabs/gean/internal/node"
 	"github.com/geanlabs/gean/internal/signer"
 	"github.com/geanlabs/gean/internal/validator"
 )
@@ -33,6 +34,7 @@ func runValidator(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	} else {
 		var cfg *validator.Config
 		if cfg, err = parseValidator(name, args, stderr); err == nil {
+			cfg.Version = node.Version()
 			run = func() error { return validator.Run(ctx, *cfg) }
 		}
 	}
@@ -61,6 +63,8 @@ func parseValidator(name string, args []string, stderr io.Writer) (*validator.Co
 	flags.StringVar(&cfg.SecretsDir, "secrets-dir", "", "`directory` with the keystores' passwords, in files named 0x<public key> (required)")
 	flags.BoolVar(&cfg.NewKeys, "new-keys", false, "start keys that have no signing history here. Only for keys that never signed anywhere: one that did may be slashed, and its signatures forged")
 	flags.Uint64Var(&cfg.GasLimit, "gas-limit", 60_000_000, "gas limit to ask for in payloads")
+	flags.Uint64Var(&cfg.Bids.Boost, "builder-boost-factor", 100, "`percentage` of a builder's bid to compare with the value of the node's own payload. With 0, a builder's payload is taken only if the node has none")
+	flags.Uint64Var((*uint64)(&cfg.Bids.Min), "builder-min-bid", 0, "least `gwei` that a builder has to pay for its payload to be taken")
 	leaves := func(r *keys.Range) func(string) error {
 		return func(value string) (err error) {
 			*r, err = keys.ParseRange(value)
@@ -76,6 +80,8 @@ func parseValidator(name string, args []string, stderr io.Writer) (*validator.Co
 		copy(cfg.Graffiti[:], value)
 		return nil
 	})
+	flags.Func("telemetry-events", "`list` of the events to send to the OpenTelemetry collector that OTEL_EXPORTER_OTLP_LOGS_ENDPOINT names: "+
+		"only orbit, which is of the blocks to propose. OTEL_RESOURCE_ATTRIBUTES has to have eth.node.id=<name>", cfg.Telemetry.Select)
 	metricsAddress := flags.String("metrics-address", "127.0.0.1", "`IP` to serve metrics and profiles at")
 	metricsPort := flags.Int("metrics-port", 5064, "port to serve metrics and profiles at, or 0 for none")
 	var feeRecipient string
@@ -92,6 +98,10 @@ func parseValidator(name string, args []string, stderr io.Writer) (*validator.Co
 		return nil, errUsage
 	}
 	copy(cfg.FeeRecipient[:], address)
+	if *metricsPort == 0 && !cfg.Telemetry.None() {
+		fmt.Fprintln(stderr, "--telemetry-events needs a --metrics-port, where records that are lost are counted")
+		return nil, errUsage
+	}
 	if *metricsPort != 0 {
 		cfg.MetricsAddress = net.JoinHostPort(*metricsAddress, strconv.Itoa(*metricsPort))
 	}

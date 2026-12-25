@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/geanlabs/gean/internal/core/crypto/xmss"
 	"github.com/geanlabs/gean/internal/core/logger"
@@ -22,7 +23,7 @@ import (
 // Importer holds the chain since finality. It is not safe for concurrent use.
 type Importer struct {
 	config *types.Config
-	verify transition.SignatureVerifier
+	verify *verifier
 	hasher *state.Hasher
 	store  *store.Store
 
@@ -100,7 +101,7 @@ func start(c *types.Config, st *store.Store, root types.Root, block *izar.Beacon
 		newest:           block.Slot,
 		finalized:        root,
 		config:           c,
-		verify:           verify,
+		verify:           newVerifier(verify),
 		hasher:           state.NewHasher(c),
 		states:           map[types.Root]*izar.BeaconState{root: anchor},
 		checkpointStates: map[izar.Checkpoint]*izar.BeaconState{},
@@ -275,21 +276,32 @@ func (i *Importer) replay(root types.Root) error {
 }
 
 // verifier returns what checks the signatures of what is being imported.
-func (i *Importer) verifier() transition.SignatureVerifier {
+func (i *Importer) verifier() *verifier {
 	if i.replaying {
-		return verified
+		return nil // They were good before.
 	}
 	return i.verify
+}
+
+// Verification is how checking the signatures of a block's attestations went.
+type Verification struct {
+	// Started and Finished are zero if it did not come to that.
+	Started, Finished time.Time
+	// Fresh is how many signatures were verified, and Known how many had been before. That is not all if one is bad.
+	Fresh, Known int
+	Err          error
 }
 
 // PendingBlock is a block on its way into the chain.
 type PendingBlock struct {
 	Root   types.Root
 	Signed *izar.SignedBeaconBlock
+	// Verification is of its attestations, once Transition returned.
+	Verification Verification
 
 	config       *types.Config
 	hasher       *state.Hasher
-	verify       transition.SignatureVerifier
+	verify       *verifier
 	parent, post *izar.BeaconState
 	// invalid is set if the block can never be imported, whoever sends it.
 	invalid bool
@@ -339,20 +351,38 @@ func (i *Importer) CheckBlock(signed *izar.SignedBeaconBlock) (*PendingBlock, er
 // Transition verifies the block and computes its post state. It takes long, and any goroutine may call
 // it. Its error goes to AddBlock.
 func (p *PendingBlock) Transition() error {
-	if err := transition.VerifyProposer(p.config, p.parent, p.Signed, p.verify); err != nil {
+	if err := transition.VerifyProposer(p.config, p.parent, p.Signed, p.verify.Verify); err != nil {
 		return err
 	}
-	// Every signature has to be good, so they can wait for each other.
 	post := state.Copy(p.parent)
-	if err := SideBySide(p.verify, func(verify transition.SignatureVerifier) error {
-		return transition.StateTransition(p.config, p.hasher, post, p.Signed, verify)
-	}); err != nil {
+	if err := p.apply(post); err != nil {
 		// The root does not cover the block's own signature, but that is verified above.
 		p.invalid = true
 		return err
 	}
 	p.post = post
 	return nil
+}
+
+// apply applies the block to its parent's state, and then verifies the signatures, as all have to be good.
+func (p *PendingBlock) apply(post *izar.BeaconState) error {
+	var s signatures
+	if err := transition.StateTransition(p.config, p.hasher, post, p.Signed, s.add); err != nil {
+		return err
+	}
+	// Those of the attestations are the last.
+	first := len(s)
+	for i := range p.Signed.Message.Body.Attestations {
+		first -= len(p.Signed.Message.Body.Attestations[i].Signature)
+	}
+	if _, _, err := s[:first].verify(p.verify); err != nil {
+		return err
+	}
+	v := &p.Verification
+	v.Started = time.Now()
+	v.Fresh, v.Known, v.Err = s[first:].verify(p.verify)
+	v.Finished = time.Now()
+	return v.Err
 }
 
 // AddBlock imports a block whose Transition returned err, and returns err if there is one.
@@ -409,7 +439,7 @@ func (i *Importer) onBlockAttestation(block types.Root, attestation *izar.Attest
 	if err != nil {
 		return err
 	}
-	verify := i.verifier()
+	verify := i.verifier().Verify
 	if own == target.Root {
 		verify = nil
 	}
@@ -420,7 +450,7 @@ func (i *Importer) onBlockAttestation(block types.Root, attestation *izar.Attest
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fork-choice.md#on_attestation
 func (i *Importer) OnAttestation(attestation *izar.Attestation) error {
-	return i.onAttestation(attestation, false, i.verify)
+	return i.onAttestation(attestation, false, i.Verify)
 }
 
 // OnVotes counts votes for data whose signatures are verified. Only those of validators in the slot's
@@ -514,7 +544,7 @@ func (i *Importer) OnAttesterSlashing(slashing *izar.AttesterSlashing) error {
 		return err
 	}
 	for _, indexed := range []*izar.IndexedAttestation{first, second} {
-		if err := i.verifyIndexedAttestation(justified, indexed, i.verifier()); err != nil {
+		if err := i.verifyIndexedAttestation(justified, indexed, i.verifier().Verify); err != nil {
 			return err
 		}
 	}
@@ -542,7 +572,7 @@ func (i *Importer) CheckExecutionPayloadEnvelope(signed *izar.SignedExecutionPay
 	if err != nil {
 		return nil, err
 	}
-	if err := transition.VerifyExecutionPayloadEnvelope(i.config, s, signed, i.verifier()); err != nil {
+	if err := transition.VerifyExecutionPayloadEnvelope(i.config, s, signed, i.verifier().Verify); err != nil {
 		return nil, err
 	}
 	i.requests[root] = &signed.Message.ExecutionRequests
@@ -587,7 +617,7 @@ func (i *Importer) OnPayloadStatus(signed *izar.SignedExecutionPayloadEnvelope, 
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/fork-choice.md#modified-on_payload_attestation_message
 func (i *Importer) OnPayloadAttestationMessage(message *izar.PayloadAttestationMessage) error {
-	return i.onPayloadVote(message, i.verify)
+	return i.onPayloadVote(message, i.Verify)
 }
 
 // OnPayloadVote is OnPayloadAttestationMessage for a message whose signature is verified.

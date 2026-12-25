@@ -153,10 +153,10 @@ func Run(ctx context.Context, cfg Config) (err error) {
 	}
 	registry := n.newRegistry()
 	var recorder *telemetry.Recorder
-	if cfg.Telemetry != (telemetry.Events{}) {
+	if !cfg.Telemetry.None() {
 		recorder, err = telemetry.New(telemetry.Options{
 			Events: cfg.Telemetry, Config: c, GenesisRoot: genesis.GenesisValidatorsRoot, GenesisTime: genesis.GenesisTime,
-			Version: version(), Registry: registry,
+			Version: Version(), Registry: registry,
 		})
 		if err != nil {
 			return fmt.Errorf("telemetry: %w", err)
@@ -166,11 +166,12 @@ func Run(ctx context.Context, cfg Config) (err error) {
 		defer recorder.Close()
 	}
 	n.chain, err = chain.New(ctx, chain.Options{
-		Config: c, Importer: i, Store: st, Clock: cfg.Clock, Verify: cfg.Verify,
+		Config: c, Importer: i, Store: st, Clock: cfg.Clock,
 		Engine:      execution.NewClient(c, cfg.ExecutionURL, secret, cfg.Clock),
 		GenesisRoot: genesis.GenesisValidatorsRoot, GenesisTimeMs: genesis.GenesisTime * 1000,
 		Sampled: sampled, MetaData: metaData,
 		Wanted:    func(from peer.ID, missing validate.Missing) { n.syncer.Want(from, missing) },
+		Submit:    func(ctx context.Context, column any) error { return n.gossip.Submit(ctx, column) },
 		Telemetry: recorder,
 	})
 	if err != nil {
@@ -182,7 +183,7 @@ func Run(ctx context.Context, cfg Config) (err error) {
 
 	var servers []*httpapi.Server
 	if cfg.APIAddress != "" {
-		handler := api.Handler(api.Options{Chain: n.chain, Host: n.host, Gossip: n.gossip, Behind: n.syncer.Behind, Version: version()})
+		handler := api.Handler(api.Options{Chain: n.chain, Host: n.host, Gossip: n.gossip, Behind: n.syncer.Behind, Version: Version()})
 		servers = append(servers, httpapi.New("beacon API", cfg.APIAddress, handler, 0))
 	}
 	if cfg.MetricsAddress != "" {
@@ -227,7 +228,8 @@ func Run(ctx context.Context, cfg Config) (err error) {
 }
 
 // version names the client and the commit it was built from, if that is known.
-func version() string {
+// Version names the program and the commit that it was built from.
+func Version() string {
 	if info, ok := debug.ReadBuildInfo(); ok {
 		for _, setting := range info.Settings {
 			if setting.Key == "vcs.revision" {

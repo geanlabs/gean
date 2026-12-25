@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -213,7 +214,7 @@ func TestGetPayload(t *testing.T) {
 	}
 	commitment, proof := `"0x`+strings.Repeat("01", 48)+`"`, `"0x`+strings.Repeat("02", 48)+`"`
 	answer := func(blobs string) string {
-		return fmt.Sprintf(`"result":{"executionPayload":%s,"blockValue":"0x1","shouldOverrideBuilder":false,
+		return fmt.Sprintf(`"result":{"executionPayload":%s,"blockValue":"0x102","shouldOverrideBuilder":true,
 			"blobsBundle":{"commitments":[%s],"proofs":[%s,%s],"blobs":[%s]},"executionRequests":[]}`,
 			payload, commitment, proof, proof, blobs)
 	}
@@ -226,12 +227,56 @@ func TestGetPayload(t *testing.T) {
 		t.Errorf("payload ID %s", last.Params[0])
 	}
 	if !reflect.DeepEqual(built.Payload, want) || len(built.Blobs.Blobs) != 1 || len(built.Blobs.Proofs) != 2 ||
-		built.Blobs.Commitments[0][47] != 1 {
+		built.Blobs.Commitments[0][47] != 1 || built.Value.Int64() != 0x102 || !built.OverrideBuilder {
 		t.Errorf("built %+v", built)
 	}
 	client, _ = newTestClient(t, answer(""))
 	if _, err := client.GetPayload(context.Background(), PayloadID{1}); err == nil {
 		t.Error("took a commitment without its blob")
+	}
+}
+
+func TestGetColumns(t *testing.T) {
+	cell := func(b string) string { return `"0x` + strings.Repeat(b, 2048) + `"` }
+	proof := func(b string) string { return `"0x` + strings.Repeat(b, 48) + `"` }
+	row := func(cells, proofs string) string { return `{"blob_cells":[` + cells + `],"proofs":[` + proofs + `]}` }
+	full := row(cell("01")+","+cell("02"), proof("03")+","+proof("04"))
+	partial := row(cell("01")+",null", proof("03")+",null")
+	for _, tt := range []struct {
+		name, rows string
+		want       []types.ColumnIndex
+		fails      bool
+	}{
+		{"all", full + "," + full, []types.ColumnIndex{1, 9}, false},
+		{"a cell missing", full + "," + partial, []types.ColumnIndex{1}, false},
+		{"a cell missing first", partial + "," + full, []types.ColumnIndex{1}, false},
+		{"a blob missing", full + ",null", nil, false},
+		{"too few blobs", full, nil, true},
+		{"too few cells", full + "," + row(cell("01"), proof("01")), nil, true},
+		{"short cell", full + "," + row(`"0x01",`+cell("02"), proof("03")+","+proof("04")), nil, true},
+	} {
+		client, last := newTestClient(t, `"result":[`+tt.rows+`]`)
+		columns, err := client.GetColumns(context.Background(), []types.VersionedHash{{1}, {2}}, []types.ColumnIndex{9, 1})
+		var got []types.ColumnIndex
+		for _, column := range columns {
+			got = append(got, column.Index)
+			if want := byte(column.Index/8 + 1); len(column.Column) != 2 || column.Column[0][2047] != want || column.KZGProofs[0][47] != want+2 {
+				t.Errorf("%s: column %d has the cells of another", tt.name, column.Index)
+			}
+		}
+		if (err != nil) != tt.fails || !slices.Equal(got, tt.want) {
+			t.Errorf("%s: columns %v, %v, want %v", tt.name, got, err, tt.want)
+		}
+		if last.Method != "engine_getBlobsV4" || string(last.Params[1]) != `"0x02020000000000000000000000000000"` {
+			t.Errorf("%s: %s with columns %s", tt.name, last.Method, last.Params[1])
+		}
+	}
+}
+
+func TestGetColumnsWhileSyncing(t *testing.T) {
+	client, _ := newTestClient(t, `"result":null`)
+	if columns, err := client.GetColumns(context.Background(), []types.VersionedHash{{1}}, []types.ColumnIndex{1}); err != nil || columns != nil {
+		t.Errorf("%v, %v, want neither columns nor an error", columns, err)
 	}
 }
 

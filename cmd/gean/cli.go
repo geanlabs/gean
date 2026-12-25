@@ -82,14 +82,12 @@ func parseBeacon(args []string, stderr io.Writer) (*node.Config, error) {
 	})
 	flags.Uint64Var(&cfg.CustodyGroups, "custody-group-count", 0, "how many groups of data columns to keep, if more than nodes have to")
 	flags.Func("telemetry-events", "comma-separated `list` of the events to send to the OpenTelemetry collector that OTEL_EXPORTER_OTLP_LOGS_ENDPOINT names: "+
-		"cl is of when blocks and payloads are published, received and imported. OTEL_RESOURCE_ATTRIBUTES has to have eth.node.id=<name>",
-		func(value string) (err error) {
-			if cfg.Telemetry != (telemetry.Events{}) {
-				return errors.New("given twice")
-			}
-			cfg.Telemetry, err = telemetry.ParseEvents(value)
-			return err
-		})
+		"cl is of when blocks and payloads are published, received and imported, cl-attestation of when attestations are published and received, "+
+		"cl-ptc of payload attestations, and orbit of making blocks and verifying their attestations. OTEL_RESOURCE_ATTRIBUTES has to have eth.node.id=<name>", cfg.Telemetry.Select)
+	flags.Func("telemetry-attestation-slots", "comma-separated `list` of the slots of an epoch, from 0, whose attestations to measure, if not all",
+		func(list string) error { return telemetry.ParseSlots(&cfg.Telemetry.AttestationSlots, list) })
+	flags.Func("telemetry-ptc-slots", "comma-separated `list` of the slots of an epoch, from 0, whose payload attestations to measure, if not all",
+		func(list string) error { return telemetry.ParseSlots(&cfg.Telemetry.PTCSlots, list) })
 	apiAddress := flags.String("http-address", "127.0.0.1", "`IP` to serve the Beacon API at")
 	apiPort := flags.Int("http-port", 5052, "port to serve the Beacon API at, or 0 for none")
 	metricsAddress := flags.String("metrics-address", "127.0.0.1", "`IP` to serve metrics and profiles at")
@@ -107,6 +105,10 @@ func parseBeacon(args []string, stderr io.Writer) (*node.Config, error) {
 	}
 	if *apiPort != 0 {
 		cfg.APIAddress = net.JoinHostPort(*apiAddress, strconv.Itoa(*apiPort))
+	}
+	if *metricsPort == 0 && !cfg.Telemetry.None() {
+		fmt.Fprintln(stderr, "--telemetry-events needs a --metrics-port, where records that are lost are counted")
+		return nil, errUsage
 	}
 	if *metricsPort != 0 {
 		cfg.MetricsAddress = net.JoinHostPort(*metricsAddress, strconv.Itoa(*metricsPort))

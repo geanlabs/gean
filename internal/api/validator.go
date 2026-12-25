@@ -1,7 +1,11 @@
 package api
 
 import (
+	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
+	"io"
+	"mime"
 	"net/http"
 	"slices"
 	"strconv"
@@ -259,10 +263,16 @@ func (a *api) produceBlock(r *http.Request) (*answer, error) {
 	if err != nil {
 		return nil, badRequest("include_payload is not true or false")
 	}
-	made, err := a.Chain.Produce(r.Context(), slot, reveal, graffiti)
+	terms, err := bidTerms(r)
 	if err != nil {
 		return nil, err
 	}
+	made, err := a.Chain.Produce(r.Context(), slot, reveal, graffiti, terms)
+	if err != nil {
+		return nil, err
+	}
+	// The payload of a builder is not here.
+	withPayload = withPayload && made.Envelope != nil
 	var out *answer
 	if withPayload {
 		out, err = a.container(&izar.BlockContents{
@@ -276,10 +286,83 @@ func (a *api) produceBlock(r *http.Request) (*answer, error) {
 	}
 	out.headers = map[string]string{
 		"Eth-Execution-Payload-Included": strconv.FormatBool(withPayload),
-		// The payload is the node's own, so its value was not compared with that of any bid.
-		"Eth-Execution-Payload-Value": "0", "Eth-Consensus-Block-Value": "0",
+		"Eth-Execution-Payload-Value":    made.Value.String(), "Eth-Consensus-Block-Value": "0",
+	}
+	out.meta = map[string]any{
+		"execution_payload_included": withPayload, "execution_payload_value": made.Value.String(), "consensus_block_value": "0",
 	}
 	return out, nil
+}
+
+// bidTerms reads the BuilderConfig of a request for a block. The node asks no builder for a bid, so it takes only what
+// applies to those that come by gossip.
+//
+// https://github.com/ethereum/beacon-APIs/blob/master/types/gloas/builder_entry.yaml
+func bidTerms(r *http.Request) (chain.BidTerms, error) {
+	var none chain.BidTerms
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
+		return none, badRequest("body: %v", err)
+	}
+	if media, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); media == "application/octet-stream" {
+		// The minimum, the factor and the offset of the builders.
+		if len(data) < 20 || binary.LittleEndian.Uint32(data[16:]) != 20 || !isBuilderList(data[20:]) {
+			return none, badRequest("body: not a BuilderConfig")
+		}
+		return chain.BidTerms{Min: types.Gwei(binary.LittleEndian.Uint64(data)), Boost: binary.LittleEndian.Uint64(data[8:])}, nil
+	}
+	var config struct {
+		Min      *types.Gwei        `json:"min_bid,string"`
+		Boost    *uint64            `json:"builder_boost_factor,string"`
+		Builders *[]json.RawMessage `json:"builders"`
+	}
+	if err := json.Unmarshal(data, &config); err != nil {
+		return none, badRequest("body: %v", err)
+	}
+	if config.Min == nil || config.Boost == nil || config.Builders == nil {
+		return none, badRequest("body: not a BuilderConfig")
+	}
+	return chain.BidTerms{Min: *config.Min, Boost: *config.Boost}, nil
+}
+
+// isBuilderList reports whether data is the SSZ of a list of BuilderEntry, as far as their parts go. What is in these does
+// not matter, as the node asks no builder.
+func isBuilderList(data []byte) bool {
+	if len(data) == 0 {
+		return true
+	}
+	if len(data) < 4 {
+		return false
+	}
+	const maxBuilders, maxURL = 64, 2048
+	count := int(binary.LittleEndian.Uint32(data)) / 4
+	if count == 0 || count > maxBuilders {
+		return false
+	}
+	entries, ok := variableParts(data, 4*count, count)
+	return ok && !slices.ContainsFunc(entries, func(entry []byte) bool {
+		// The URL, the authentication and the keys, and then three numbers.
+		parts, ok := variableParts(entry, 36, 3)
+		return !ok || len(parts[0]) == 0 || len(parts[0]) > maxURL
+	})
+}
+
+// variableParts splits the SSZ of something that begins with the offsets of its parts. The first one is at the end of what
+// has a fixed size.
+func variableParts(data []byte, fixed, count int) ([][]byte, bool) {
+	if len(data) < fixed || int(binary.LittleEndian.Uint32(data)) != fixed {
+		return nil, false
+	}
+	parts := make([][]byte, count)
+	end := len(data)
+	for i := count - 1; i >= 0; i-- {
+		start := int(binary.LittleEndian.Uint32(data[4*i:]))
+		if start < fixed || start > end {
+			return nil, false
+		}
+		parts[i], end = data[start:end], start
+	}
+	return parts, true
 }
 
 // madeEnvelope returns the envelope of a block that produceBlock returned without it.

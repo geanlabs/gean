@@ -153,6 +153,8 @@ func TestParseConfigRefuses(t *testing.T) {
 			"BLOB_SCHEDULE: [{EPOCH: 0, MAX_BLOBS_PER_BLOCK: 21}]", "FULU_FORK_EPOCH: 0", "FULU_FORK_EPOCH: 1",
 			"GLOAS_FORK_EPOCH: 0", "GLOAS_FORK_EPOCH: 1", "HEZE_FORK_EPOCH: 0", "HEZE_FORK_EPOCH: 1",
 			"IZAR_FORK_EPOCH: 0", "IZAR_FORK_EPOCH: 1"}, "epoch 0, before Fulu"},
+		{"more blobs than a block can commit to", []string{"BLOB_SCHEDULE: []",
+			"BLOB_SCHEDULE: [{EPOCH: 0, MAX_BLOBS_PER_BLOCK: 4097}]"}, "4097 blobs per block, more than 4096"},
 		{"a fractional value", []string{"ORBIT_SIZE: 1024", "ORBIT_SIZE: 2.5"}, `ORBIT_SIZE: unexpected !!float "2.5"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

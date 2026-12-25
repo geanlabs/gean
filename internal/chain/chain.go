@@ -36,6 +36,7 @@ type Engine interface {
 	ForkchoiceUpdated(context.Context, execution.ForkchoiceState, *execution.PayloadAttributes, *[16]byte) (
 		execution.PayloadStatus, *execution.PayloadID, error)
 	GetPayload(context.Context, execution.PayloadID) (*execution.BuiltPayload, error)
+	GetColumns(context.Context, []types.VersionedHash, []types.ColumnIndex) ([]*izar.DataColumnSidecar, error)
 }
 
 // Options is what a chain is made of.
@@ -46,7 +47,6 @@ type Options struct {
 	Store    *store.Store
 	Engine   Engine
 	Clock    clock.Clock
-	Verify   transition.SignatureVerifier
 	// GenesisRoot is the genesis validators root.
 	GenesisRoot   types.Root
 	GenesisTimeMs uint64
@@ -56,6 +56,8 @@ type Options struct {
 	// Wanted is called with each block and payload that something from a peer was found to need. It must
 	// not wait.
 	Wanted func(from peer.ID, missing validate.Missing)
+	// Submit has a column that the execution client had checked, taken by the chain and gossiped, like one from a peer.
+	Submit func(ctx context.Context, column any) error
 	// Telemetry may be nil.
 	Telemetry *telemetry.Recorder
 }
@@ -98,7 +100,7 @@ type Chain struct {
 func New(ctx context.Context, o Options) (*Chain, error) {
 	c := &Chain{
 		Options: o, ctx: ctx, calls: make(chan func()),
-		checker:   validate.New(o.Config, o.Importer, o.Verify),
+		checker:   validate.New(o.Config, o.Importer, o.Importer.Verify),
 		columns:   da.NewTracker(o.Sampled),
 		parked:    parking{},
 		votes:     map[izar.AttestationData][]types.ValidatorIndex{},
@@ -112,6 +114,7 @@ func New(ctx context.Context, o Options) (*Chain, error) {
 	c.states.hasher = state.NewHasher(o.Config)
 	c.proposals.preferences = map[types.ValidatorIndex]PayloadPreference{}
 	c.proposals.made = map[types.Root]*Produced{}
+	c.proposals.bids = map[bidParent]*izar.SignedExecutionPayloadBid{}
 	c.events.subscribers = map[chan any]bool{}
 	return c, c.updateView()
 }
@@ -298,13 +301,7 @@ func (c *Chain) forkchoiceState(head types.Hash32) execution.ForkchoiceState {
 }
 
 // custody returns the sampled columns as a bitmap.
-func (c *Chain) custody() *[16]byte {
-	var custody [16]byte
-	for _, column := range c.Sampled {
-		custody[column/8] |= 1 << (column % 8)
-	}
-	return &custody
-}
+func (c *Chain) custody() *[16]byte { return execution.ColumnMask(c.Sampled) }
 
 func (c *Chain) onHeadStatus(head types.Hash32, status execution.PayloadStatus, err error) {
 	store := c.Importer.ForkChoice()

@@ -17,6 +17,9 @@ func (h *Host) ConnectedPeers() int {
 	return h.peerStore.Count()
 }
 
+// MeshPeers returns how many peers gossipsub has in the mesh of each joined topic.
+func (h *Host) MeshPeers() map[string]int { return h.mesh.Sizes() }
+
 // Connection is how a peer is connected.
 type Connection struct {
 	ID       peer.ID

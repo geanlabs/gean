@@ -29,8 +29,13 @@ func at(t *testing.T, c *testchain.Chain, parent *testchain.Block, slot types.Sl
 func pack(t *testing.T, c *types.Config, s *izar.BeaconState, p *Pool) *izar.BeaconBlockBody {
 	t.Helper()
 	body := &izar.BeaconBlockBody{}
-	if err := transition.Pack(c, s, body, p.Operations()); err != nil {
+	packed, err := transition.Pack(c, s, body, p.Operations())
+	if err != nil {
 		t.Fatal(err)
+	}
+	if got := packed.Selected.Core + packed.Selected.Orbit; got != uint64(signatures(body)) || got > packed.Limit ||
+		packed.Selected.Core > packed.Eligible.Core || packed.Selected.Orbit > packed.Eligible.Orbit {
+		t.Errorf("%+v for a body with %d votes", packed, signatures(body))
 	}
 	if err := transition.CheckSignatureCounts(c, body); err != nil {
 		t.Error(err)
@@ -112,6 +117,11 @@ func TestPackAttestations(t *testing.T) {
 	c.Config.MaxAttestationSignaturesPerBlock = uint64(newest) + 1
 	if body := pack(t, c.Config, at(t, c, parent, 5), p); signatures(body) != newest+1 {
 		t.Errorf("%d votes, want the limit of %d", signatures(body), newest+1)
+	}
+	// Votes past the limit are not looked at, not even to count them.
+	packed, err := transition.Pack(c.Config, at(t, c, parent, 5), &izar.BeaconBlockBody{}, p.Operations())
+	if eligible := packed.Eligible.Core + packed.Eligible.Orbit; err != nil || !packed.Cut || eligible != packed.Limit {
+		t.Errorf("%+v, %v, want as many eligible votes as fit and the rest cut", packed, err)
 	}
 	c.Config.MaxAttestationsIzar = 1
 	if body := pack(t, c.Config, at(t, c, parent, 5), p); len(body.Attestations) != 1 || signatures(body) != newest {

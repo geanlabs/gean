@@ -67,9 +67,26 @@ func (b *beaconNode) send(ctx context.Context, method, path string, headers map[
 	if response.StatusCode < 200 || response.StatusCode > 299 {
 		defer response.Body.Close() //nolint:errcheck // It is only read.
 		text, _ := io.ReadAll(io.LimitReader(response.Body, 2000))
-		return nil, fmt.Errorf("%s %s: status %d: %s", method, path, response.StatusCode, text)
+		return nil, &statusError{method + " " + path, response.StatusCode, string(text)}
 	}
 	return response, nil
+}
+
+// statusError is an answer of the node that it did not do what it was asked.
+type statusError struct {
+	request string
+	status  int
+	text    string
+}
+
+func (e *statusError) Error() string {
+	return fmt.Sprintf("%s: status %d: %s", e.request, e.status, e.text)
+}
+
+// refused reports whether the node said that it did not take a request, rather than fail at an unknown point.
+func refused(err error) bool {
+	answer := (*statusError)(nil)
+	return errors.As(err, &answer) && (answer.status < 500 || answer.status == http.StatusServiceUnavailable)
 }
 
 func (b *beaconNode) call(ctx context.Context, method, path string, headers map[string]string, body []byte) (*http.Response, []byte, error) {
@@ -256,13 +273,14 @@ func (b *beaconNode) events(ctx context.Context, f func(event)) error {
 
 // produceBlock has the node make a block. It comes with its payload, unless a builder reveals that. Not every node
 // hands out the payload on its own afterwards.
-func (b *beaconNode) produceBlock(ctx context.Context, slot types.Slot, reveal *izar.VRFProof, graffiti [32]byte) (*izar.BlockContents, error) {
+func (b *beaconNode) produceBlock(ctx context.Context, slot types.Slot, reveal *izar.VRFProof, graffiti [32]byte, bids BidTerms) (*izar.BlockContents, error) {
 	var digits strings.Builder
 	for _, part := range reveal {
 		fmt.Fprintf(&digits, "%x", part)
 	}
 	path := fmt.Sprintf("/eth/v4/validator/blocks/%d?include_payload=true&graffiti=0x%x&randao_reveal=0x%s", slot, graffiti, digits.String())
-	response, data, err := b.call(ctx, "POST", path, map[string]string{"Accept": containers}, nil)
+	config := fmt.Sprintf(`{"min_bid":"%d","builder_boost_factor":"%d","builders":[]}`, bids.Min, bids.Boost)
+	response, data, err := b.call(ctx, "POST", path, map[string]string{"Accept": containers}, []byte(config))
 	if err != nil {
 		return nil, err
 	}

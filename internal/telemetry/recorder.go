@@ -112,9 +112,11 @@ func (r *recorder) emit(event, contextID string, at time.Time, data func() any) 
 		r.health.dropped.WithLabelValues(event, "shutdown").Inc()
 		return
 	}
+	seq := r.seq
+	// A record that is dropped leaves a gap.
+	r.seq++
 	select {
-	case r.queue <- record{event, contextID, r.seq, at, data}:
-		r.seq++
+	case r.queue <- record{event, contextID, seq, at, data}:
 	default:
 		r.health.dropped.WithLabelValues(event, "queue_full").Inc()
 	}

@@ -1,4 +1,4 @@
-.PHONY: build clean docker-build fmt generate help lint loc presets spec-tests spectest test
+.PHONY: build clean docker-build fmt generate help lint loc presets spec-links spec-tests spectest test
 
 include pins.env
 
@@ -55,6 +55,16 @@ $(SPEC_TESTS_STAMP):
 	rm -rf spectests.download
 	touch $@
 
+SPECS_DIR := specs/consensus-specs-$(CONSENSUS_SPECS_COMMIT)
+
+spec-links: ## Check that links into the consensus specs lead somewhere
+	@mkdir -p specs
+	curl --fail --silent --show-error --location --retry 3 --output specs/$(CONSENSUS_SPECS_COMMIT).tar.gz \
+		https://github.com/ethereum/consensus-specs/archive/$(CONSENSUS_SPECS_COMMIT).tar.gz
+	tar -xzf specs/$(CONSENSUS_SPECS_COMMIT).tar.gz -C specs
+	GEAN_SPECS_DIR=$(CURDIR)/$(SPECS_DIR) CONSENSUS_SPECS_COMMIT=$(CONSENSUS_SPECS_COMMIT) \
+		go test ./testing/speclinks -count=1 -v
+
 ##@ Code
 
 # The presets of the forks Izar builds on, copied from the pinned commit so the types' sizes follow
@@ -65,7 +75,7 @@ SPECS_URL := https://raw.githubusercontent.com/ethereum/consensus-specs/$(CONSEN
 # A reference test without its own config.yaml runs with its preset's default config.
 presets: ## Copy the pinned consensus-specs presets and default configs into the repo
 	@rm -rf internal/types/presets testing/spectest/configs
-	@curl --parallel --fail --silent --show-error --location --create-dirs \
+	@curl --parallel --fail --silent --show-error --location --retry 3 --create-dirs \
 		$(foreach preset,minimal mainnet,$(foreach fork,$(PRESET_FORKS), \
 			--output internal/types/presets/$(preset)/$(fork).yaml $(SPECS_URL)/presets/$(preset)/$(fork).yaml) \
 			--output testing/spectest/configs/$(preset).yaml $(SPECS_URL)/configs/$(preset).yaml)

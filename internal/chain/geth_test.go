@@ -46,7 +46,7 @@ func TestGethBuildsTheChain(t *testing.T) {
 		t.Fatal(err)
 	}
 	client := execution.NewClient(blocks.Config, os.Getenv("GETH_URL"), secret, clock.Real{})
-	n := newNodeWith(t, blocks, 1, client)
+	n := newNodeWith(t, blocks, 1, client, testchain.AnySignature)
 	var made []*Produced
 	for slot := types.Slot(1); slot <= 10; slot++ {
 		p, err := n.produce(slot)

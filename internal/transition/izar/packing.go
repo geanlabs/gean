@@ -16,23 +16,45 @@ type Operations struct {
 	Attestations map[izar.AttestationData][]*izar.SingleAttestation
 }
 
+// Packed counts the attesters' signatures that Pack dealt with.
+type Packed struct {
+	// Eligible are of the votes that the block could have and that pay, and Selected of those in it.
+	Eligible, Selected SignatureCounts
+	// Cut is whether the block was full before all votes were looked at, so that there may be more eligible ones.
+	Cut bool
+	// Slashings are of the attester slashings in it, which leave room for Limit votes.
+	Slashings, Limit uint64
+}
+
+// SignatureCounts are of votes by the part of the attesting set that their attester is in.
+type SignatureCounts struct{ Core, Orbit uint64 }
+
+func (s *SignatureCounts) add(inOrbit bool) {
+	if inOrbit {
+		s.Orbit++
+	} else {
+		s.Core++
+	}
+}
+
 // Pack puts the operations in a block body that pay best within the block's limits. The state is the
 // one the block is on, brought forward to its slot, with the parent's payload applied if the block
 // builds on it. The caller verifies the signatures: a key may be another in this state than in the one
 // that a vote was checked with.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/validator.md#constructing-the-beaconblockbody
-func Pack(c *types.Config, s *izar.BeaconState, body *izar.BeaconBlockBody, operations *Operations) error {
+func Pack(c *types.Config, s *izar.BeaconState, body *izar.BeaconBlockBody, operations *Operations) (Packed, error) {
 	slashed := map[types.ValidatorIndex]bool{}
 	body.ProposerSlashings = packProposerSlashings(c, s, operations.ProposerSlashings, slashed)
 	body.AttesterSlashings = packAttesterSlashings(c, s, operations.AttesterSlashings, slashed)
-	budget := c.MaxAttestationSignaturesPerBlock
+	var packed Packed
 	for i := range body.AttesterSlashings {
-		budget -= 2 * uint64(len(body.AttesterSlashings[i].Attestation1.AttestingIndices))
+		packed.Slashings += 2 * uint64(len(body.AttesterSlashings[i].Attestation1.AttestingIndices))
 	}
+	packed.Limit = c.MaxAttestationSignaturesPerBlock - packed.Slashings
 	var err error
-	body.Attestations, err = packAttestations(c, s, operations.Attestations, budget)
-	return err
+	body.Attestations, err = packAttestations(c, s, operations.Attestations, &packed)
+	return packed, err
 }
 
 func packProposerSlashings(c *types.Config, s *izar.BeaconState, all []*izar.ProposerSlashing,
@@ -111,7 +133,7 @@ type voteGroup struct {
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/validator.md#attestations
 func packAttestations(c *types.Config, s *izar.BeaconState, all map[izar.AttestationData][]*izar.SingleAttestation,
-	budget uint64) ([]izar.Attestation, error) {
+	counts *Packed) ([]izar.Attestation, error) {
 	previous, current := getPreviousEpoch(c, s), getCurrentEpoch(c, s)
 	participation := map[types.Epoch][]types.ParticipationFlags{
 		previous: slices.Clone(s.PreviousEpochParticipation), current: slices.Clone(s.CurrentEpochParticipation),
@@ -158,7 +180,9 @@ func packAttestations(c *types.Config, s *izar.BeaconState, all map[izar.Attesta
 		default:
 			g.tier = 3
 		}
-		groups = append(groups, g)
+		if len(g.votes) > 0 {
+			groups = append(groups, g)
+		}
 	}
 	slices.SortFunc(groups, func(a, b *voteGroup) int {
 		return cmp.Or(cmp.Compare(a.tier, b.tier), cmp.Compare(b.data.Slot, a.data.Slot), cmp.Compare(len(b.votes), len(a.votes)),
@@ -166,18 +190,28 @@ func packAttestations(c *types.Config, s *izar.BeaconState, all map[izar.Attesta
 	})
 
 	var packed []izar.Attestation
-	orbitBudget := c.MaxOrbitAttestationSignaturesPerBlock
+	budget, orbitBudget := counts.Limit, c.MaxOrbitAttestationSignaturesPerBlock
 	for _, g := range groups {
-		if uint64(len(packed)) == c.MaxAttestationsIzar {
+		if uint64(len(packed)) == c.MaxAttestationsIzar || budget == 0 {
+			counts.Cut = true
 			break
 		}
 		var chosen []*izar.SingleAttestation
 		for _, vote := range g.votes {
-			_, inOrbit := slices.BinarySearch(g.orbit, vote.AttesterIndex)
+			if budget == 0 {
+				counts.Cut = true
+				break
+			}
 			// An earlier group may have a vote of the same attester.
-			if budget == 0 || inOrbit && orbitBudget == 0 || !earns(g, vote) {
+			if !earns(g, vote) {
 				continue
 			}
+			_, inOrbit := slices.BinarySearch(g.orbit, vote.AttesterIndex)
+			counts.Eligible.add(inOrbit)
+			if inOrbit && orbitBudget == 0 {
+				continue
+			}
+			counts.Selected.add(inOrbit)
 			budget--
 			if inOrbit {
 				orbitBudget--

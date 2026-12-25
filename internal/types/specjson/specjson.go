@@ -1,7 +1,7 @@
 // Package specjson writes and reads consensus containers as the Beacon API has them in JSON: fields by their spec
 // names, numbers as decimal strings, and bytes and bit fields as 0x and hex.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/ssz/simple-serialize.md#json-mapping
+// https://github.com/ethereum/ssz-specs/blob/5afa97f4228c851bb6183a638a40318178f57451/packages/testing/src/ssz_testing/fixtures_readme.md#how-value-is-written
 package specjson
 
 import (

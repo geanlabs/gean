@@ -36,6 +36,11 @@ func TestRunCommand(t *testing.T) {
 		{"stray argument", append(required[:len(required):len(required)], "stray"), 2, "", `unexpected argument "stray"`},
 		{"one port for two", append(required[:len(required):len(required)], "--port", "9001"), 2, "", "are both 9001"},
 		{"bad IP", append(required[:len(required):len(required)], "--advertise-ip", "here"), 2, "", "not an IP"},
+		{"unknown telemetry", append(required[:len(required):len(required)], "--telemetry-events", "cl,all"), 2, "", `"all" is not a kind of event`},
+		{"telemetry twice", append(required[:len(required):len(required)], "--telemetry-events", "cl", "--telemetry-events", "cl-ptc"), 2, "", "given twice"},
+		{"bad telemetry slots", append(required[:len(required):len(required)], "--telemetry-ptc-slots", "1,"), 2, "", `"" is not a slot`},
+		{"telemetry without metrics", append(required[:len(required):len(required)], "--telemetry-events", "cl", "--metrics-port", "0"), 2, "", "needs a --metrics-port"},
+		{"validator telemetry without metrics", append(requiredValidator[:len(requiredValidator):len(requiredValidator)], "--telemetry-events", "orbit", "--metrics-port", "0"), 2, "", "needs a --metrics-port"},
 		{"validator help", []string{"validator", "--help"}, 0, "", "-new-keys"},
 		{"validator without an address", requiredValidator[:9], 2, "", "--fee-recipient is required"},
 		{"bad address", append(requiredValidator[:10:10], "0x05"), 2, "", "is not an address"},
@@ -75,11 +80,12 @@ func TestParseBeacon(t *testing.T) {
 }
 
 func TestParseValidator(t *testing.T) {
-	args := append(requiredValidator[1:len(requiredValidator):len(requiredValidator)], "--graffiti", "gean", "--vrf-slots", "8:15")
+	args := append(requiredValidator[1:len(requiredValidator):len(requiredValidator)], "--graffiti", "gean", "--vrf-slots", "8:15", "--builder-min-bid", "9")
 	got, err := parseValidator("gean validator", args, t.Output())
 	want := &validator.Config{
 		NetworkDir: "net", DataDir: "data", KeysDir: "keys", SecretsDir: "secrets", BeaconNode: "http://127.0.0.1:5052", MetricsAddress: "127.0.0.1:5064",
 		Leaves: keys.Range{Last: 1048575}, Slots: keys.Range{First: 8, Last: 15}, GasLimit: 60_000_000, Graffiti: [32]byte{'g', 'e', 'a', 'n'},
+		Bids: validator.BidTerms{Min: 9, Boost: 100},
 	}
 	copy(want.FeeRecipient[:], bytes.Repeat([]byte{5}, 20))
 	if err != nil || !reflect.DeepEqual(got, want) {

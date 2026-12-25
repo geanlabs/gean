@@ -47,8 +47,9 @@ bin/gean beacon --network ./network --data-dir ./data \
 
 It serves the [Beacon API](https://github.com/ethereum/beacon-APIs) on port 5052 and metrics on 5054, both
 to the local machine only. `gean beacon --help` lists the flags, among them `--checkpoint-sync-url`. With
-`--telemetry-events=cl` it sends the timing of blocks and payloads to an OpenTelemetry collector, in the
-[format that clients share](https://github.com/ethDreamer/pq-measurement-spec).
+`--telemetry-events=cl,cl-attestation,cl-ptc,orbit` it sends the timing of blocks, payloads and votes to an
+OpenTelemetry collector, in the [format that clients share](https://github.com/ethDreamer/pq-measurement-spec).
+`gean validator` has the flag too, for `orbit`.
 
 To propose and attest, run a validator client next to it. It reads keystores as
 [eth2-val-tools](https://github.com/protolambda/eth2-val-tools) writes them:

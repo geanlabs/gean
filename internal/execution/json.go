@@ -83,11 +83,13 @@ func fixed[T ~[48]byte](list []data) ([]T, error) {
 // uint256 is a 256-bit quantity, which SSZ holds in little-endian bytes.
 type uint256 types.Uint256
 
-func (u uint256) MarshalText() ([]byte, error) {
+func (u uint256) int() *big.Int {
 	bigEndian := u
 	slices.Reverse(bigEndian[:])
-	return []byte("0x" + new(big.Int).SetBytes(bigEndian[:]).Text(16)), nil
+	return new(big.Int).SetBytes(bigEndian[:])
 }
+
+func (u uint256) MarshalText() ([]byte, error) { return []byte("0x" + u.int().Text(16)), nil }
 
 func (u *uint256) UnmarshalText(text []byte) error {
 	digits, ok := strings.CutPrefix(string(text), "0x")

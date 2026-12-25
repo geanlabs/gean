@@ -32,6 +32,7 @@ type Hooks struct {
 type Host struct {
 	host      libp2phost.Host
 	pubsub    *pubsub.PubSub
+	mesh      *gossip.Mesh
 	ctx       context.Context
 	cancel    context.CancelFunc
 	peerStore *peers.Store
@@ -106,7 +107,8 @@ func New(ctx context.Context, cfg Config) (*Host, error) {
 		return nil, err
 	}
 
-	ps, err := gossip.NewPubSub(ctx, libp2pHost, cfg.SeenTTL, cfg.Scoring)
+	mesh := new(gossip.Mesh)
+	ps, err := gossip.NewPubSub(ctx, libp2pHost, cfg.SeenTTL, cfg.Scoring, mesh)
 	if err != nil {
 		libp2pHost.Close()
 		cancel()
@@ -116,6 +118,7 @@ func New(ctx context.Context, cfg Config) (*Host, error) {
 	h := &Host{
 		host:      libp2pHost,
 		pubsub:    ps,
+		mesh:      mesh,
 		topics:    make(map[string]*joinedTopic),
 		ctx:       ctx,
 		cancel:    cancel,

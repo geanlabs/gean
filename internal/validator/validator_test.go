@@ -3,6 +3,7 @@ package validator
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/geanlabs/gean/internal/api"
 	"github.com/geanlabs/gean/internal/chain"
@@ -26,9 +29,11 @@ import (
 	"github.com/geanlabs/gean/internal/p2p"
 	"github.com/geanlabs/gean/internal/signer"
 	"github.com/geanlabs/gean/internal/store"
+	"github.com/geanlabs/gean/internal/telemetry"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
 	"github.com/geanlabs/gean/testing/testchain"
+	"github.com/geanlabs/gean/testing/testcollector"
 	"github.com/geanlabs/gean/testing/testkeys"
 )
 
@@ -49,12 +54,15 @@ func TestValidatorsFinalize(t *testing.T) {
 	if testing.Short() {
 		t.Skip("runs for half a minute")
 	}
-	t.Parallel()
+	collected := &testcollector.Collector{}
+	t.Setenv("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", collected.GRPC(t))
+	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "eth.node.id=node-1")
 	dir := t.TempDir()
 	cfg := Config{
 		NetworkDir: dir, DataDir: filepath.Join(dir, "data"), KeysDir: filepath.Join(dir, "keys"), SecretsDir: filepath.Join(dir, "secrets"),
 		Leaves: keys.Range{Last: 255}, Slots: keys.Range{Last: 255}, NewKeys: true, FeeRecipient: types.ExecutionAddress{5}, GasLimit: 50_000_000,
 		Graffiti: [32]byte{'g'}, MetricsAddress: "127.0.0.1:38064",
+		Telemetry: telemetry.Events{Orbit: true}, Version: "gean",
 	}
 	blocks := testchain.NewWith(t, func(index int) (izar.XMSSPubkey, izar.VRFRoot) {
 		return testkeys.Write(t, cfg.KeysDir, cfg.SecretsDir, [32]byte{byte(index)}, cfg.Leaves.Last, cfg.Slots.Last)
@@ -78,8 +86,17 @@ func TestValidatorsFinalize(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	engine := testchain.NewEngine(c)
 	engine.SetBlobs(1)
+	recorder, err := telemetry.New(telemetry.Options{
+		Events: telemetry.Events{Orbit: true}, Config: c, GenesisRoot: genesis.State.GenesisValidatorsRoot, GenesisTime: genesis.State.GenesisTime,
+		Version: "gean", Registry: prometheus.NewRegistry(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go recorder.Run()
 	n, err := chain.New(ctx, chain.Options{
-		Config: c, Importer: i, Store: st, Engine: engine, Clock: cfg.Clock, Verify: xmss.Verify,
+		Telemetry: recorder,
+		Config:    c, Importer: i, Store: st, Engine: engine, Clock: cfg.Clock,
 		GenesisRoot: genesis.State.GenesisValidatorsRoot, GenesisTimeMs: genesisMs,
 	})
 	if err != nil {
@@ -173,9 +190,58 @@ func TestValidatorsFinalize(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Errorf("the client ended: %v", err)
 	}
+	cancel()
+	<-stopped
+	recorder.Close()
+	collected.Save(t)
+	checkOrbit(t, collected, len(imported))
+	ctx, cancel = context.WithCancel(t.Context())
+	defer cancel()
 	cfg.NewKeys, cfg.DataDir = false, filepath.Join(dir, "other")
 	if err := Run(ctx, cfg); !errors.Is(err, signer.ErrNoHistory) {
 		t.Errorf("without the signing history: %v, want %v", err, signer.ErrNoHistory)
+	}
+}
+
+// checkOrbit checks what a validator client and its node said of the blocks that were imported.
+func checkOrbit(t *testing.T, collected *testcollector.Collector, imported int) {
+	t.Helper()
+	// A root may be missing, which is not a string.
+	made, scheduled := map[string]testcollector.Record{}, map[string]testcollector.Record{}
+	id := func(record testcollector.Record, path string) string { return fmt.Sprint(record.At(path)) }
+	for _, record := range collected.Records("eth.orbit.proposal_attempt") {
+		made[id(record, "data.candidate_root")] = record
+	}
+	for _, record := range collected.Records("eth.orbit.duty_scheduled") {
+		scheduled[id(record, "data.duty.id")] = record
+	}
+	published, votes := 0, int64(0)
+	for _, record := range collected.Records("eth.orbit.duty_completed") {
+		if duty := scheduled[id(record, "data.duty.id")]; duty.At("data.slot") != record.At("data.slot") {
+			t.Errorf("duty %v was scheduled as %v", record, duty)
+		}
+		if record.At("data.outcome") != "published" {
+			continue
+		}
+		published++
+		if block := made[id(record, "data.block_root")]; block.At("data.slot") != record.At("data.slot") {
+			t.Errorf("block of duty %v was made as %v", record, block)
+		}
+	}
+	verified := collected.Records("eth.orbit.block_verification")
+	for _, record := range verified {
+		block := made[id(record, "data.block_root")]
+		core, _ := block.At("data.packing.selected.core").(int64)
+		orbit, _ := block.At("data.packing.selected.orbit").(int64)
+		// The node has all votes from before.
+		if record.At("data.outcome") != "valid" || record.At("data.input_signatures") != core+orbit || record.At("data.cache_hits") != core+orbit {
+			t.Errorf("verification %v of block %v", record, block)
+		}
+		votes += core + orbit
+	}
+	// The client may have been stopped before the answer to its last block.
+	if published < imported-1 || len(verified) < imported || votes == 0 {
+		t.Errorf("%d blocks published and %d verified with %d votes, but %d were imported", published, len(verified), votes, imported)
 	}
 }
 
@@ -225,5 +291,42 @@ func TestChecksTheNode(t *testing.T) {
 	cl.known = map[types.Epoch]*epochDuties{0: {proposers: map[types.Slot]types.ValidatorIndex{3: 7}}}
 	if err := cl.propose(t.Context(), 3); err == nil || !strings.Contains(err.Error(), "VRF") {
 		t.Errorf("proposed with a VRF key that is not registered: %v", err)
+	}
+}
+
+// A block that the node refuses is not published. One that it does not answer for in time may be.
+func TestRefused(t *testing.T) {
+	c := testchain.Config(t)
+	status := http.StatusBadRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if status == 0 {
+			// The server sees that the client is gone only once it has read the body.
+			_, _ = io.Copy(io.Discard, r.Body)
+			<-r.Context().Done()
+			return
+		}
+		w.WriteHeader(status)
+	}))
+	defer server.Close()
+	node, err := newBeaconNode(c, server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cl := &client{Config: Config{Clock: clock.Real{}}}
+	for _, tt := range []struct {
+		status         int
+		refused, ended bool
+	}{{http.StatusBadRequest, true, false}, {http.StatusServiceUnavailable, true, false}, {http.StatusBadGateway, false, false}, {0, false, true}} {
+		status = tt.status
+		ends := time.Now().Add(time.Minute)
+		if tt.ended {
+			ends = time.Now().Add(20 * time.Millisecond)
+		}
+		ctx, cancel := cl.until(t.Context(), ends)
+		err := node.publish(ctx, "/blocks", map[string]string{}, &izar.SignedBeaconBlock{})
+		cancel()
+		if err == nil || refused(err) != tt.refused || errors.Is(err, context.DeadlineExceeded) != tt.ended {
+			t.Errorf("status %d: %v, want refused %t, over %t", tt.status, err, tt.refused, tt.ended)
+		}
 	}
 }
