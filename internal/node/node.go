@@ -37,7 +37,6 @@ import (
 	"github.com/geanlabs/gean/internal/telemetry"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
-	"github.com/geanlabs/gean/internal/types/izar"
 	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
@@ -154,7 +153,7 @@ func Run(ctx context.Context, cfg Config) (err error) {
 	var recorder *telemetry.Recorder
 	if !cfg.Telemetry.None() {
 		recorder, err = telemetry.New(telemetry.Options{
-			Events: cfg.Telemetry, Config: c, GenesisRoot: genesis.GenesisValidatorsRoot, GenesisTime: genesis.GenesisTime,
+			Events: cfg.Telemetry, Config: c, GenesisRoot: genesis.GenesisValidatorsRoot(), GenesisTime: genesis.GenesisTime(),
 			Version: Version(), Registry: registry,
 		})
 		if err != nil {
@@ -167,7 +166,7 @@ func Run(ctx context.Context, cfg Config) (err error) {
 	n.chain, err = chain.New(ctx, chain.Options{
 		Config: c, Importer: i, Store: st, Clock: cfg.Clock,
 		Engine:      execution.NewClient(c, cfg.ExecutionURL, secret, cfg.Clock),
-		GenesisRoot: genesis.GenesisValidatorsRoot, GenesisTimeMs: genesis.GenesisTime * 1000,
+		GenesisRoot: genesis.GenesisValidatorsRoot(), GenesisTimeMs: genesis.GenesisTime() * 1000,
 		Sampled: sampled, Custody: custody,
 		Wanted:    func(from peer.ID, missing validate.Missing) { n.syncer.Want(from, missing) },
 		Submit:    func(ctx context.Context, column any) error { return n.gossip.Submit(ctx, column) },
@@ -176,8 +175,8 @@ func Run(ctx context.Context, cfg Config) (err error) {
 	if err != nil {
 		return err
 	}
-	n.peers = p2p.New(ctx, c, n.host, genesis.GenesisValidatorsRoot, n.chain)
-	n.gossip = p2p.NewGossip(c, n.host, genesis.GenesisValidatorsRoot, n.chain, cfg.Clock, recorder)
+	n.peers = p2p.New(ctx, c, n.host, genesis.GenesisValidatorsRoot(), n.chain)
+	n.gossip = p2p.NewGossip(c, n.host, genesis.GenesisValidatorsRoot(), n.chain, cfg.Clock, recorder)
 	n.syncer = syncer.New(ctx, n.chain, n.peers)
 
 	var servers []*httpapi.Server
@@ -215,7 +214,7 @@ func Run(ctx context.Context, cfg Config) (err error) {
 	group.Go(func() { n.host.ConnectBootnodes(ctx, network.peers) })
 	n.host.StartBootnodeRedial(ctx, network.peers)
 	group.Go(n.syncer.Run)
-	group.Go(func() { n.everySlot(ctx, epoch, genesis.GenesisTime*1000) })
+	group.Go(func() { n.everySlot(ctx, epoch, genesis.GenesisTime()*1000) })
 
 	select {
 	case <-ctx.Done():
@@ -250,38 +249,38 @@ func openChain(ctx context.Context, cfg *Config, network *network, st *store.Sto
 				return nil, fmt.Errorf("checkpoint: %w", err)
 			}
 		}
-		i, err = importer.New(c, st, &versioned.Block{Izar: anchor.Block}, &versioned.State{Izar: anchor.State}, cfg.Verify)
+		i, err = importer.New(c, st, anchor.Block, anchor.State, cfg.Verify)
 	}
 	if err != nil {
 		return nil, err
 	}
 	root := i.ForkChoice().Finalized().Root
-	s, err := versioned.IzarState(i.State(root))
+	s, err := i.State(root)
 	if err != nil {
 		return nil, err
 	}
-	if s.GenesisTime != genesis.GenesisTime || s.GenesisValidatorsRoot != genesis.GenesisValidatorsRoot {
+	if s.GenesisTime() != genesis.GenesisTime() || s.GenesisValidatorsRoot() != genesis.GenesisValidatorsRoot() {
 		return nil, fmt.Errorf("%s has the chain of another network", cfg.DataDir)
 	}
 	now := clock.UnixMilli(cfg.Clock)
-	epoch := transition.ComputeEpochAtSlot(c, types.Slot((now-min(now, genesis.GenesisTime*1000))/c.SlotDurationMs))
-	recent, err := transition.WithinWeakSubjectivityPeriod(c, s, epoch)
+	epoch := transition.ComputeEpochAtSlot(c, types.Slot((now-min(now, genesis.GenesisTime()*1000))/c.SlotDurationMs))
+	recent, err := i.Rules().WithinWeakSubjectivityPeriod(s, epoch)
 	if err != nil {
 		return nil, err
 	}
 	if !recent {
 		logger.Warn(logger.Node, "the finalized block %x of slot %d is so old that peers could show a false chain after it: "+
-			"compare the head with a source you trust, or start an empty data directory from a checkpoint", root, s.Slot)
+			"compare the head with a source you trust, or start an empty data directory from a checkpoint", root, s.Slot())
 	}
-	logger.Info(logger.Node, "starting from finalized block %x of slot %d", root, s.Slot)
-	if err := i.OnTick(max(now, genesis.GenesisTime*1000)); err != nil {
+	logger.Info(logger.Node, "starting from finalized block %x of slot %d", root, s.Slot())
+	if err := i.OnTick(max(now, genesis.GenesisTime()*1000)); err != nil {
 		return nil, err
 	}
 	return i, i.Replay()
 }
 
 // fetchCheckpoint tries a few times, as the server may be starting too.
-func fetchCheckpoint(ctx context.Context, c *types.Config, url string, genesis *izar.BeaconState) (*checkpoint.Anchor, error) {
+func fetchCheckpoint(ctx context.Context, c *types.Config, url string, genesis *versioned.State) (*checkpoint.Anchor, error) {
 	for attempt := 1; ; attempt++ {
 		anchor, err := checkpoint.Fetch(ctx, c, url, genesis)
 		if err == nil || attempt == checkpointAttempts {

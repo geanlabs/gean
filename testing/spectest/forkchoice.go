@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +17,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/geanlabs/gean/internal/checkpoint"
 	"github.com/geanlabs/gean/internal/core/crypto/xmss"
 	"github.com/geanlabs/gean/internal/core/storage"
 	"github.com/geanlabs/gean/internal/execution"
@@ -114,6 +117,43 @@ func forkChoice(t *testing.T, c Case) {
 	// The states of the mainnet preset take long to store and compare, and show nothing more.
 	if c.Preset == "minimal" {
 		restart(t, config, st, i)
+		checkAnchor(t, config, block, anchor)
+	}
+}
+
+// checkAnchor checks that a node could start from the first block of a case, from a server or as the genesis.
+func checkAnchor(t *testing.T, config *types.Config, block *versioned.Block, state *versioned.State) {
+	t.Helper()
+	encodedState, err1 := config.SSZ().MarshalSSZ(state.Value())
+	encodedBlock, err2 := config.SSZ().MarshalSSZ(block.Value())
+	want, err3 := config.SSZ().HashTreeRoot(block.Message())
+	if err := errors.Join(err1, err2, err3); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Eth-Consensus-Version", block.Fork().String())
+		if strings.Contains(r.URL.Path, "/blocks/") {
+			_, _ = w.Write(encodedBlock)
+		} else {
+			_, _ = w.Write(encodedState)
+		}
+	}))
+	defer server.Close()
+	fetched, err := checkpoint.Fetch(t.Context(), config, server.URL, state)
+	anchors := []*checkpoint.Anchor{fetched}
+	if state.Slot() == 0 && err == nil {
+		var genesis *checkpoint.Anchor
+		genesis, err = checkpoint.Genesis(config, encodedState)
+		anchors = append(anchors, genesis)
+	}
+	if err != nil {
+		t.Errorf("anchor: %v", err)
+		return
+	}
+	for _, anchor := range anchors {
+		if got, err := config.SSZ().HashTreeRoot(anchor.Block.Message()); err != nil || got != want {
+			t.Errorf("anchor block %x, %v, want %x", got, err, want)
+		}
 	}
 }
 
