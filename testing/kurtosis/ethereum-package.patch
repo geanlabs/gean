@@ -378,7 +378,7 @@ index d94b8c8..3f0ceee 100644
          "nimbus_volume_size": 100000,  # 100GB
          "lodestar_volume_size": 100000,  # 100GB
 diff --git a/src/package_io/input_parser.star b/src/package_io/input_parser.star
-index aba2597..6519fd0 100644
+index aba2597..a57eb95 100644
 --- a/src/package_io/input_parser.star
 +++ b/src/package_io/input_parser.star
 @@ -28,6 +28,7 @@ DEFAULT_CL_IMAGES = {
@@ -413,12 +413,26 @@ index aba2597..6519fd0 100644
  }
  
  DEFAULT_REMOTE_SIGNER_IMAGES = {
+@@ -548,10 +552,11 @@ def input_parser(plan, input_args):
+             for idx, participant in enumerate(result["participants"]):
+                 if (
+                     participant["validator_count"] != 0
+-                    and participant["vc_type"] != constants.VC_TYPE.ethlambda
++                    and participant["vc_type"]
++                    not in (constants.VC_TYPE.ethlambda, constants.VC_TYPE.gean)
+                 ):
+                     fail(
+-                        "an upgrade to pq after genesis needs validator clients that sign with BLS keys before it and leanXMSS keys after, and only ethlambda's is given both here: participant {0} has vc_type {1}".format(
++                        "an upgrade to pq after genesis needs validator clients that sign with BLS keys before it and leanXMSS keys after, and only ethlambda's and gean's are given both here: participant {0} has vc_type {1}".format(
+                             idx, participant["vc_type"]
+                         )
+                     )
 diff --git a/src/vc/gean.star b/src/vc/gean.star
 new file mode 100644
-index 0000000..aead418
+index 0000000..2401cf9
 --- /dev/null
 +++ b/src/vc/gean.star
-@@ -0,0 +1,121 @@
+@@ -0,0 +1,132 @@
 +constants = import_module("../package_io/constants.star")
 +shared_utils = import_module("../shared_utils/shared_utils.star")
 +vc_shared = import_module("./vc_shared.star")
@@ -483,6 +497,17 @@ index 0000000..aead418
 +        "--metrics-port={0}".format(vc_shared.VALIDATOR_CLIENT_METRICS_PORT_NUM),
 +        "--fee-recipient=" + constants.VALIDATING_REWARDS_ACCOUNT,
 +    ]
++
++    if network_params.pq_fork_epoch != 0:
++        # node_keystore_files names the leanXMSS keystores. The BLS ones are beside them.
++        bls_dirpath = shared_utils.path_join(
++            constants.VALIDATOR_KEYS_DIRPATH_ON_SERVICE_CONTAINER,
++            node_keystore_files.raw_root_dirpath,
++        )
++        cmd.append("--bls-keys-dir=" + shared_utils.path_join(bls_dirpath, "keys"))
++        cmd.append(
++            "--bls-secrets-dir=" + shared_utils.path_join(bls_dirpath, "secrets")
++        )
 +
 +    if network_params.gas_limit > 0:
 +        cmd.append("--gas-limit={0}".format(network_params.gas_limit))
