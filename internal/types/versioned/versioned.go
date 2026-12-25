@@ -282,6 +282,28 @@ func (s *State) GenesisTime() uint64 {
 	return s.Izar.GenesisTime
 }
 
+// GenesisValidatorsRoot returns the root that sets the network apart from others.
+func (s *State) GenesisValidatorsRoot() types.Root {
+	switch {
+	case s.Gloas != nil:
+		return s.Gloas.GenesisValidatorsRoot
+	case s.Heze != nil:
+		return s.Heze.GenesisValidatorsRoot
+	}
+	return s.Izar.GenesisValidatorsRoot
+}
+
+// ForkVersion returns the version of the fork that the state says it is of.
+func (s *State) ForkVersion() types.Version {
+	switch {
+	case s.Gloas != nil:
+		return s.Gloas.Fork.CurrentVersion
+	case s.Heze != nil:
+		return s.Heze.Fork.CurrentVersion
+	}
+	return s.Izar.Fork.CurrentVersion
+}
+
 // Checkpoints returns the current justified checkpoint and the finalized one.
 func (s *State) Checkpoints() (justified, finalized izar.Checkpoint) {
 	switch {
