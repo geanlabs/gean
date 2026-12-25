@@ -233,10 +233,11 @@ func (c *client) propose(ctx context.Context, slot types.Slot) error {
 	if err != nil {
 		return err
 	}
-	block, err := c.node.produceBlock(ctx, slot, (*izar.VRFProof)(&reveal), c.Graffiti)
+	contents, err := c.node.produceBlock(ctx, slot, (*izar.VRFProof)(&reveal), c.Graffiti)
 	if err != nil {
 		return err
 	}
+	block := contents.Block
 	if block.Slot != slot || block.ProposerIndex != proposer || block.Body.RandaoReveal != izar.VRFProof(reveal) {
 		return fmt.Errorf("the node made a block of slot %d for validator %d, or with another reveal", block.Slot, block.ProposerIndex)
 	}
@@ -255,26 +256,28 @@ func (c *client) propose(ctx context.Context, slot types.Slot) error {
 	if block.Body.SignedExecutionPayloadBid.Message.BuilderIndex != transition.BuilderIndexSelfBuild {
 		return nil // The builder reveals the payload.
 	}
-	return c.revealPayload(ctx, block, root)
+	return c.revealPayload(ctx, contents, root)
 }
 
 // revealPayload publishes the payload that the node made for a block.
-func (c *client) revealPayload(ctx context.Context, block *izar.BeaconBlock, root types.Root) error {
-	envelope := new(izar.SignedExecutionPayloadEnvelope)
-	path := fmt.Sprintf("/eth/v1/validator/execution_payload_envelopes/%d/%s", block.Slot, hexString(root[:]))
-	if _, err := c.node.container(ctx, "GET", path, &envelope.Message); err != nil {
-		return err
+func (c *client) revealPayload(ctx context.Context, contents *izar.BlockContents, root types.Root) error {
+	if contents.ExecutionPayloadEnvelope == nil {
+		return errors.New("the node made a block without its payload")
 	}
-	message, bid := &envelope.Message, &block.Body.SignedExecutionPayloadBid.Message
+	block := contents.Block
+	message, bid := contents.ExecutionPayloadEnvelope, &block.Body.SignedExecutionPayloadBid.Message
 	if message.BeaconBlockRoot != root || message.Payload.BlockHash != bid.BlockHash || message.Payload.SlotNumber != uint64(block.Slot) {
 		return errors.New("the node has another block's payload")
 	}
-	var err error
-	if envelope.Signature, err = c.sign(block.ProposerIndex, message); err != nil {
+	signature, err := c.sign(block.ProposerIndex, message)
+	if err != nil {
 		return err
 	}
-	// The node has the blobs.
-	return c.node.publish(ctx, "/eth/v1/beacon/execution_payload_envelopes", map[string]string{"Eth-Blob-Data-Included": "false"}, envelope)
+	signed := &izar.SignedExecutionPayloadEnvelopeContents{
+		SignedExecutionPayloadEnvelope: &izar.SignedExecutionPayloadEnvelope{Message: *message, Signature: signature},
+		KZGProofs:                      contents.KZGProofs, Blobs: contents.Blobs,
+	}
+	return c.node.publish(ctx, "/eth/v1/beacon/execution_payload_envelopes", map[string]string{"Eth-Blob-Data-Included": "true"}, signed)
 }
 
 // attest votes for the head with the attesters of a slot, once the slot's block is there or late.

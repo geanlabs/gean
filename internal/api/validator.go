@@ -235,16 +235,6 @@ func (a *api) prepareProposers(r *http.Request) (*answer, error) {
 	return &answer{}, nil
 }
 
-// blockContents is a block with the payload that its proposer reveals after it.
-//
-// https://github.com/ethereum/beacon-APIs
-type blockContents struct {
-	Block                    *izar.BeaconBlock
-	ExecutionPayloadEnvelope *izar.ExecutionPayloadEnvelope
-	KZGProofs                []types.KZGProof `ssz-max:"524288"`
-	Blobs                    [][]byte         `ssz-size:"?,131072" ssz-max:"4096"`
-}
-
 func (a *api) produceBlock(r *http.Request) (*answer, error) {
 	slot, err := number[types.Slot]("slot", r.PathValue("slot"))
 	if err != nil {
@@ -275,7 +265,9 @@ func (a *api) produceBlock(r *http.Request) (*answer, error) {
 	}
 	var out *answer
 	if withPayload {
-		out, err = a.container(&blockContents{made.Block, made.Envelope, made.Blobs.Proofs, made.Blobs.Blobs}, slot, nil)
+		out, err = a.container(&izar.BlockContents{
+			Block: made.Block, ExecutionPayloadEnvelope: made.Envelope, KZGProofs: made.Blobs.Proofs, Blobs: made.Blobs.Blobs,
+		}, slot, nil)
 	} else {
 		out, err = a.container(made.Block, slot, nil)
 	}
