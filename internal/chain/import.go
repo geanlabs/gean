@@ -39,11 +39,15 @@ func (c *Chain) Receive(from peer.ID, message any) {
 		c.addColumns(m)
 	case *izar.SingleAttestation:
 		c.votes[m.Data] = append(c.votes[m.Data], m.AttesterIndex)
+		c.pool.AddAttestation(m)
 	case *izar.PayloadAttestationMessage:
 		if err := c.Importer.OnPayloadVote(m); err != nil {
 			logger.Warn(logger.Chain, "payload vote for block %x: %v", m.Data.BeaconBlockRoot, err)
 		}
+	case *izar.ProposerSlashing:
+		c.pool.AddProposerSlashing(m)
 	case *izar.AttesterSlashing:
+		c.pool.AddAttesterSlashing(m)
 		if err := c.Importer.OnAttesterSlashing(m); err != nil {
 			logger.Warn(logger.Chain, "attester slashing: %v", err)
 		}
