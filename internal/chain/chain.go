@@ -75,7 +75,9 @@ type Chain struct {
 	columns *da.Tracker
 	parked  parking
 	votes   map[izar.AttestationData][]types.ValidatorIndex
-	pool    *pool.Pool
+	// live has the validators that sent a message of the current or the previous epoch.
+	live map[types.Epoch]map[types.ValidatorIndex]bool
+	pool *pool.Pool
 	// blocks and payloads are being imported.
 	blocks   map[types.Root]*blockImport
 	payloads map[types.Root]*payloadImport
@@ -104,6 +106,7 @@ func New(ctx context.Context, o Options) (*Chain, error) {
 		columns:   da.NewTracker(o.Sampled),
 		parked:    parking{},
 		votes:     map[izar.AttestationData][]types.ValidatorIndex{},
+		live:      map[types.Epoch]map[types.ValidatorIndex]bool{},
 		pool:      pool.New(o.Config),
 		blocks:    map[types.Root]*blockImport{},
 		payloads:  map[types.Root]*payloadImport{},
