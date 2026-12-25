@@ -21,3 +21,11 @@ why, and what would remove the entry.
   one, and the voter's previous vote stands. Such a vote conflicts with finality or is older than it.
 
 These would go if the spec bounded the work and the blocks itself.
+
+## Fork choice voters at the start of Izar
+
+[`get_checkpoint_state`](https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/fork-choice.md#modified-get_checkpoint_state)
+
+The spec weighs votes in Izar by a state of Izar, and has none if too few validators have finalized a
+key for the upgrade to draw proposers from. gean then keeps the voters from before Izar and tries
+again each epoch, as fork choice would stop otherwise. This would go if the spec said what to do.

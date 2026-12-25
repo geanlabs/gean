@@ -3,12 +3,12 @@
 package spectest
 
 import (
+	"bytes"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -22,7 +22,9 @@ import (
 	"github.com/geanlabs/gean/internal/importer"
 	"github.com/geanlabs/gean/internal/store"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 // step is one entry of a case's steps.yaml: one event, or the checks that follow it.
@@ -69,14 +71,23 @@ type votes struct {
 // forkChoice feeds the case's events to an importer and compares its fork choice at each check.
 func forkChoice(t *testing.T, c Case) {
 	config := caseConfig(t, c)
-	anchor := readState[izar.BeaconState](t, config, filepath.Join(c.Dir, "anchor_state.ssz_snappy"))
-	var block izar.SignedBeaconBlock
-	readSSZ(t, config, c, "anchor_block", &block.Message)
-	st := store.New(config, storage.NewInMemoryBackend())
-	i, err := importer.New(config, st, &block, anchor, readMeta(t, c).verifier())
+	fork := config.ForkAt(0)
+	if fork.String() != c.Fork {
+		t.Fatalf("the config is of %s", fork)
+	}
+	anchor, err1 := versioned.NewState(fork)
+	block, err2 := versioned.NewBlock(fork)
+	if err := errors.Join(err1, err2); err != nil {
+		t.Fatal(err)
+	}
+	readSSZ(t, config, c, "anchor_state", anchor.Value())
+	readSSZ(t, config, c, "anchor_block", block.Message())
+	st, m := store.New(config, storage.NewInMemoryBackend()), readMeta(t, c)
+	i, err := importer.New(config, st, block, anchor, m.verifier())
 	if err != nil {
 		t.Fatal(err)
 	}
+	i.VerifyBLS = m.hezeVerifier()
 	data, err := os.ReadFile(filepath.Join(c.Dir, "steps.yaml"))
 	if err != nil {
 		t.Fatal(err)
@@ -90,10 +101,10 @@ func forkChoice(t *testing.T, c Case) {
 	}
 	for n, s := range steps {
 		if s.Checks != nil {
-			s.Checks.compare(t, n, anchor.GenesisTime, i.ForkChoice())
+			s.Checks.compare(t, n, anchor.GenesisTime(), i.ForkChoice())
 			continue
 		}
-		err := s.run(t, config, c, i, anchor.GenesisTime)
+		err := s.run(t, config, c, fork, i, anchor.GenesisTime())
 		if want := s.Valid == nil || *s.Valid; (err == nil) != want {
 			t.Fatalf("step %d: err = %v, want valid %t", n, err, want)
 		}
@@ -112,6 +123,9 @@ func restart(t *testing.T, config *types.Config, st *store.Store, before *import
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	after.VerifyBLS = func([]types.BLSPubkey, types.Root, types.BLSSignature) error {
+		return errors.New("a stored signature was verified again")
 	}
 	if err := after.OnTick(before.ForkChoice().TimeMs()); err != nil {
 		t.Fatal(err)
@@ -139,42 +153,75 @@ func restart(t *testing.T, config *types.Config, st *store.Store, before *import
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got, err := after.State(entry.Root); err != nil || !reflect.DeepEqual(got, want) {
+		got, err := after.State(entry.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The encodings are compared, as a list with nothing in it may be nil in one state only.
+		encoded, err1 := config.SSZ().MarshalSSZ(got.Value())
+		wantEncoded, err2 := config.SSZ().MarshalSSZ(want.Value())
+		if err := errors.Join(err1, err2); err != nil || got.Fork() != want.Fork() || !bytes.Equal(encoded, wantEncoded) {
 			t.Errorf("state of block %x after the restart: %v, or another", entry.Root, err)
 		}
 	}
 }
 
-func (s *step) run(t *testing.T, config *types.Config, c Case, i *importer.Importer, genesis uint64) error {
+func (s *step) run(t *testing.T, config *types.Config, c Case, fork types.Fork, i *importer.Importer, genesis uint64) error {
 	switch {
 	case s.Tick != nil:
 		return i.OnTick((genesis + *s.Tick) * 1000)
 	case s.Block != "":
-		var block izar.SignedBeaconBlock
-		if err := config.SSZ().UnmarshalSSZ(&block, readSnappy(t, filepath.Join(c.Dir, s.Block+".ssz_snappy"))); err != nil {
+		block, err := versioned.NewBlock(fork)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := config.SSZ().UnmarshalSSZ(block.Value(), readSnappy(t, filepath.Join(c.Dir, s.Block+".ssz_snappy"))); err != nil {
 			return err
 		}
-		return i.OnBlock(&block)
+		return i.OnBlock(block)
 	case s.Attestation != "":
+		if fork < types.Izar {
+			var attestation heze.Attestation
+			readSSZ(t, config, c, s.Attestation, &attestation)
+			forged := attestation
+			forged.Signature[5] ^= 1
+			if err := i.OnAttestation(&versioned.Attestation{BLS: &forged}); err == nil && readMeta(t, c).BLSSetting != signaturesIgnored {
+				t.Error("took an attestation with another signature")
+			}
+			return i.OnAttestation(&versioned.Attestation{BLS: &attestation})
+		}
 		var attestation izar.Attestation
 		readSSZ(t, config, c, s.Attestation, &attestation)
-		return i.OnAttestation(&attestation)
+		return i.OnAttestation(&versioned.Attestation{Izar: &attestation})
 	case s.AttesterSlashing != "":
+		if fork < types.Izar {
+			var slashing heze.AttesterSlashing
+			readSSZ(t, config, c, s.AttesterSlashing, &slashing)
+			return i.OnAttesterSlashing(&versioned.AttesterSlashing{BLS: &slashing})
+		}
 		var slashing izar.AttesterSlashing
 		readSSZ(t, config, c, s.AttesterSlashing, &slashing)
-		return i.OnAttesterSlashing(&slashing)
+		return i.OnAttesterSlashing(&versioned.AttesterSlashing{Izar: &slashing})
 	case s.ExecutionPayload != "":
-		var envelope izar.SignedExecutionPayloadEnvelope
-		readSSZ(t, config, c, s.ExecutionPayload, &envelope)
-		if _, err := i.CheckExecutionPayloadEnvelope(&envelope); err != nil {
+		envelope, err := versioned.NewEnvelope(fork)
+		if err != nil {
+			t.Fatal(err)
+		}
+		readSSZ(t, config, c, s.ExecutionPayload, envelope.Value())
+		if _, err := i.CheckExecutionPayloadEnvelope(envelope); err != nil {
 			return err
 		}
 		// No case has a payload that only an execution client could refuse.
-		return i.OnPayloadStatus(&envelope, execution.PayloadStatus{Validity: execution.Valid})
+		return i.OnPayloadStatus(envelope, execution.PayloadStatus{Validity: execution.Valid})
 	case s.PayloadAttestationMessage != "":
+		if fork < types.Izar {
+			var message heze.PayloadAttestationMessage
+			readSSZ(t, config, c, s.PayloadAttestationMessage, &message)
+			return i.OnPayloadAttestationMessage(&versioned.PayloadAttestationMessage{BLS: &message})
+		}
 		var message izar.PayloadAttestationMessage
 		readSSZ(t, config, c, s.PayloadAttestationMessage, &message)
-		return i.OnPayloadAttestationMessage(&message)
+		return i.OnPayloadAttestationMessage(&versioned.PayloadAttestationMessage{Izar: &message})
 	}
 	t.Fatal("a step with no event gean knows")
 	return nil

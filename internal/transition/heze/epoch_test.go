@@ -199,7 +199,7 @@ func TestCommitteeCount(t *testing.T) {
 		for i := range s.Validators {
 			s.Validators[i].ExitEpoch = types.FarFutureEpoch
 		}
-		if got := new(CommitteeCache).get(c, s, 1).perSlot; got != want {
+		if got := new(CommitteeCache).Get(c, s, 1).perSlot; got != want {
 			t.Errorf("%d validators: %d committees, want %d", count, got, want)
 		}
 	}

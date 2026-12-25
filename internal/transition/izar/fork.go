@@ -1,6 +1,7 @@
 package izar
 
 import (
+	"fmt"
 	"slices"
 
 	"github.com/geanlabs/gean/internal/transition"
@@ -93,6 +94,30 @@ func UpgradeToIzar(c *types.Config, pre *heze.BeaconState) (*izar.BeaconState, e
 		post.PTCWindow = append(post.PTCWindow, committee)
 	}
 	return post, nil
+}
+
+// VerifyFirstProposer checks the signature of a block of Izar whose parent is from before it, given the parent's post
+// state. The upgrade draws the proposers anew, so whether it is the proposer's turn shows only after it. But it takes long,
+// and this spares it for a block that no validator signed: one that has not registered a key cannot sign.
+func VerifyFirstProposer(c *types.Config, parent *heze.BeaconState, signed *izar.SignedBeaconBlock, verify SignatureVerifier) error {
+	proposer := signed.Message.ProposerIndex
+	i := slices.IndexFunc(parent.ValidatorPQRegistrations, func(r heze.ValidatorPQRegistration) bool {
+		return r.ValidatorIndex == proposer && r.TargetIndex == proposer
+	})
+	if i < 0 {
+		return fmt.Errorf("proposer %d has no key for Izar", proposer)
+	}
+	root, err := c.SSZ().HashTreeRoot(&signed.Message)
+	if err != nil {
+		return err
+	}
+	version := c.ComputeForkVersion(ComputeEpochAtSlot(c, signed.Message.Slot))
+	domain := transition.ComputeDomain(domainBeaconProposer, version, parent.GenesisValidatorsRoot)
+	key := izar.XMSSPubkey(parent.ValidatorPQRegistrations[i].PQData[:40])
+	if err := verify(key, computeSigningRoot(root, domain), signed.Signature); err != nil {
+		return fmt.Errorf("block signature: %w", err)
+	}
+	return nil
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/beacon-chain.md#new-compute_legacy_xmss_pubkey

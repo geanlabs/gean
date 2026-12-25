@@ -31,7 +31,7 @@ type BlockProcessor struct {
 	cache  *CommitteeCache
 	active types.Gwei // get_total_active_balance
 
-	committees map[types.Epoch]*committees
+	committees map[types.Epoch]*Committees
 	// validators has the index of each public key that was looked up, or -1 if no validator has it.
 	validators map[types.BLSPubkey]int
 	// registrations has the position in the state's list of the PQ registration of each validator that was looked up, or
@@ -46,29 +46,13 @@ func NewBlockProcessor(c *types.Config, cache *CommitteeCache, s *heze.BeaconSta
 	active, err := getTotalActiveBalance(c, s)
 	return &BlockProcessor{
 		config: c, state: s, verify: verify, cache: cache, active: active,
-		committees: map[types.Epoch]*committees{}, validators: map[types.BLSPubkey]int{},
+		committees: map[types.Epoch]*Committees{}, validators: map[types.BLSPubkey]int{},
 		registrations: map[types.ValidatorIndex]int{}, registeredKeys: map[pqKey]int{},
 	}, err
 }
 
-// StateTransition advances the state through the block, and checks the block's signature and state root. An error
-// leaves the state partly changed. It runs every slot up to the block's before it checks anything else, so the caller
-// must first refuse a block from the future.
-//
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#beacon-chain-state-transition-function
-func StateTransition(c *types.Config, h *state.HezeHasher, cache *CommitteeCache, s *heze.BeaconState, signed *heze.SignedBeaconBlock,
-	verify SignatureVerifier) error {
-	if slot := signed.Message.Slot; types.Epoch(uint64(slot)/c.SlotsPerEpoch) >= c.ForkEpoch(types.Izar) {
-		return fmt.Errorf("block of slot %d is not of Heze", slot)
-	}
-	if err := ProcessSlots(c, h, cache, s, signed.Message.Slot); err != nil {
-		return err
-	}
-	return ApplyBlock(c, h, cache, s, signed, verify)
-}
-
-// ApplyBlock is StateTransition for a state already at the block's slot, as the upgrade to Heze leaves it for a block in
-// Heze's first slot.
+// ApplyBlock applies a block to its parent's post state advanced to the block's slot, and checks the block's signature and
+// state root. An error leaves the state partly changed.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#beacon-chain-state-transition-function
 func ApplyBlock(c *types.Config, h *state.HezeHasher, cache *CommitteeCache, s *heze.BeaconState, signed *heze.SignedBeaconBlock,
@@ -395,19 +379,18 @@ func (p *BlockProcessor) checkIndexedAttestation(attestation *heze.IndexedAttest
 }
 
 // getCommittees returns the committees of the previous or the current epoch.
-func (p *BlockProcessor) getCommittees(epoch types.Epoch) *committees {
+func (p *BlockProcessor) getCommittees(epoch types.Epoch) *Committees {
 	if p.committees[epoch] == nil {
-		p.committees[epoch] = p.cache.get(p.config, p.state, epoch)
+		p.committees[epoch] = p.cache.Get(p.config, p.state, epoch)
 	}
 	return p.committees[epoch]
 }
 
-// getAttestingIndices returns the attesters in index order. It also makes process_attestation's checks on the
-// committees and on the length of the aggregation bits.
+// GetAttestingIndices returns the attesters in index order, given the committees of the target epoch. It also makes
+// process_attestation's checks on the committees and on the length of the aggregation bits.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#modified-get_attesting_indices
-func (p *BlockProcessor) getAttestingIndices(attestation *heze.Attestation) ([]types.ValidatorIndex, error) {
-	committees := p.getCommittees(attestation.Data.Target.Epoch)
+func (cs *Committees) GetAttestingIndices(attestation *heze.Attestation) ([]types.ValidatorIndex, error) {
 	length := transition.BitlistLen(attestation.AggregationBits)
 	var attesters []types.ValidatorIndex
 	offset := uint64(0)
@@ -415,10 +398,10 @@ func (p *BlockProcessor) getAttestingIndices(attestation *heze.Attestation) ([]t
 		if !transition.Bit(attestation.CommitteeBits, index) {
 			continue
 		}
-		if index >= committees.perSlot {
-			return nil, fmt.Errorf("attestation of committee %d, but a slot has %d", index, committees.perSlot)
+		if index >= cs.perSlot {
+			return nil, fmt.Errorf("attestation of committee %d, but a slot has %d", index, cs.perSlot)
 		}
-		committee, before := committees.get(attestation.Data.Slot, index), len(attesters)
+		committee, before := cs.get(attestation.Data.Slot, index), len(attesters)
 		if offset+uint64(len(committee)) > length {
 			return nil, fmt.Errorf("attestation has %d aggregation bits, too few for its committees", length)
 		}
@@ -513,7 +496,7 @@ func (p *BlockProcessor) ProcessAttestation(attestation *heze.Attestation, paren
 	case data.Index >= 2:
 		return fmt.Errorf("attestation has index %d, want 0 or 1", data.Index)
 	}
-	attesters, err := p.getAttestingIndices(attestation)
+	attesters, err := p.getCommittees(attestation.Data.Target.Epoch).GetAttestingIndices(attestation)
 	if err != nil {
 		return err
 	}
@@ -608,12 +591,11 @@ func (p *BlockProcessor) ProcessPayloadAttestation(attestation *heze.PayloadAtte
 	if s.Slot == 0 || data.Slot != s.Slot-1 {
 		return fmt.Errorf("payload attestation of slot %d at slot %d", data.Slot, s.Slot)
 	}
-	// This is the spec's get_ptc. The window starts at the previous epoch.
 	epoch := computeEpochAtSlot(c, data.Slot)
-	if epoch < c.ForkEpoch(types.Gloas) {
+	committee, ok := PTC(c, s, data.Slot)
+	if !ok {
 		return fmt.Errorf("payload attestation of slot %d, before there were any", data.Slot)
 	}
-	committee := s.PTCWindow[uint64(epoch+1-getCurrentEpoch(c, s))*c.SlotsPerEpoch+uint64(data.Slot)%c.SlotsPerEpoch]
 	// A validator that has more than one seat signs once for each.
 	var attesters []types.ValidatorIndex
 	for seat, index := range committee {

@@ -326,8 +326,10 @@ func TestIzarChangesTheVoters(t *testing.T) {
 		asked = append(asked, at)
 		return []Voter{{Index: 1, Balance: unit, Counts: true}}, fail
 	}
-	if err := s.OnTick(16 * slotMs); !errors.Is(err, fail) || s.CurrentSlot() != 15 || len(s.voters) != 8 {
-		t.Fatalf("at slot %d with %d voters: %v, want %v", s.CurrentSlot(), len(s.voters), err, fail)
+	// What fails here is no reason to stop the clock. It is tried again an epoch later.
+	s.voted = true
+	if err := s.OnTick(16 * slotMs); err != nil || s.CurrentSlot() != 16 || len(s.voters) != 8 {
+		t.Fatalf("at slot %d with %d voters: %v", s.CurrentSlot(), len(s.voters), err)
 	}
 	fail = nil
 	if err := s.OnTick(24 * slotMs); err != nil {
@@ -336,6 +338,26 @@ func TestIzarChangesTheVoters(t *testing.T) {
 	want := izar.Checkpoint{Epoch: 2, Root: genesis}
 	if !slices.Equal(asked, []izar.Checkpoint{want, want}) || len(s.voters) != 1 || s.votersTotal != s.config.EffectiveBalanceIncrement {
 		t.Errorf("asked for %v, and has %d voters of %d", asked, len(s.voters), s.votersTotal)
+	}
+}
+
+// The boost of a block needs the voters too.
+func TestBoostReadsLateVoters(t *testing.T) {
+	for name, boosted := range map[string]bool{"boost before": true, "boost after": false} {
+		s, asked := newStore(16), 0
+		s.config = forkedConfig(t, "2")
+		s.votersAt = func(izar.Checkpoint) ([]Voter, error) { asked++; return nil, nil }
+		if boosted {
+			s.proposerBoost = child
+		}
+		if err := s.loadVoters(s.justified, 2); err != nil || (asked == 1) != boosted {
+			t.Fatalf("%s: asked %d times, %v", name, asked, err)
+		}
+		s.blocks[3].attestTimely = true
+		s.updateProposerBoost(3, 3)
+		if s.proposerBoost != child || asked != 1 {
+			t.Errorf("%s: asked %d times for the voters, with a boost for %x", name, asked, s.proposerBoost)
+		}
 	}
 }
 
@@ -730,6 +752,8 @@ func TestVotersOverTheFork(t *testing.T) {
 	expect("a block of an earlier epoch, before the fork", at(1, genesis))
 	add(child, parent, 16, PostState{PTCSize: 2, UnrealizedJustified: at(2, parent)})
 	expect("a block of this epoch")
+	vote := &izar.AttestationData{Slot: 16, BeaconBlockRoot: child}
+	check(s.OnAttestation(vote, []types.ValidatorIndex{0}))
 	check(s.OnTick(24 * slotMs))
 	expect("the tick into Izar, which also justifies", at(3, parent), at(3, parent))
 	if got := s.JustifiedState(); s.Justified() != at(2, parent) || got != at(3, parent) {
@@ -750,7 +774,12 @@ func TestVotersOverTheFork(t *testing.T) {
 	check(s.OnTick(25 * slotMs))
 	asked = nil
 	add(parent, genesis, 16, PostState{Justified: at(1, genesis), UnrealizedJustified: at(2, genesis)})
-	expect("an old block after the fork", at(3, genesis), at(3, genesis))
+	expect("an old block after the fork, with nothing to weigh")
+	add(child, parent, 23, PostState{})
+	check(s.OnAttestation(vote, []types.ValidatorIndex{0}))
+	expect("the first vote", at(3, genesis))
+	check(s.OnAttestation(vote, []types.ValidatorIndex{1}))
+	expect("the second vote")
 
 	_, err = New(c, 0, 32, genesis, Block{Slot: 32}, PostState{}, votersAt)
 	check(err)

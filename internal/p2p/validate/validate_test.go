@@ -11,6 +11,7 @@ import (
 	"github.com/geanlabs/gean/internal/store"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 // newChecker returns a checker of a chain that is one block, of slot 0, whose payload timeliness
@@ -43,7 +44,7 @@ func newChecker(t *testing.T) (*Checker, types.Root) {
 		t.Fatal(err)
 	}
 	anySignature := func(xmss.PublicKey, xmss.Message, xmss.Signature) error { return nil }
-	chain, err := importer.New(c, store.New(c, storage.NewInMemoryBackend()), block, anchor, anySignature)
+	chain, err := importer.New(c, store.New(c, storage.NewInMemoryBackend()), &versioned.Block{Izar: block}, &versioned.State{Izar: anchor}, anySignature)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +81,7 @@ func TestPruneKeepsWhatStillCounts(t *testing.T) {
 	if err := c.chain.OnTick(uint64(slot) * c.config.SlotDurationMs); err != nil {
 		t.Fatal(err)
 	}
-	last := c.chain.RecentState(c.chain.ForkChoice().Finalized().Root).LatestExecutionPayloadBid.ParentBlockHash
+	last := c.chain.RecentState(c.chain.ForkChoice().Finalized().Root).LatestBid().ParentBlockHash
 	c.payloads[last] = knownPayload{}
 	for _, s := range []types.Slot{slot, slot - 1, slot - 20} {
 		c.payloadAttestations[slotVote{slot: s}] = true

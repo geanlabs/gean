@@ -173,5 +173,6 @@ func (a *api) stateRootOf(block types.Root) (string, error) {
 	if signed == nil {
 		return "", fmt.Errorf("no block %x", block)
 	}
-	return hexString(signed.Message.StateRoot[:]), nil
+	root := signed.Header().StateRoot
+	return hexString(root[:]), nil
 }

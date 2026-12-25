@@ -4,11 +4,13 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/geanlabs/gean/internal/core/storage"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 func testConfig(t *testing.T) *types.Config {
@@ -17,33 +19,34 @@ func testConfig(t *testing.T) *types.Config {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := types.ParseConfig(data)
+	// Every fork from genesis, as a devnet sets them.
+	c, err := types.ParseConfig([]byte(strings.ReplaceAll(string(data), "_FORK_EPOCH: 18446744073709551615", "_FORK_EPOCH: 0")))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return c
 }
 
-func testState(c *types.Config, slot types.Slot) *izar.BeaconState {
+func testState(c *types.Config, slot types.Slot) *versioned.State {
 	ptc := make([][]types.ValidatorIndex, 3*c.SlotsPerEpoch)
 	for i := range ptc {
 		ptc[i] = make([]types.ValidatorIndex, c.PTCSizeIzar)
 	}
-	return &izar.BeaconState{
+	return &versioned.State{Izar: &izar.BeaconState{
 		Slot: slot, BlockRoots: make([]types.Root, c.SlotsPerHistoricalRoot), StateRoots: make([]types.Root, c.SlotsPerHistoricalRoot),
 		RandaoMixes: make([][32]byte, c.EpochsPerHistoricalVector), Slashings: make([]types.Gwei, c.EpochsPerSlashingsVector),
 		ProposerLookahead:            make([]types.ValidatorIndex, 2*c.SlotsPerEpoch),
 		ExecutionPayloadAvailability: make([]byte, c.SlotsPerHistoricalRoot/8),
 		BuilderPendingPayments:       make([]izar.BuilderPendingPayment, 2*c.SlotsPerEpoch),
 		PTCWindow:                    ptc, AttestingSets: make([]izar.AttestingSet, 3),
-	}
+	}}
 }
 
-func testBlock(slot types.Slot, parent byte) *izar.SignedBeaconBlock {
+func testBlock(slot types.Slot, parent byte) *versioned.Block {
 	block := &izar.SignedBeaconBlock{Message: izar.BeaconBlock{Slot: slot, ParentRoot: types.Root{parent}}}
 	bid := &block.Message.Body.SignedExecutionPayloadBid.Message
 	bid.BlockHash, bid.ParentBlockHash = types.Hash32{byte(slot)}, types.Hash32{parent}
-	return block
+	return &versioned.Block{Izar: block}
 }
 
 // newTestStore returns a store that starts at block 10 of slot 10, its number being the first byte of
@@ -67,11 +70,13 @@ func newTestStore(t *testing.T, backend storage.Backend) *Store {
 		slot   types.Slot
 		parent byte
 	}{{11, 11, 10}, {12, 13, 11}, {13, 13, 11}, {14, 14, 13}, {15, 15, 10}, {16, 16, 14}, {17, 17, 14}} {
-		var state *izar.BeaconState
+		var state *versioned.State
 		if b.root%2 == 1 {
 			state = testState(c, b.slot)
 		}
-		envelope := &izar.SignedExecutionPayloadEnvelope{Message: izar.ExecutionPayloadEnvelope{BeaconBlockRoot: types.Root{b.root}}}
+		envelope := &versioned.Envelope{Izar: &izar.SignedExecutionPayloadEnvelope{
+			Message: izar.ExecutionPayloadEnvelope{BeaconBlockRoot: types.Root{b.root}},
+		}}
 		if err := errors.Join(
 			s.PutBlock(types.Root{b.root}, testBlock(b.slot, b.parent), state),
 			s.PutEnvelope(b.slot, envelope),
@@ -113,7 +118,7 @@ func check(t *testing.T, s *Store, step string, blocks, states []byte) {
 			t.Fatal(err)
 		}
 		held := slices.Contains(blocks, root)
-		if (block != nil) != held || block != nil && block.Message.Slot != slot {
+		if (block != nil) != held || block != nil && block.Slot() != slot {
 			t.Errorf("%s: block %d is held: %t, want %t", step, root, block != nil, held)
 		}
 		// The first block came without the rest.
@@ -122,8 +127,8 @@ func check(t *testing.T, s *Store, step string, blocks, states []byte) {
 		}
 		if state != nil {
 			gotStates = append(gotStates, root)
-			if state.Slot != slot {
-				t.Errorf("%s: state of block %d is of slot %d", step, root, state.Slot)
+			if state.Slot() != slot {
+				t.Errorf("%s: state of block %d is of slot %d", step, root, state.Slot())
 			}
 		}
 	}
@@ -192,7 +197,7 @@ func TestPrepend(t *testing.T) {
 		root := types.Root{byte(slot)}
 		return Ancient{
 			Root: root, Block: testBlock(slot, parent),
-			Envelope: &izar.SignedExecutionPayloadEnvelope{Message: izar.ExecutionPayloadEnvelope{BeaconBlockRoot: root}},
+			Envelope: &versioned.Envelope{Izar: &izar.SignedExecutionPayloadEnvelope{Message: izar.ExecutionPayloadEnvelope{BeaconBlockRoot: root}}},
 			Columns:  []*izar.DataColumnSidecar{{Slot: slot, BeaconBlockRoot: root, Index: 3}, {Slot: slot, BeaconBlockRoot: root, Index: 127}},
 		}
 	}

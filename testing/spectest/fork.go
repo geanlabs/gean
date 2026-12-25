@@ -3,6 +3,7 @@
 package spectest
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -13,14 +14,15 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/geanlabs/gean/internal/state"
-	"github.com/geanlabs/gean/internal/transition/gloas"
+	"github.com/geanlabs/gean/internal/core/storage"
+	"github.com/geanlabs/gean/internal/importer"
+	"github.com/geanlabs/gean/internal/store"
 	"github.com/geanlabs/gean/internal/transition/heze"
-	transition "github.com/geanlabs/gean/internal/transition/izar"
+	"github.com/geanlabs/gean/internal/transition/rules"
 	"github.com/geanlabs/gean/internal/types"
 	gloastypes "github.com/geanlabs/gean/internal/types/gloas"
 	hezetypes "github.com/geanlabs/gean/internal/types/heze"
-	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 // upgrade returns the handler that makes a fork's first state of a case's last one of the fork before.
@@ -39,102 +41,139 @@ func upgradeToHeze(config *types.Config, pre *gloastypes.BeaconState) (*hezetype
 	return heze.UpgradeToHeze(config, pre), nil
 }
 
-// chain is a fork's state transition, for states S and blocks B.
-type chain[S, B any] struct {
-	slots func(*S, types.Slot) error
-	block func(*S, *B) error
-	// first applies a block to a state already at its slot.
-	first func(*S, *B) error
-	slot  func(*B) types.Slot
+// verifiers are for the case's signatures.
+func (m meta) verifiers() rules.Verifiers {
+	return rules.Verifiers{BLS: m.hezeVerifier(), XMSS: m.verifier()}
 }
 
-func gloasChain(c *types.Config, m meta) chain[gloastypes.BeaconState, gloastypes.SignedBeaconBlock] {
-	h, cache, verify := state.NewGloasHasher(c), new(heze.CommitteeCache), m.hezeVerifier()
-	return chain[gloastypes.BeaconState, gloastypes.SignedBeaconBlock]{
-		slots: func(s *gloastypes.BeaconState, slot types.Slot) error {
-			return gloas.ProcessSlots(c, h, cache, s, slot)
-		},
-		block: func(s *gloastypes.BeaconState, b *gloastypes.SignedBeaconBlock) error {
-			return gloas.StateTransition(c, h, cache, s, b, verify)
-		},
+// readVersioned decodes the case's pre state, of a fork.
+func readVersioned(t *testing.T, config *types.Config, c Case, fork types.Fork) *versioned.State {
+	t.Helper()
+	s, err := versioned.NewState(fork)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readSSZ(t, config, c, "pre", s.Value())
+	return s
+}
+
+// caseFork returns the fork that the case is of.
+func caseFork(t *testing.T, c Case) types.Fork {
+	t.Helper()
+	for fork := types.Gloas; fork <= types.Izar; fork++ {
+		if fork.String() == c.Fork {
+			return fork
+		}
+	}
+	t.Fatalf("unknown fork %q", c.Fork)
+	return 0
+}
+
+// checkVersioned is checkState for a state of any fork.
+func checkVersioned(t *testing.T, config *types.Config, s *versioned.State, want []byte) {
+	t.Helper()
+	switch {
+	case s.Gloas != nil:
+		checkState(t, config, s.Gloas, want)
+	case s.Heze != nil:
+		checkState(t, config, s.Heze, want)
+	default:
+		checkState(t, config, s.Izar, want)
 	}
 }
 
-func hezeChain(c *types.Config, m meta) chain[hezetypes.BeaconState, hezetypes.SignedBeaconBlock] {
-	h, cache, verify := state.NewHezeHasher(c), new(heze.CommitteeCache), m.hezeVerifier()
-	return chain[hezetypes.BeaconState, hezetypes.SignedBeaconBlock]{
-		slots: func(s *hezetypes.BeaconState, slot types.Slot) error { return heze.ProcessSlots(c, h, cache, s, slot) },
-		block: func(s *hezetypes.BeaconState, b *hezetypes.SignedBeaconBlock) error {
-			return heze.StateTransition(c, h, cache, s, b, verify)
-		},
-		first: func(s *hezetypes.BeaconState, b *hezetypes.SignedBeaconBlock) error {
-			return heze.ApplyBlock(c, h, cache, s, b, verify)
-		},
-		slot: func(b *hezetypes.SignedBeaconBlock) types.Slot { return b.Message.Slot },
+// slots advances the state by the number of slots in the case's slots.yaml.
+func slots(t *testing.T, c Case) {
+	config := caseConfig(t, c)
+	data, err := os.ReadFile(filepath.Join(c.Dir, "slots.yaml"))
+	if err != nil {
+		t.Fatal(err)
 	}
+	var count types.Slot
+	if err := yaml.Unmarshal(data, &count); err != nil {
+		t.Fatalf("slots.yaml: %v", err)
+	}
+	s := readVersioned(t, config, c, caseFork(t, c))
+	if s, err = rules.New(config).Advance(s, s.Slot()+count); err != nil {
+		t.Fatal(err)
+	}
+	checkVersioned(t, config, s, readSnappy(t, filepath.Join(c.Dir, "post.ssz_snappy")))
 }
 
-func izarChain(c *types.Config, m meta) chain[izar.BeaconState, izar.SignedBeaconBlock] {
-	h, verify := state.NewHasher(c), m.verifier()
-	return chain[izar.BeaconState, izar.SignedBeaconBlock]{
-		slots: func(s *izar.BeaconState, slot types.Slot) error { return transition.ProcessSlots(c, h, s, slot) },
-		block: func(s *izar.BeaconState, b *izar.SignedBeaconBlock) error {
-			return transition.StateTransition(c, h, s, b, verify)
-		},
-		first: func(s *izar.BeaconState, b *izar.SignedBeaconBlock) error {
-			return transition.ApplyBlock(c, h, s, b, verify)
-		},
-		slot: func(b *izar.SignedBeaconBlock) types.Slot { return b.Message.Slot },
-	}
+// blocks applies the case's blocks in turn.
+func blocks(t *testing.T, c Case) {
+	config, fork, meta := caseConfig(t, c), caseFork(t, c), readMeta(t, c)
+	applyBlocks(t, config, c, readVersioned(t, config, c, fork), 0, func(int) types.Fork { return fork }, meta)
 }
 
-// transitionTo returns the handler that applies the case's blocks to a state of one fork, and upgrades it where fork
-// starts. Without a post, the last block is not valid.
-func transitionTo[S, B, S2, B2 any](fork types.Fork, before func(*types.Config, meta) chain[S, B],
-	upgrade func(*types.Config, *S) (*S2, error), after func(*types.Config, meta) chain[S2, B2]) func(*testing.T, Case) {
+// applyBlocks applies the case's blocks, advances the state to a slot that is later, and compares it with the case's
+// post. Without one, the last block is not valid.
+func applyBlocks(t *testing.T, config *types.Config, c Case, s *versioned.State, end types.Slot, fork func(int) types.Fork, m meta) {
+	t.Helper()
+	if m.BlocksCount == nil {
+		t.Fatal("meta.yaml has no blocks_count")
+	}
+	post := filepath.Join(c.Dir, "post.ssz_snappy")
+	_, statErr := os.Stat(post)
+	invalid, r := errors.Is(statErr, fs.ErrNotExist), rules.New(config)
+	if invalid && *m.BlocksCount == 0 {
+		t.Fatal("no post, and no block to refuse")
+	}
+	for i := range *m.BlocksCount {
+		block, err := versioned.NewBlock(fork(i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A block over one of its lists' limits is invalid because it does not decode.
+		err = config.SSZ().UnmarshalSSZ(block.Value(), readSnappy(t, filepath.Join(c.Dir, fmt.Sprintf("blocks_%d.ssz_snappy", i))))
+		if err == nil {
+			var next *versioned.State
+			if next, err = r.Apply(s, block, m.verifiers()); err == nil {
+				advanced, err := r.Advance(s, block.Slot())
+				if err != nil {
+					t.Fatal(err)
+				}
+				// The state that a block is applied to stays as it is, so it can serve again.
+				for range 2 {
+					if _, err := r.Apply(advanced, block, m.verifiers()); err != nil {
+						t.Fatalf("block %d on the state advanced to its slot: %v", i, err)
+					}
+				}
+				s = next
+			}
+		}
+		if refuse := invalid && i == *m.BlocksCount-1; (err != nil) != refuse {
+			t.Fatalf("block %d: %v, want an error: %v", i, err, refuse)
+		}
+	}
+	if invalid {
+		return
+	}
+	s, err := r.Advance(s, end)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkVersioned(t, config, s, readSnappy(t, post))
+}
+
+// transitionTo returns the handler that applies the case's blocks to a state of the fork before, up to and over the
+// start of fork.
+func transitionTo(fork types.Fork) func(*testing.T, Case) {
 	return func(t *testing.T, c Case) {
 		meta := readMeta(t, c)
 		if meta.BlocksCount == nil || meta.ForkEpoch == nil {
 			t.Fatal("meta.yaml has no blocks_count or no fork_epoch")
 		}
 		config := forkConfig(t, c, fork, *meta.ForkEpoch)
-		old, next := before(config, meta), after(config, meta)
-		pre, applied := readState[S](t, config, filepath.Join(c.Dir, "pre.ssz_snappy")), 0
-		if meta.ForkBlock != nil {
-			for ; applied <= *meta.ForkBlock; applied++ {
-				if err := old.block(pre, readBlock[B](t, config, c, applied)); err != nil {
-					t.Fatalf("block %d: %v", applied, err)
-				}
+		of := func(block int) types.Fork {
+			if meta.ForkBlock != nil && block <= *meta.ForkBlock {
+				return fork - 1
 			}
+			return fork
 		}
-		forkSlot := types.Slot(uint64(*meta.ForkEpoch) * config.SlotsPerEpoch)
-		if err := old.slots(pre, forkSlot); err != nil {
-			t.Fatal(err)
-		}
-		s, err := upgrade(config, pre)
-		if err != nil {
-			t.Fatal(err)
-		}
-		post := filepath.Join(c.Dir, "post.ssz_snappy")
-		_, statErr := os.Stat(post)
-		invalid := errors.Is(statErr, fs.ErrNotExist)
-		if invalid && applied == *meta.BlocksCount {
-			t.Fatal("no post, and no block after the fork to refuse")
-		}
-		for ; applied < *meta.BlocksCount; applied++ {
-			block := readBlock[B2](t, config, c, applied)
-			apply := next.block
-			if next.slot(block) == forkSlot {
-				apply = next.first
-			}
-			err := apply(s, block)
-			if refuse := invalid && applied == *meta.BlocksCount-1; (err != nil) != refuse {
-				t.Fatalf("block %d: %v, want an error: %v", applied, err, refuse)
-			}
-		}
-		if !invalid {
-			checkState(t, config, s, readSnappy(t, post))
-		}
+		importAcross(t, config, c, fork, of, meta)
+		start := types.Slot(uint64(*meta.ForkEpoch) * config.SlotsPerEpoch)
+		applyBlocks(t, config, c, readVersioned(t, config, c, fork-1), start, of, meta)
 	}
 }
 
@@ -173,11 +212,169 @@ func forkConfig(t *testing.T, c Case, fork types.Fork, epoch types.Epoch) *types
 	return config
 }
 
-func readBlock[B any](t *testing.T, config *types.Config, c Case, i int) *B {
+// importAcross feeds the case's blocks to an importer, and then opens its store again. A case that does not start at
+// genesis has no block to start from.
+func importAcross(t *testing.T, config *types.Config, c Case, fork types.Fork, of func(int) types.Fork, m meta) {
 	t.Helper()
-	block, path := new(B), fmt.Sprintf("blocks_%d.ssz_snappy", i)
-	if err := config.SSZ().UnmarshalSSZ(block, readSnappy(t, filepath.Join(c.Dir, path))); err != nil {
-		t.Fatalf("%s: %v", path, err)
+	anchor := readVersioned(t, config, c, fork-1)
+	if anchor.Slot() != 0 {
+		return
 	}
-	return block
+	parent, err := versioned.NewBlock(fork - 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := config.SSZ().HashTreeRoot(anchor.Value())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parent.Gloas != nil {
+		parent.Gloas.Message.StateRoot = root
+	} else {
+		parent.Heze.Message.StateRoot = root
+	}
+	*parent.Bid() = *anchor.LatestBid()
+	st := store.New(config, storage.NewInMemoryBackend())
+	i, err := importer.New(config, st, parent, anchor, m.verifier())
+	if err != nil {
+		t.Fatal(err)
+	}
+	i.VerifyBLS = m.hezeVerifier()
+	_, statErr := os.Stat(filepath.Join(c.Dir, "post.ssz_snappy"))
+	invalid, last, full := errors.Is(statErr, fs.ErrNotExist), types.Root{}, false
+	for n := range *m.BlocksCount {
+		block, err := versioned.NewBlock(of(n))
+		if err != nil {
+			t.Fatal(err)
+		}
+		readSSZ(t, config, c, fmt.Sprintf("blocks_%d", n), block.Value())
+		if err := i.OnTick(i.ForkChoice().SlotStartMs(block.Slot())); err != nil {
+			t.Fatal(err)
+		}
+		// The case does not have the payloads that its blocks build on.
+		if on := block.Header().ParentRoot; n > 0 && block.Bid().ParentBlockHash == parent.Bid().BlockHash && !i.ForkChoice().PayloadVerified(on) {
+			full = true
+			if err := i.ForkChoice().OnPayload(on, true); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !invalid {
+			checkTransition(t, i, block, m.BLSSetting != signaturesIgnored)
+		}
+		voted := 0
+		i.Voted = func([]types.ValidatorIndex, types.Slot) { voted++ }
+		err = i.OnBlock(block)
+		if refuse := invalid && n == *m.BlocksCount-1; (err != nil) != refuse {
+			t.Fatalf("import block %d: %v, want an error: %v", n, err, refuse)
+		}
+		if err != nil {
+			continue
+		}
+		// Each vote counts, but for those from before Izar in Izar.
+		want := 0
+		for _, attestation := range block.Attestations() {
+			if of(n) < types.Izar || attestation.Data().Target.Epoch >= *m.ForkEpoch {
+				want++
+			}
+		}
+		if voted != want {
+			t.Errorf("block %d: %d attestations count, want %d", n, voted, want)
+		}
+		root, err := config.SSZ().HashTreeRoot(block.Message())
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The first state of an epoch is what the others are rebuilt from.
+		epoch := func(b *versioned.Block) uint64 { return uint64(b.Slot()) / config.SlotsPerEpoch }
+		if stored, err := st.State(block.Slot(), root); err != nil || (stored != nil) != (epoch(block) > epoch(parent)) {
+			t.Errorf("block %d of epoch %d after one of epoch %d: its state is stored: %t, %v", n, epoch(block), epoch(parent), stored != nil, err)
+		}
+		parent, last = block, root
+	}
+	if !invalid {
+		s, err := i.State(last)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if encoded, err := config.SSZ().MarshalSSZ(s.Value()); err != nil || !bytes.Equal(encoded, readSnappy(t, filepath.Join(c.Dir, "post.ssz_snappy"))) {
+			t.Errorf("the imported head has another state than the case's post: %v", err)
+		}
+	}
+	if justified, err := i.State(i.ForkChoice().Justified().Root); err != nil {
+		t.Error(err)
+	} else if justified.Izar == nil {
+		// A slashing from before Izar counts by a state from before it, also once the clock is in Izar.
+		i.VerifyBLS = func([]types.BLSPubkey, types.Root, types.BLSSignature) error { return nil }
+		slashing := &hezetypes.AttesterSlashing{}
+		slashing.Attestation1.AttestingIndices = []types.ValidatorIndex{0}
+		slashing.Attestation2.AttestingIndices = []types.ValidatorIndex{0}
+		slashing.Attestation2.Data.BeaconBlockRoot[0] = 1
+		if err := i.OnAttesterSlashing(&versioned.AttesterSlashing{BLS: slashing}); err != nil {
+			t.Errorf("slashing from before Izar at slot %d: %v", i.ForkChoice().CurrentSlot(), err)
+		}
+		i.VerifyBLS = m.hezeVerifier()
+	}
+	if !full {
+		restart(t, config, st, i)
+	}
+}
+
+// checkTransition runs the transition of a block that is yet to be imported a few times. None may change what the next
+// starts from, and one with a bad signature in the block has to fail.
+func checkTransition(t *testing.T, i *importer.Importer, block *versioned.Block, signed bool) {
+	t.Helper()
+	pending, err := i.CheckBlock(block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := pending.Transition(); err != nil {
+			t.Fatalf("transition of the block of slot %d: %v", block.Slot(), err)
+		}
+	}
+	if signed {
+		// This is found before the work of an upgrade, which anyone could cause otherwise.
+		forged := *block
+		switch {
+		case block.Gloas != nil:
+			b := *block.Gloas
+			b.Signature[5] ^= 1
+			forged.Gloas = &b
+		case block.Heze != nil:
+			b := *block.Heze
+			b.Signature[5] ^= 1
+			forged.Heze = &b
+		default:
+			b := *block.Izar
+			b.Signature[5] ^= 1
+			forged.Izar = &b
+		}
+		if pending, err = i.CheckBlock(&forged); err != nil {
+			t.Fatal(err)
+		}
+		if err := pending.Transition(); err == nil || !strings.Contains(err.Error(), "block signature") {
+			t.Errorf("block of slot %d with another signature: %v", block.Slot(), err)
+		}
+		if err := i.AddBlock(pending, errors.New("forged")); err == nil || i.Invalid(pending.Root) {
+			t.Errorf("the block of slot %d counts as invalid after a forged one", block.Slot())
+		}
+	}
+	if block.Izar != nil {
+		return
+	}
+	good, calls := i.VerifyBLS, 0
+	defer func() { i.VerifyBLS = good }()
+	// The first two are of the proposer, before and in the transition.
+	i.VerifyBLS = func([]types.BLSPubkey, types.Root, types.BLSSignature) error {
+		if calls++; calls > 2 {
+			return errors.New("bad signature")
+		}
+		return nil
+	}
+	if pending, err = i.CheckBlock(block); err != nil {
+		t.Fatal(err)
+	}
+	if err := pending.Transition(); err == nil {
+		t.Errorf("took the block of slot %d with a bad signature", block.Slot())
+	}
 }

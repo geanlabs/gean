@@ -13,27 +13,33 @@ import (
 	"github.com/geanlabs/gean/internal/core/logger"
 	"github.com/geanlabs/gean/internal/execution"
 	"github.com/geanlabs/gean/internal/forkchoice"
-	"github.com/geanlabs/gean/internal/state"
 	"github.com/geanlabs/gean/internal/store"
+	bits "github.com/geanlabs/gean/internal/transition"
+	"github.com/geanlabs/gean/internal/transition/heze"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
+	"github.com/geanlabs/gean/internal/transition/rules"
 	"github.com/geanlabs/gean/internal/types"
+	hezetypes "github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 // Importer holds the chain since finality. It is not safe for concurrent use.
 type Importer struct {
 	// Voted is told of the validators whose votes are in a block that is imported, unless it is nil.
 	Voted func(voters []types.ValidatorIndex, slot types.Slot)
+	// VerifyBLS checks the signatures of the forks before Izar.
+	VerifyBLS heze.SignatureVerifier
 
 	config *types.Config
 	verify *verifier
-	hasher *state.Hasher
+	rules  *rules.Rules
 	store  *store.Store
 
 	forkChoice *forkchoice.Store
 	// states holds the post states of blocks of the last epochs. Those of the others that fork choice
 	// holds are rebuilt from what is stored.
-	states map[types.Root]*izar.BeaconState
+	states map[types.Root]*versioned.State
 	// newest is the highest slot of a block imported.
 	newest types.Slot
 	// finalized is the finalized block that the store knows of.
@@ -41,7 +47,7 @@ type Importer struct {
 	// replaying is set while blocks come from the store.
 	replaying bool
 	// checkpointStates holds states advanced to a checkpoint's epoch.
-	checkpointStates map[izar.Checkpoint]*izar.BeaconState
+	checkpointStates map[izar.Checkpoint]*versioned.State
 	// requests holds the execution requests of the payloads of those blocks, as far as they are known.
 	requests map[types.Root]*izar.ExecutionRequests
 	// invalid holds the slots of blocks that failed the state transition, until finality passes them.
@@ -56,23 +62,23 @@ const recentEpochs = 2
 
 // New starts the chain of an empty store at an anchor block and its post state, and returns its
 // importer.
-func New(c *types.Config, st *store.Store, signed *izar.SignedBeaconBlock, anchor *izar.BeaconState,
+func New(c *types.Config, st *store.Store, signed *versioned.Block, anchor *versioned.State,
 	verify transition.SignatureVerifier) (*Importer, error) {
-	stateRoot, err := c.SSZ().HashTreeRoot(anchor)
+	stateRoot, err := c.SSZ().HashTreeRoot(anchor.Value())
 	if err != nil {
 		return nil, err
 	}
-	if signed.Message.StateRoot != stateRoot {
-		return nil, fmt.Errorf("anchor state root %x, but its block has %x", stateRoot, signed.Message.StateRoot)
+	if want := signed.Header().StateRoot; want != stateRoot {
+		return nil, fmt.Errorf("anchor state root %x, but its block has %x", stateRoot, want)
 	}
-	root, err := c.SSZ().HashTreeRoot(&signed.Message)
+	root, err := c.SSZ().HashTreeRoot(signed.Message())
 	if err != nil {
 		return nil, err
 	}
 	if err := st.Init(root, signed, anchor); err != nil {
 		return nil, err
 	}
-	return start(c, st, root, &signed.Message, anchor, verify)
+	return start(c, st, root, signed, anchor, verify)
 }
 
 // Open returns the importer of the chain in a store, or store.ErrEmpty. It starts from the finalized
@@ -93,29 +99,30 @@ func Open(c *types.Config, st *store.Store, verify transition.SignatureVerifier)
 	if block == nil || anchor == nil {
 		return nil, fmt.Errorf("the store lacks the finalized block %x or its state", root)
 	}
-	return start(c, st, root, &block.Message, anchor, verify)
+	return start(c, st, root, block, anchor, verify)
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/fork-choice.md#modified-get_forkchoice_store
-func start(c *types.Config, st *store.Store, root types.Root, block *izar.BeaconBlock, anchor *izar.BeaconState,
+func start(c *types.Config, st *store.Store, root types.Root, block *versioned.Block, anchor *versioned.State,
 	verify transition.SignatureVerifier) (*Importer, error) {
 	i := &Importer{
 		store:            st,
-		newest:           block.Slot,
+		newest:           block.Slot(),
 		finalized:        root,
 		config:           c,
 		verify:           newVerifier(verify),
-		hasher:           state.NewHasher(c),
-		states:           map[types.Root]*izar.BeaconState{root: anchor},
-		checkpointStates: map[izar.Checkpoint]*izar.BeaconState{},
+		VerifyBLS:        new(heze.Keys).Verify,
+		rules:            rules.New(c),
+		states:           map[types.Root]*versioned.State{root: anchor},
+		checkpointStates: map[izar.Checkpoint]*versioned.State{},
 		requests:         map[types.Root]*izar.ExecutionRequests{},
 		invalid:          map[types.Root]types.Slot{},
 	}
-	post, err := settled(c, anchor, block.Slot)
+	post, err := i.settled(anchor, block.Slot())
 	if err != nil {
 		return nil, err
 	}
-	i.forkChoice, err = forkchoice.New(c, anchor.GenesisTime, anchor.Slot, root, *forkChoiceBlock(block), *post, i.votersAt)
+	i.forkChoice, err = forkchoice.New(c, anchor.GenesisTime(), anchor.Slot(), root, *forkChoiceBlock(block), *post, i.votersAt)
 	if err != nil {
 		return nil, err
 	}
@@ -127,18 +134,18 @@ func (i *Importer) ForkChoice() *forkchoice.Store { return i.forkChoice }
 
 // RecentState returns the post state of an imported block of the last epochs, or nil. It never changes,
 // so any goroutine may read it. The same goes for the states below.
-func (i *Importer) RecentState(block types.Root) *izar.BeaconState { return i.states[block] }
+func (i *Importer) RecentState(block types.Root) *versioned.State { return i.states[block] }
 
 // State returns the post state of any block that fork choice holds. The caller makes sure that few
 // blocks are asked for, as rebuilding a state is slow.
-func (i *Importer) State(block types.Root) (*izar.BeaconState, error) {
+func (i *Importer) State(block types.Root) (*versioned.State, error) {
 	if s := i.states[block]; s != nil {
 		return s, nil
 	}
 	if !i.forkChoice.Contains(block) {
 		return nil, fmt.Errorf("state: %w %x", forkchoice.ErrUnknownBlock, block)
 	}
-	s, err := Rebuild(i.config, i.store, i.hasher, block, i.RecentState)
+	s, err := Rebuild(i.rules, i.store, block, i.RecentState)
 	if err != nil {
 		return nil, err
 	}
@@ -148,13 +155,12 @@ func (i *Importer) State(block types.Root) (*izar.BeaconState, error) {
 
 // Rebuild returns the post state of a stored block that is the finalized one or comes after it. It
 // starts from the nearest state that is stored or that held returns. Any goroutine may call it.
-func Rebuild(c *types.Config, st *store.Store, h *state.Hasher, block types.Root,
-	held func(types.Root) *izar.BeaconState) (*izar.BeaconState, error) {
+func Rebuild(r *rules.Rules, st *store.Store, block types.Root, held func(types.Root) *versioned.State) (*versioned.State, error) {
 	finalized, _, err := st.Finalized()
 	if err != nil {
 		return nil, err
 	}
-	var after []*izar.SignedBeaconBlock
+	var after []*versioned.Block
 	root := block
 	s := held(root)
 	for s == nil {
@@ -162,34 +168,36 @@ func Rebuild(c *types.Config, st *store.Store, h *state.Hasher, block types.Root
 		if err != nil {
 			return nil, err
 		}
-		if signed == nil || signed.Message.Slot < finalized {
+		if signed == nil || signed.Slot() < finalized {
 			return nil, fmt.Errorf("the store has no state for block %x", block)
 		}
-		if s, err = st.State(signed.Message.Slot, root); err != nil {
+		if s, err = st.State(signed.Slot(), root); err != nil {
 			return nil, err
 		}
 		if s != nil {
 			break
 		}
 		after = append(after, signed)
-		root = signed.Message.ParentRoot
+		root = signed.Header().ParentRoot
 		s = held(root)
 	}
 	for _, signed := range slices.Backward(after) {
-		s = state.Copy(s)
-		if err := transition.StateTransition(c, h, s, signed, verified); err != nil {
+		if s, err = r.Apply(s, signed, trusting); err != nil {
 			return nil, fmt.Errorf("rebuild the state of %x: %w", block, err)
 		}
 	}
 	return s, nil
 }
 
-// verified takes the signatures of what was verified before it was stored.
-func verified(xmss.PublicKey, xmss.Message, xmss.Signature) error { return nil }
+// trusting takes the signatures of what was verified before.
+var trusting = rules.Verifiers{
+	BLS:  func([]types.BLSPubkey, types.Root, types.BLSSignature) error { return nil },
+	XMSS: func(xmss.PublicKey, xmss.Message, xmss.Signature) error { return nil },
+}
 
 // EpochState returns the post state of an imported block, advanced to epoch if it is of an earlier
 // one. The caller makes sure that few blocks are asked for, as advancing one is slow.
-func (i *Importer) EpochState(block types.Root, epoch types.Epoch) (*izar.BeaconState, error) {
+func (i *Importer) EpochState(block types.Root, epoch types.Epoch) (*versioned.State, error) {
 	if slot, ok := i.forkChoice.Slot(block); ok && transition.ComputeEpochAtSlot(i.config, slot) >= epoch {
 		return i.State(block)
 	}
@@ -208,10 +216,10 @@ func (i *Importer) Invalid(block types.Root) bool {
 	return ok
 }
 
-// checkpointState returns the state of a checkpoint's block advanced to its epoch.
+// checkpointState returns the state of a checkpoint's block advanced to its epoch, and so of that epoch's fork.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fork-choice.md#store_target_checkpoint_state
-func (i *Importer) checkpointState(checkpoint izar.Checkpoint) (*izar.BeaconState, error) {
+func (i *Importer) checkpointState(checkpoint izar.Checkpoint) (*versioned.State, error) {
 	if s, ok := i.checkpointStates[checkpoint]; ok {
 		return s, nil
 	}
@@ -219,11 +227,8 @@ func (i *Importer) checkpointState(checkpoint izar.Checkpoint) (*izar.BeaconStat
 	if err != nil {
 		return nil, err
 	}
-	if start := transition.ComputeStartSlotAtEpoch(i.config, checkpoint.Epoch); s.Slot < start {
-		s = state.Copy(s)
-		if err := transition.ProcessSlots(i.config, i.hasher, s, start); err != nil {
-			return nil, err
-		}
+	if s, err = i.rules.Advance(s, transition.ComputeStartSlotAtEpoch(i.config, checkpoint.Epoch)); err != nil {
+		return nil, err
 	}
 	i.checkpointStates[checkpoint] = s
 	return s, nil
@@ -281,7 +286,7 @@ func (i *Importer) replay(root types.Root) error {
 	return i.OnPayloadStatus(envelope, execution.PayloadStatus{Validity: execution.Unknown})
 }
 
-// verifier returns what checks the signatures of what is being imported.
+// verifier returns what checks the XMSS signatures of what is being imported.
 func (i *Importer) verifier() *verifier {
 	if i.replaying {
 		return nil // They were good before.
@@ -289,7 +294,15 @@ func (i *Importer) verifier() *verifier {
 	return i.verify
 }
 
-// Verification is how checking the signatures of a block's attestations went.
+// verifiers returns what checks the signatures of what is being imported.
+func (i *Importer) verifiers() rules.Verifiers {
+	if i.replaying {
+		return trusting
+	}
+	return rules.Verifiers{BLS: i.VerifyBLS, XMSS: i.verify.Verify}
+}
+
+// Verification is how checking the signatures of the attestations of a block of Izar went.
 type Verification struct {
 	// Started and Finished are zero if it did not come to that.
 	Started, Finished time.Time
@@ -301,14 +314,14 @@ type Verification struct {
 // PendingBlock is a block on its way into the chain.
 type PendingBlock struct {
 	Root   types.Root
-	Signed *izar.SignedBeaconBlock
+	Signed *versioned.Block
 	// Verification is of its attestations, once Transition returned.
 	Verification Verification
 
-	config       *types.Config
-	hasher       *state.Hasher
+	rules        *rules.Rules
 	verify       *verifier
-	parent, post *izar.BeaconState
+	verifyBLS    heze.SignatureVerifier
+	parent, post *versioned.State
 	// invalid is set if the block can never be imported, whoever sends it.
 	invalid bool
 }
@@ -316,7 +329,7 @@ type PendingBlock struct {
 // OnBlock imports a block, then the votes and slashings it carries.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/fork-choice.md#modified-on_block
-func (i *Importer) OnBlock(signed *izar.SignedBeaconBlock) error {
+func (i *Importer) OnBlock(signed *versioned.Block) error {
 	pending, err := i.CheckBlock(signed)
 	if err != nil || pending == nil {
 		return err
@@ -326,9 +339,9 @@ func (i *Importer) OnBlock(signed *izar.SignedBeaconBlock) error {
 
 // CheckBlock makes the checks of a block that come before its state transition. It returns nil if the
 // block is already imported.
-func (i *Importer) CheckBlock(signed *izar.SignedBeaconBlock) (*PendingBlock, error) {
-	block := &signed.Message
-	root, err := i.config.SSZ().HashTreeRoot(block)
+func (i *Importer) CheckBlock(signed *versioned.Block) (*PendingBlock, error) {
+	block := signed.Header()
+	root, err := i.config.SSZ().HashTreeRoot(signed.Message())
 	if err != nil {
 		return nil, err
 	}
@@ -336,7 +349,7 @@ func (i *Importer) CheckBlock(signed *izar.SignedBeaconBlock) (*PendingBlock, er
 		return nil, fmt.Errorf("%w %x or its parent", ErrInvalidBlock, root)
 	}
 	// This also refuses a block from the future, which the transition would run every slot up to.
-	if err := i.forkChoice.CheckBlock(root, forkChoiceBlock(block)); err != nil {
+	if err := i.forkChoice.CheckBlock(root, forkChoiceBlock(signed)); err != nil {
 		if errors.Is(err, forkchoice.ErrKnownBlock) {
 			return nil, nil
 		}
@@ -346,22 +359,22 @@ func (i *Importer) CheckBlock(signed *izar.SignedBeaconBlock) (*PendingBlock, er
 	if err != nil {
 		return nil, err
 	}
-	if block.Slot <= parent.Slot {
-		return nil, fmt.Errorf("block of slot %d on a block of slot %d", block.Slot, parent.Slot)
+	if block.Slot <= parent.Slot() {
+		return nil, fmt.Errorf("block of slot %d on a block of slot %d", block.Slot, parent.Slot())
 	}
 	return &PendingBlock{
-		Root: root, Signed: signed, config: i.config, hasher: i.hasher, verify: i.verifier(), parent: parent,
+		Root: root, Signed: signed, rules: i.rules, verify: i.verifier(), verifyBLS: i.verifiers().BLS, parent: parent,
 	}, nil
 }
 
 // Transition verifies the block and computes its post state. It takes long, and any goroutine may call
 // it. Its error goes to AddBlock.
 func (p *PendingBlock) Transition() error {
-	if err := transition.VerifyProposer(p.config, p.parent, p.Signed, p.verify.Verify); err != nil {
+	if err := p.rules.VerifyProposer(p.parent, p.Signed, rules.Verifiers{BLS: p.verifyBLS, XMSS: p.verify.Verify}); err != nil {
 		return err
 	}
-	post := state.Copy(p.parent)
-	if err := p.apply(post); err != nil {
+	post, err := p.apply()
+	if err != nil {
 		// The root does not cover the block's own signature, but that is verified above.
 		p.invalid = true
 		return err
@@ -370,30 +383,31 @@ func (p *PendingBlock) Transition() error {
 	return nil
 }
 
-// apply applies the block to its parent's state, and then verifies the signatures, as all have to be good.
-func (p *PendingBlock) apply(post *izar.BeaconState) error {
+// apply returns the block's post state. It verifies the XMSS signatures after the rest, as all have to be good.
+func (p *PendingBlock) apply() (*versioned.State, error) {
 	var s signatures
-	if err := transition.StateTransition(p.config, p.hasher, post, p.Signed, s.add); err != nil {
-		return err
+	post, err := p.rules.Apply(p.parent, p.Signed, rules.Verifiers{BLS: p.verifyBLS, XMSS: s.add})
+	if err != nil || post.Izar == nil {
+		return post, err
 	}
 	// Those of the attestations are the last.
 	first := len(s)
-	for i := range p.Signed.Message.Body.Attestations {
-		first -= len(p.Signed.Message.Body.Attestations[i].Signature)
+	for _, attestation := range p.Signed.Attestations() {
+		first -= len(attestation.Izar.Signature)
 	}
 	if _, _, err := s[:first].verify(p.verify); err != nil {
-		return err
+		return nil, err
 	}
 	v := &p.Verification
 	v.Started = time.Now()
 	v.Fresh, v.Known, v.Err = s[first:].verify(p.verify)
 	v.Finished = time.Now()
-	return v.Err
+	return post, v.Err
 }
 
 // AddBlock imports a block whose Transition returned err, and returns err if there is one.
 func (i *Importer) AddBlock(p *PendingBlock, err error) error {
-	root, block := p.Root, &p.Signed.Message
+	root, signed, block := p.Root, p.Signed, p.Signed.Header()
 	if err != nil {
 		if p.invalid {
 			i.invalid[root] = block.Slot
@@ -401,40 +415,43 @@ func (i *Importer) AddBlock(p *PendingBlock, err error) error {
 		return err
 	}
 	// The chain may have moved on during the transition.
-	if err := i.forkChoice.CheckBlock(root, forkChoiceBlock(block)); err != nil {
+	if err := i.forkChoice.CheckBlock(root, forkChoiceBlock(signed)); err != nil {
 		if errors.Is(err, forkchoice.ErrKnownBlock) {
 			return nil
 		}
 		return err
 	}
-	forkChoicePost, err := postState(i.config, p.post, block.Slot)
+	forkChoicePost, err := i.postState(p.post, block.Slot)
 	if err != nil {
 		return err
 	}
 	// The block is stored first, as those on it cannot be replayed without it. The first state of an
 	// epoch on each branch is what the others are rebuilt from.
 	if !i.replaying {
-		var snapshot *izar.BeaconState
-		if transition.ComputeEpochAtSlot(i.config, block.Slot) > transition.ComputeEpochAtSlot(i.config, p.parent.Slot) {
+		var snapshot *versioned.State
+		if transition.ComputeEpochAtSlot(i.config, block.Slot) > transition.ComputeEpochAtSlot(i.config, p.parent.Slot()) {
 			snapshot = p.post
 		}
-		if err := i.store.PutBlock(root, p.Signed, snapshot); err != nil {
+		if err := i.store.PutBlock(root, signed, snapshot); err != nil {
 			return err
 		}
 	}
 	i.states[root] = p.post
-	if err := i.forkChoice.AddBlock(root, forkChoiceBlock(block), forkChoicePost); err != nil {
+	if err := i.forkChoice.AddBlock(root, forkChoiceBlock(signed), forkChoicePost); err != nil {
 		delete(i.states, root)
 		return err
 	}
 	i.newest = max(i.newest, block.Slot)
 	// The block is valid whether or not fork choice can use all it carries: it may hold votes for
 	// blocks this node has not seen.
-	for a := range block.Body.Attestations {
-		_ = i.onBlockAttestation(root, &block.Body.Attestations[a])
+	for _, attestation := range signed.Attestations() {
+		_ = i.onBlockAttestation(root, &attestation)
 	}
-	for a := range block.Body.AttesterSlashings {
-		_ = i.OnAttesterSlashing(&block.Body.AttesterSlashings[a])
+	for _, slashing := range signed.AttesterSlashings() {
+		_ = i.OnAttesterSlashing(&slashing)
+	}
+	for _, attestation := range signed.PayloadAttestations() {
+		_ = i.onBlockPayloadAttestation(&attestation)
 	}
 	return i.prune()
 }
@@ -443,24 +460,20 @@ func (i *Importer) AddBlock(p *PendingBlock, err error) error {
 // verified its signatures against the block's own chain, which settles them if the target is on it.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fork-choice.md#on_attestation
-func (i *Importer) onBlockAttestation(block types.Root, attestation *izar.Attestation) error {
-	target := attestation.Data.Target
+func (i *Importer) onBlockAttestation(block types.Root, attestation *versioned.Attestation) error {
+	target := attestation.Data().Target
 	own, err := i.forkChoice.CheckpointRoot(block, target.Epoch)
 	if err != nil {
 		return err
 	}
-	verify := i.verifier().Verify
-	if own == target.Root {
-		verify = nil
-	}
-	return i.onAttestation(attestation, true, verify)
+	return i.onAttestation(attestation, true, own == target.Root)
 }
 
 // OnAttestation counts the votes of an attestation from the network.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fork-choice.md#on_attestation
-func (i *Importer) OnAttestation(attestation *izar.Attestation) error {
-	return i.onAttestation(attestation, false, i.Verify)
+func (i *Importer) OnAttestation(attestation *versioned.Attestation) error {
+	return i.onAttestation(attestation, false, false)
 }
 
 // OnVotes counts votes for data whose signatures are verified. Only those of validators in the slot's
@@ -475,7 +488,7 @@ func (i *Importer) OnVotes(data *izar.AttestationData, voters []types.ValidatorI
 	if err != nil {
 		return err
 	}
-	committees, err := transition.GetBeaconCommittees(i.config, s, data.Slot)
+	committees, err := i.rules.Committees(s, data.Slot)
 	if err != nil {
 		return err
 	}
@@ -491,11 +504,12 @@ func (i *Importer) OnVotes(data *izar.AttestationData, voters []types.ValidatorI
 
 // committeeState returns a state that has the committees of an attestation's target epoch, which are
 // settled when the epoch before it starts. The attested block's own state serves unless the block is
-// older than that, so an attestation, whose signatures are yet to be checked, rarely has a state
+// older than that, or of another fork, which signs differently and may have other committees. So an attestation, whose signatures are yet to be checked, rarely has a state
 // advanced for it, and never for a block that no chain has as its checkpoint.
-func (i *Importer) committeeState(data *izar.AttestationData) (*izar.BeaconState, error) {
+func (i *Importer) committeeState(data *izar.AttestationData) (*versioned.State, error) {
 	slot, _ := i.forkChoice.Slot(data.BeaconBlockRoot)
-	if transition.ComputeEpochAtSlot(i.config, slot)+1 >= data.Target.Epoch {
+	epoch := transition.ComputeEpochAtSlot(i.config, slot)
+	if epoch+1 >= data.Target.Epoch && i.config.ForkAt(epoch) == i.config.ForkAt(data.Target.Epoch) {
 		return i.State(data.BeaconBlockRoot)
 	}
 	if !i.forkChoice.CouldBeCheckpoint(data.Target) {
@@ -504,68 +518,50 @@ func (i *Importer) committeeState(data *izar.AttestationData) (*izar.BeaconState
 	return i.checkpointState(data.Target)
 }
 
-// onAttestation skips the signatures if verify is nil.
-func (i *Importer) onAttestation(attestation *izar.Attestation, fromBlock bool, verify transition.SignatureVerifier) error {
-	if err := i.forkChoice.CheckAttestation(&attestation.Data, fromBlock); err != nil {
+// onAttestation skips the signatures if they are settled.
+func (i *Importer) onAttestation(attestation *versioned.Attestation, fromBlock, settled bool) error {
+	data := attestation.Data()
+	if err := i.forkChoice.CheckAttestation(data, fromBlock); err != nil {
 		return err
 	}
-	if len(attestation.Signature) == 0 {
-		return errors.New("attestation has no signature")
-	}
-	s, err := i.committeeState(&attestation.Data)
+	s, err := i.committeeState(data)
 	if err != nil {
 		return err
 	}
-	attesters, err := transition.GetAttestingIndices(i.config, s, attestation)
+	var verify *rules.Verifiers
+	if !settled {
+		v := i.verifiers()
+		verify = &v
+	}
+	attesters, err := i.rules.CheckAttestation(s, attestation, verify)
 	if err != nil {
-		return err
-	}
-	indexed := &izar.IndexedAttestation{
-		AttestingIndices: attesters, Data: attestation.Data, Signature: attestation.Signature,
-	}
-	if err := i.verifyIndexedAttestation(s, indexed, verify); err != nil {
 		return err
 	}
 	if fromBlock && i.Voted != nil {
-		i.Voted(attesters, attestation.Data.Slot)
+		i.Voted(attesters, data.Slot)
 	}
-	return i.forkChoice.OnAttestation(&attestation.Data, attesters)
-}
-
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/beacon-chain.md#modified-is_valid_indexed_attestation
-func (i *Importer) verifyIndexedAttestation(s *izar.BeaconState, indexed *izar.IndexedAttestation,
-	verify transition.SignatureVerifier) error {
-	if err := transition.CheckIndexedAttestation(s, indexed); err != nil {
-		return err
-	}
-	if verify == nil {
-		return nil
-	}
-	return transition.VerifyAttestationSignatures(i.config, s, indexed, verify)
+	return i.forkChoice.OnAttestation(data, attesters)
 }
 
 // OnAttesterSlashing stops counting the votes of the validators a slashing shows to have equivocated.
 //
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fork-choice.md#on_attester_slashing
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/fork-choice.md#modified-on_attester_slashing
-func (i *Importer) OnAttesterSlashing(slashing *izar.AttesterSlashing) error {
-	first, second := &slashing.Attestation1, &slashing.Attestation2
-	if !transition.IsSlashableAttestationData(&first.Data, &second.Data) {
-		return errors.New("attester slashing's votes do not conflict")
+func (i *Importer) OnAttesterSlashing(slashing *versioned.AttesterSlashing) error {
+	var justified *versioned.State
+	var err error
+	if slashing.Izar != nil {
+		justified, err = i.checkpointState(i.forkChoice.JustifiedState())
+	} else {
+		// Before Izar it is the block's own state, whatever the time, so that a node that syncs counts these too.
+		justified, err = i.State(i.forkChoice.Justified().Root)
 	}
-	justified, err := i.checkpointState(i.forkChoice.JustifiedState())
 	if err != nil {
 		return err
 	}
-	for _, indexed := range []*izar.IndexedAttestation{first, second} {
-		if err := i.verifyIndexedAttestation(justified, indexed, i.verifier().Verify); err != nil {
-			return err
-		}
-	}
-	var both []types.ValidatorIndex
-	for _, index := range first.AttestingIndices {
-		if _, ok := slices.BinarySearch(second.AttestingIndices, index); ok {
-			both = append(both, index)
-		}
+	both, err := i.rules.CheckAttesterSlashing(justified, slashing, i.verifiers())
+	if err != nil {
+		return err
 	}
 	i.forkChoice.OnEquivocation(both)
 	return nil
@@ -576,8 +572,9 @@ func (i *Importer) OnAttesterSlashing(slashing *izar.AttesterSlashing) error {
 // to OnPayloadStatus: waiting for it here would hold up everything else.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#new-on_execution_payload_envelope
-func (i *Importer) CheckExecutionPayloadEnvelope(signed *izar.SignedExecutionPayloadEnvelope) (*izar.NewPayloadRequest, error) {
-	root := signed.Message.BeaconBlockRoot
+func (i *Importer) CheckExecutionPayloadEnvelope(signed *versioned.Envelope) (*izar.NewPayloadRequest, error) {
+	envelope := signed.Message()
+	root := envelope.BeaconBlockRoot
 	if i.forkChoice.PayloadVerified(root) {
 		return nil, nil
 	}
@@ -585,20 +582,20 @@ func (i *Importer) CheckExecutionPayloadEnvelope(signed *izar.SignedExecutionPay
 	if err != nil {
 		return nil, err
 	}
-	if err := transition.VerifyExecutionPayloadEnvelope(i.config, s, signed, i.verifier().Verify); err != nil {
+	if err := i.rules.VerifyEnvelope(s, signed, i.verifiers()); err != nil {
 		return nil, err
 	}
-	i.requests[root] = &signed.Message.ExecutionRequests
-	commitments := s.LatestExecutionPayloadBid.BlobKZGCommitments
+	i.requests[root] = &envelope.ExecutionRequests
+	commitments := s.LatestBid().BlobKZGCommitments
 	hashes := make([]types.VersionedHash, len(commitments))
 	for n, commitment := range commitments {
 		hashes[n] = execution.VersionedHash(commitment)
 	}
 	return &izar.NewPayloadRequest{
-		ExecutionPayload:      signed.Message.Payload,
+		ExecutionPayload:      envelope.Payload,
 		VersionedHashes:       hashes,
-		ParentBeaconBlockRoot: signed.Message.ParentBeaconBlockRoot,
-		ExecutionRequests:     signed.Message.ExecutionRequests,
+		ParentBeaconBlockRoot: envelope.ParentBeaconBlockRoot,
+		ExecutionRequests:     envelope.ExecutionRequests,
 	}, nil
 }
 
@@ -606,8 +603,8 @@ func (i *Importer) CheckExecutionPayloadEnvelope(signed *izar.SignedExecutionPay
 // available, unless the execution client judged it invalid.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/optimistic-sync.md#how-to-optimistically-import-payloads
-func (i *Importer) OnPayloadStatus(signed *izar.SignedExecutionPayloadEnvelope, status execution.PayloadStatus) error {
-	root := signed.Message.BeaconBlockRoot
+func (i *Importer) OnPayloadStatus(signed *versioned.Envelope, status execution.PayloadStatus) error {
+	root := signed.Message().BeaconBlockRoot
 	if status.Validity != execution.Invalid {
 		if slot, ok := i.forkChoice.Slot(root); ok && !i.replaying {
 			if err := i.store.PutEnvelope(slot, signed); err != nil {
@@ -629,17 +626,17 @@ func (i *Importer) OnPayloadStatus(signed *izar.SignedExecutionPayloadEnvelope, 
 // OnPayloadAttestationMessage counts a payload timeliness committee member's vote.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/fork-choice.md#modified-on_payload_attestation_message
-func (i *Importer) OnPayloadAttestationMessage(message *izar.PayloadAttestationMessage) error {
-	return i.onPayloadVote(message, i.Verify)
+func (i *Importer) OnPayloadAttestationMessage(message *versioned.PayloadAttestationMessage) error {
+	return i.onPayloadVote(message, i.verifiers())
 }
 
 // OnPayloadVote is OnPayloadAttestationMessage for a message whose signature is verified.
-func (i *Importer) OnPayloadVote(message *izar.PayloadAttestationMessage) error {
-	return i.onPayloadVote(message, verified)
+func (i *Importer) OnPayloadVote(message *versioned.PayloadAttestationMessage) error {
+	return i.onPayloadVote(message, trusting)
 }
 
-func (i *Importer) onPayloadVote(message *izar.PayloadAttestationMessage, verify transition.SignatureVerifier) error {
-	data := &message.Data
+func (i *Importer) onPayloadVote(message *versioned.PayloadAttestationMessage, verify rules.Verifiers) error {
+	data := message.Data()
 	slot, ok := i.forkChoice.Slot(data.BeaconBlockRoot)
 	if !ok {
 		return fmt.Errorf("payload attestation: %w %x", forkchoice.ErrUnknownBlock, data.BeaconBlockRoot)
@@ -652,17 +649,53 @@ func (i *Importer) onPayloadVote(message *izar.PayloadAttestationMessage, verify
 	if err != nil {
 		return err
 	}
-	seats := transition.PTCSeats(i.config, s, message.ValidatorIndex)
+	committee, _ := i.rules.PTC(s, slot)
+	seats := seatsOf(committee, message.Validator())
 	if len(seats) == 0 {
-		return fmt.Errorf("validator %d is not in the payload timeliness committee", message.ValidatorIndex)
+		return fmt.Errorf("validator %d is not in the payload timeliness committee", message.Validator())
 	}
 	if current := i.forkChoice.CurrentSlot(); data.Slot != current {
 		return fmt.Errorf("payload attestation of slot %d at slot %d", data.Slot, current)
 	}
-	if err := transition.VerifyPayloadAttestationMessage(i.config, s, message, verify); err != nil {
+	if err := i.rules.VerifyPayloadVote(s, message, verify); err != nil {
 		return err
 	}
 	return i.forkChoice.OnPayloadVote(data, seats)
+}
+
+// onBlockPayloadAttestation counts the votes on its parent's payload that a block has. The transition has verified their
+// signature.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#new-notify_ptc_messages
+func (i *Importer) onBlockPayloadAttestation(attestation *hezetypes.PayloadAttestation) error {
+	data := &attestation.Data
+	if slot, ok := i.forkChoice.Slot(data.BeaconBlockRoot); !ok || slot != data.Slot {
+		return nil
+	}
+	s, err := i.State(data.BeaconBlockRoot)
+	if err != nil {
+		return err
+	}
+	committee, _ := i.rules.PTC(s, data.Slot)
+	var seats []int
+	for seat, member := range committee {
+		// A vote is of the validator, so it goes for each seat that it holds.
+		if bits.Bit(attestation.AggregationBits, uint64(seat)) {
+			seats = append(seats, seatsOf(committee, member)...)
+		}
+	}
+	return i.forkChoice.OnPayloadVote(data, seats)
+}
+
+// seatsOf returns the seats that a validator holds in a committee.
+func seatsOf(committee []types.ValidatorIndex, validator types.ValidatorIndex) []int {
+	var seats []int
+	for seat, member := range committee {
+		if member == validator {
+			seats = append(seats, seat)
+		}
+	}
+	return seats
 }
 
 // prune drops what finality has settled, and states that are not recent.
@@ -674,8 +707,8 @@ func (i *Importer) prune() error {
 	if err := i.finalize(); err != nil {
 		return err
 	}
-	maps.DeleteFunc(i.states, func(_ types.Root, s *izar.BeaconState) bool {
-		return s.Slot+types.Slot(recentEpochs*i.config.SlotsPerEpoch) < i.newest
+	maps.DeleteFunc(i.states, func(_ types.Root, s *versioned.State) bool {
+		return s.Slot()+types.Slot(recentEpochs*i.config.SlotsPerEpoch) < i.newest
 	})
 	finalized := transition.ComputeStartSlotAtEpoch(i.config, i.forkChoice.Finalized().Epoch)
 	maps.DeleteFunc(i.invalid, func(_ types.Root, slot types.Slot) bool { return slot <= finalized })

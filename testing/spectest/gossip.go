@@ -19,6 +19,7 @@ import (
 	"github.com/geanlabs/gean/internal/store"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 // gossipCase is a gossip case's meta.yaml.
@@ -133,7 +134,7 @@ func (g *gossipCase) chain(t *testing.T, config *types.Config, c Case) *importer
 		roots[b.Block] = root // the file has the signed block's root for a name
 		if n == 0 {
 			// The blocks are signed by nobody.
-			if i, err = importer.New(config, store.New(config, storage.NewInMemoryBackend()), &block, anchor, meta{BLSSetting: 2}.verifier()); err != nil {
+			if i, err = importer.New(config, store.New(config, storage.NewInMemoryBackend()), &versioned.Block{Izar: &block}, &versioned.State{Izar: anchor}, meta{BLSSetting: 2}.verifier()); err != nil {
 				t.Fatal(err)
 			}
 		} else if b.Failed {
@@ -147,7 +148,7 @@ func (g *gossipCase) chain(t *testing.T, config *types.Config, c Case) *importer
 			if err := i.OnTick(at); err != nil {
 				t.Fatal(err)
 			}
-			if err := i.OnBlock(&block); err != nil {
+			if err := i.OnBlock(&versioned.Block{Izar: &block}); err != nil {
 				t.Fatalf("block %d: %v", n, err)
 			}
 		}
@@ -173,7 +174,7 @@ func (g *gossipCase) importPayload(t *testing.T, config *types.Config, c Case, i
 	t.Helper()
 	var envelope izar.SignedExecutionPayloadEnvelope
 	readSSZ(t, config, c, b.Payload, &envelope)
-	if _, err := i.CheckExecutionPayloadEnvelope(&envelope); err != nil {
+	if _, err := i.CheckExecutionPayloadEnvelope(&versioned.Envelope{Izar: &envelope}); err != nil {
 		t.Fatalf("envelope: %v", err)
 	}
 	status := execution.PayloadStatus{Validity: execution.Valid}
@@ -187,7 +188,7 @@ func (g *gossipCase) importPayload(t *testing.T, config *types.Config, c Case, i
 	default:
 		t.Fatalf("payload status %q", b.PayloadStatus)
 	}
-	err := i.OnPayloadStatus(&envelope, status)
+	err := i.OnPayloadStatus(&versioned.Envelope{Izar: &envelope}, status)
 	if status.Validity == execution.Invalid && err != nil {
 		err = nil
 	} else if status.Validity == execution.Invalid {

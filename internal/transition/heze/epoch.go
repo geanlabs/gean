@@ -603,7 +603,7 @@ func ProcessProposerLookahead(c *types.Config, s *heze.BeaconState) error {
 func ProcessPTCWindow(c *types.Config, cache *CommitteeCache, s *heze.BeaconState) error {
 	epoch := getCurrentEpoch(c, s) + types.Epoch(c.MinSeedLookahead) + 1
 	last := s.PTCWindow[copy(s.PTCWindow, s.PTCWindow[c.SlotsPerEpoch:]):]
-	cs, start := cache.get(c, s, epoch), computeStartSlotAtEpoch(c, epoch)
+	cs, start := cache.Get(c, s, epoch), computeStartSlotAtEpoch(c, epoch)
 	for i := range last {
 		var err error
 		if last[i], err = computePTC(c, s, cs, start+types.Slot(i)); err != nil {

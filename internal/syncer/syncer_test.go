@@ -25,6 +25,7 @@ import (
 	"github.com/geanlabs/gean/internal/store"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 	"github.com/geanlabs/gean/testing/testchain"
 )
 
@@ -79,7 +80,7 @@ func (s *simulation) newNode(o options) *node {
 	st := store.New(config, o.backend)
 	i, err := importer.Open(config, st, testchain.AnySignature)
 	if errors.Is(err, store.ErrEmpty) {
-		i, err = importer.New(config, st, o.anchor.Signed, o.anchor.State, testchain.AnySignature)
+		i, err = importer.New(config, st, &versioned.Block{Izar: o.anchor.Signed}, &versioned.State{Izar: o.anchor.State}, testchain.AnySignature)
 	}
 	if err != nil {
 		t.Fatal(err)

@@ -7,12 +7,13 @@ import (
 	"github.com/geanlabs/gean/internal/execution"
 	"github.com/geanlabs/gean/internal/importer"
 	"github.com/geanlabs/gean/internal/store"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 // The importer takes the chain, which finalizes.
 func TestChainFinalizes(t *testing.T) {
 	c := New(t)
-	i, err := importer.New(c.Config, store.New(c.Config, storage.NewInMemoryBackend()), c.Genesis.Signed, c.Genesis.State, AnySignature)
+	i, err := importer.New(c.Config, store.New(c.Config, storage.NewInMemoryBackend()), &versioned.Block{Izar: c.Genesis.Signed}, &versioned.State{Izar: c.Genesis.State}, AnySignature)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -21,13 +22,13 @@ func TestChainFinalizes(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, b := range blocks {
-		if err := i.OnBlock(b.Signed); err != nil {
+		if err := i.OnBlock(&versioned.Block{Izar: b.Signed}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := i.CheckExecutionPayloadEnvelope(b.Envelope); err != nil {
+		if _, err := i.CheckExecutionPayloadEnvelope(&versioned.Envelope{Izar: b.Envelope}); err != nil {
 			t.Fatal(err)
 		}
-		if err := i.OnPayloadStatus(b.Envelope, execution.PayloadStatus{Validity: execution.Valid}); err != nil {
+		if err := i.OnPayloadStatus(&versioned.Envelope{Izar: b.Envelope}, execution.PayloadStatus{Validity: execution.Valid}); err != nil {
 			t.Fatal(err)
 		}
 	}

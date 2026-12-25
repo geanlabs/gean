@@ -14,6 +14,7 @@ import (
 	"github.com/geanlabs/gean/internal/core/storage"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 // Slots are big endian in keys, so that these are in slot order.
@@ -138,17 +139,17 @@ func (b *batch) putSSZ(table storage.Table, key, prefix []byte, value any) {
 	b.put(table, key, append(prefix, encoded...))
 }
 
-func (b *batch) putBlock(root types.Root, signed *izar.SignedBeaconBlock) {
-	block := &signed.Message
-	bid := &block.Body.SignedExecutionPayloadBid.Message
+func (b *batch) putBlock(root types.Root, signed *versioned.Block) {
+	block, bid := signed.Header(), signed.Bid()
 	entry := Entry{Slot: block.Slot, Root: root, Parent: block.ParentRoot, BlockHash: bid.BlockHash, ParentHash: bid.ParentBlockHash}
 	kv := entry.encode()
 	b.put(chain, kv.Key, kv.Value)
-	b.putSSZ(blocks, root[:], slotKey(block.Slot), signed)
+	b.putSSZ(blocks, root[:], slotKey(block.Slot), signed.Value())
 }
 
-func (b *batch) putEnvelope(slot types.Slot, signed *izar.SignedExecutionPayloadEnvelope) {
-	b.putSSZ(envelopes, signed.Message.BeaconBlockRoot[:], slotKey(slot), signed)
+func (b *batch) putEnvelope(slot types.Slot, signed *versioned.Envelope) {
+	root := signed.Message().BeaconBlockRoot
+	b.putSSZ(envelopes, root[:], slotKey(slot), signed.Value())
 }
 
 func (b *batch) putColumn(sidecar *izar.DataColumnSidecar) {
@@ -157,26 +158,26 @@ func (b *batch) putColumn(sidecar *izar.DataColumnSidecar) {
 }
 
 // Init starts the chain of an empty store at a finalized block and its post state.
-func (s *Store) Init(root types.Root, block *izar.SignedBeaconBlock, state *izar.BeaconState) error {
+func (s *Store) Init(root types.Root, block *versioned.Block, state *versioned.State) error {
 	return s.write(func(b *batch) {
 		b.putBlock(root, block)
-		b.putSSZ(states, blockKey(block.Message.Slot, root), nil, state)
-		b.put(meta, finalizedKey, blockKey(block.Message.Slot, root))
+		b.putSSZ(states, blockKey(block.Slot(), root), nil, state.Value())
+		b.put(meta, finalizedKey, blockKey(block.Slot(), root))
 	})
 }
 
 // PutBlock stores a block, and its post state unless that is nil.
-func (s *Store) PutBlock(root types.Root, block *izar.SignedBeaconBlock, state *izar.BeaconState) error {
+func (s *Store) PutBlock(root types.Root, block *versioned.Block, state *versioned.State) error {
 	return s.write(func(b *batch) {
 		b.putBlock(root, block)
 		if state != nil {
-			b.putSSZ(states, blockKey(block.Message.Slot, root), nil, state)
+			b.putSSZ(states, blockKey(block.Slot(), root), nil, state.Value())
 		}
 	})
 }
 
 // PutEnvelope stores the payload envelope of a block of slot.
-func (s *Store) PutEnvelope(slot types.Slot, envelope *izar.SignedExecutionPayloadEnvelope) error {
+func (s *Store) PutEnvelope(slot types.Slot, envelope *versioned.Envelope) error {
 	return s.write(func(b *batch) { b.putEnvelope(slot, envelope) })
 }
 
@@ -230,33 +231,31 @@ func (s *Store) EncodedColumn(slot types.Slot, root types.Root, index types.Colu
 	return s.get(columns, append(blockKey(slot, root), byte(index))) //nolint:gosec // There are 128 columns.
 }
 
-func decodeStored[T any](s *Store, encoded *Encoded, err error) (*T, error) {
+// Block returns a block.
+func (s *Store) Block(root types.Root) (*versioned.Block, error) {
+	encoded, err := s.EncodedBlock(root)
 	if err != nil || encoded == nil {
 		return nil, err
 	}
-	value := new(T)
-	return value, s.config.SSZ().UnmarshalSSZ(value, encoded.SSZ)
-}
-
-// Block returns a block.
-func (s *Store) Block(root types.Root) (*izar.SignedBeaconBlock, error) {
-	encoded, err := s.EncodedBlock(root)
-	return decodeStored[izar.SignedBeaconBlock](s, encoded, err)
+	return versioned.DecodeBlock(s.config, encoded.Slot, encoded.SSZ)
 }
 
 // Envelope returns a block's payload envelope.
-func (s *Store) Envelope(root types.Root) (*izar.SignedExecutionPayloadEnvelope, error) {
+func (s *Store) Envelope(root types.Root) (*versioned.Envelope, error) {
 	encoded, err := s.EncodedEnvelope(root)
-	return decodeStored[izar.SignedExecutionPayloadEnvelope](s, encoded, err)
+	if err != nil || encoded == nil {
+		return nil, err
+	}
+	return versioned.DecodeEnvelope(s.config, encoded.Slot, encoded.SSZ)
 }
 
 // State returns the post state of a block of slot.
-func (s *Store) State(slot types.Slot, root types.Root) (*izar.BeaconState, error) {
+func (s *Store) State(slot types.Slot, root types.Root) (*versioned.State, error) {
 	value, err := s.get(states, blockKey(slot, root))
 	if err != nil || value == nil {
 		return nil, err
 	}
-	return decodeStored[izar.BeaconState](s, &Encoded{SSZ: value}, nil)
+	return versioned.DecodeState(s.config, slot, value)
 }
 
 // Finalized returns the slot and root of the finalized block.
@@ -342,9 +341,9 @@ func (s *Store) Oldest() (Entry, error) {
 // Ancient is a finalized block from before the oldest one, with what belongs to it.
 type Ancient struct {
 	Root  types.Root
-	Block *izar.SignedBeaconBlock
+	Block *versioned.Block
 	// Envelope is nil for a block that the chain does not build on the payload of.
-	Envelope *izar.SignedExecutionPayloadEnvelope
+	Envelope *versioned.Envelope
 	Columns  []*izar.DataColumnSidecar
 }
 
@@ -359,13 +358,13 @@ func (s *Store) Prepend(ancients []Ancient) error {
 		if a.Root != want {
 			return fmt.Errorf("block %x before the oldest, want %x", a.Root, want)
 		}
-		want = a.Block.Message.ParentRoot
+		want = a.Block.Header().ParentRoot
 	}
 	return s.write(func(b *batch) {
 		for _, a := range ancients {
 			b.putBlock(a.Root, a.Block)
 			if a.Envelope != nil {
-				b.putEnvelope(a.Block.Message.Slot, a.Envelope)
+				b.putEnvelope(a.Block.Slot(), a.Envelope)
 			}
 			for _, sidecar := range a.Columns {
 				b.putColumn(sidecar)

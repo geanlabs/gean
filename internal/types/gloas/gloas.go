@@ -50,6 +50,14 @@ func NewExecutionRequests(requests *izar.ExecutionRequests) *ExecutionRequests {
 	return r
 }
 
+// Izar returns the envelope as Heze and Izar have it. The two share the memory of their lists.
+func (e *ExecutionPayloadEnvelope) Izar() *izar.ExecutionPayloadEnvelope {
+	i := &izar.ExecutionPayloadEnvelope{}
+	copyShared(i, e)
+	copyShared(&i.ExecutionRequests, &e.ExecutionRequests)
+	return i
+}
+
 // copyShared copies the fields that have the same name and type in both containers. A field of the same name but
 // another type is a container that has to be copied by itself.
 func copyShared(to, from any) {
