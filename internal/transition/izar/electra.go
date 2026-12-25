@@ -135,13 +135,13 @@ func initiateValidatorExit(c *types.Config, s *izar.BeaconState, index types.Val
 	return nil
 }
 
-// getAttestingIndices returns the attesters in index order. It also makes process_attestation's
+// GetAttestingIndices returns the attesters in index order. It also makes process_attestation's
 // checks on the committees and the length of the aggregation bits, so each committee is computed
 // once. A slot's committees are disjoint, so no validator appears twice.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#modified-get_attesting_indices
-func getAttestingIndices(c *types.Config, s *izar.BeaconState, attestation *izar.Attestation) ([]types.ValidatorIndex, error) {
-	committees, err := getBeaconCommittees(c, s, attestation.Data.Slot)
+func GetAttestingIndices(c *types.Config, s *izar.BeaconState, attestation *izar.Attestation) ([]types.ValidatorIndex, error) {
+	committees, err := GetBeaconCommittees(c, s, attestation.Data.Slot)
 	if err != nil {
 		return nil, err
 	}

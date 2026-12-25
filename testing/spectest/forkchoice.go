@@ -1,0 +1,218 @@
+//go:build spectests
+
+package spectest
+
+import (
+	"encoding/hex"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/geanlabs/gean/internal/forkchoice"
+	"github.com/geanlabs/gean/internal/importer"
+	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/izar"
+)
+
+// validPayloads takes every payload that passes the consensus checks. No case here has one that
+// only an execution engine could refuse.
+type validPayloads struct{}
+
+func (validPayloads) VerifyPayload(*izar.ExecutionPayloadEnvelope, []types.KZGCommitment) error {
+	return nil
+}
+
+// step is one entry of a case's steps.yaml: one event, or the checks that follow it.
+type step struct {
+	Tick                      *uint64 `yaml:"tick"`
+	Block                     string  `yaml:"block"`
+	Attestation               string  `yaml:"attestation"`
+	AttesterSlashing          string  `yaml:"attester_slashing"`
+	ExecutionPayload          string  `yaml:"execution_payload"`
+	PayloadAttestationMessage string  `yaml:"payload_attestation_message"`
+	Valid                     *bool   `yaml:"valid"`
+	Checks                    *checks `yaml:"checks"`
+}
+
+type checks struct {
+	Time       *uint64 `yaml:"time"`
+	Genesis    *uint64 `yaml:"genesis_time"`
+	Head       *leaf   `yaml:"head"`
+	Justified  *check  `yaml:"justified_checkpoint"`
+	Finalized  *check  `yaml:"finalized_checkpoint"`
+	Boost      *string `yaml:"proposer_boost_root"`
+	Leaves     []leaf  `yaml:"viable_for_head_roots_and_weights"`
+	Timeliness *votes  `yaml:"payload_timeliness_vote"`
+	Available  *votes  `yaml:"payload_data_availability_vote"`
+}
+
+type leaf struct {
+	Slot   types.Slot               `yaml:"slot"`
+	Root   string                   `yaml:"root"`
+	Status forkchoice.PayloadStatus `yaml:"payload_status"`
+	Weight types.Gwei               `yaml:"weight"`
+}
+
+type check struct {
+	Epoch types.Epoch `yaml:"epoch"`
+	Root  string      `yaml:"root"`
+}
+
+type votes struct {
+	BlockRoot string  `yaml:"block_root"`
+	Votes     []*bool `yaml:"votes"`
+}
+
+// forkChoice feeds the case's events to an importer and compares its fork choice at each check.
+func forkChoice(t *testing.T, c Case) {
+	config := caseConfig(t, c)
+	anchor := readState(t, config, filepath.Join(c.Dir, "anchor_state.ssz_snappy"))
+	var block izar.BeaconBlock
+	readSSZ(t, config, c, "anchor_block", &block)
+	i, err := importer.New(config, &block, anchor, validPayloads{}, readMeta(t, c).verifier())
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(c.Dir, "steps.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var steps []step
+	decoder := yaml.NewDecoder(strings.NewReader(string(data)))
+	// A key gean does not know would otherwise pass unchecked.
+	decoder.KnownFields(true)
+	if err := decoder.Decode(&steps); err != nil {
+		t.Fatalf("steps.yaml: %v", err)
+	}
+	for n, s := range steps {
+		if s.Checks != nil {
+			s.Checks.compare(t, n, anchor.GenesisTime, i.ForkChoice())
+			continue
+		}
+		err := s.run(t, config, c, i, anchor.GenesisTime)
+		if want := s.Valid == nil || *s.Valid; (err == nil) != want {
+			t.Fatalf("step %d: err = %v, want valid %t", n, err, want)
+		}
+	}
+}
+
+func (s *step) run(t *testing.T, config *types.Config, c Case, i *importer.Importer, genesis uint64) error {
+	switch {
+	case s.Tick != nil:
+		return i.OnTick((genesis + *s.Tick) * 1000)
+	case s.Block != "":
+		var block izar.SignedBeaconBlock
+		if err := config.SSZ().UnmarshalSSZ(&block, readSnappy(t, filepath.Join(c.Dir, s.Block+".ssz_snappy"))); err != nil {
+			return err
+		}
+		return i.OnBlock(&block)
+	case s.Attestation != "":
+		var attestation izar.Attestation
+		readSSZ(t, config, c, s.Attestation, &attestation)
+		return i.OnAttestation(&attestation)
+	case s.AttesterSlashing != "":
+		var slashing izar.AttesterSlashing
+		readSSZ(t, config, c, s.AttesterSlashing, &slashing)
+		return i.OnAttesterSlashing(&slashing)
+	case s.ExecutionPayload != "":
+		var envelope izar.SignedExecutionPayloadEnvelope
+		readSSZ(t, config, c, s.ExecutionPayload, &envelope)
+		return i.OnExecutionPayloadEnvelope(&envelope)
+	case s.PayloadAttestationMessage != "":
+		var message izar.PayloadAttestationMessage
+		readSSZ(t, config, c, s.PayloadAttestationMessage, &message)
+		return i.OnPayloadAttestationMessage(&message)
+	}
+	t.Fatal("a step with no event gean knows")
+	return nil
+}
+
+func (want *checks) compare(t *testing.T, n int, genesis uint64, store *forkchoice.Store) {
+	t.Helper()
+	if want.Time != nil && store.TimeMs()/1000 != *want.Time {
+		t.Errorf("step %d: time %d, want %d", n, store.TimeMs()/1000, *want.Time)
+	}
+	if want.Genesis != nil && genesis != *want.Genesis {
+		t.Errorf("step %d: genesis time %d, want %d", n, genesis, *want.Genesis)
+	}
+	if want.Head != nil {
+		head := store.Head()
+		slot, _ := store.Slot(head.Root)
+		if got := (leaf{Slot: slot, Root: hexRoot(head.Root), Status: head.Status}); got != *want.Head {
+			t.Errorf("step %d: head %+v, want %+v", n, got, *want.Head)
+		}
+	}
+	want.Justified.compare(t, n, "justified", store.Justified())
+	want.Finalized.compare(t, n, "finalized", store.Finalized())
+	if want.Boost != nil && hexRoot(store.ProposerBoostRoot()) != *want.Boost {
+		t.Errorf("step %d: proposer boost root %x, want %s", n, store.ProposerBoostRoot(), *want.Boost)
+	}
+	if want.Leaves != nil {
+		var got []leaf
+		for _, l := range store.ViableLeaves() {
+			got = append(got, leaf{Root: hexRoot(l.Root), Status: l.Status, Weight: l.Weight})
+		}
+		byNode := func(a, b leaf) int {
+			return strings.Compare(fmt.Sprint(a.Root, a.Status), fmt.Sprint(b.Root, b.Status))
+		}
+		slices.SortFunc(got, byNode)
+		slices.SortFunc(want.Leaves, byNode)
+		if !slices.Equal(got, want.Leaves) {
+			t.Errorf("step %d: viable leaves %+v, want %+v", n, got, want.Leaves)
+		}
+	}
+	want.Timeliness.compare(t, n, "timeliness", store, func(timeliness, _ []forkchoice.PayloadVote) []forkchoice.PayloadVote {
+		return timeliness
+	})
+	want.Available.compare(t, n, "data availability", store, func(_, available []forkchoice.PayloadVote) []forkchoice.PayloadVote {
+		return available
+	})
+}
+
+func (want *check) compare(t *testing.T, n int, name string, got izar.Checkpoint) {
+	t.Helper()
+	if want != nil && (got.Epoch != want.Epoch || hexRoot(got.Root) != want.Root) {
+		t.Errorf("step %d: %s checkpoint %d %x, want %d %s", n, name, got.Epoch, got.Root, want.Epoch, want.Root)
+	}
+}
+
+func (want *votes) compare(t *testing.T, n int, name string, store *forkchoice.Store,
+	pick func(timeliness, available []forkchoice.PayloadVote) []forkchoice.PayloadVote) {
+	t.Helper()
+	if want == nil {
+		return
+	}
+	var root types.Root
+	if _, err := hex.Decode(root[:], []byte(strings.TrimPrefix(want.BlockRoot, "0x"))); err != nil {
+		t.Fatal(err)
+	}
+	var wantVotes []forkchoice.PayloadVote
+	for _, vote := range want.Votes {
+		switch {
+		case vote == nil:
+			wantVotes = append(wantVotes, forkchoice.NotVoted)
+		case *vote:
+			wantVotes = append(wantVotes, forkchoice.VotedYes)
+		default:
+			wantVotes = append(wantVotes, forkchoice.VotedNo)
+		}
+	}
+	if got := pick(store.PayloadVotes(root)); !slices.Equal(got, wantVotes) {
+		t.Errorf("step %d: %s votes %v, want %v", n, name, got, wantVotes)
+	}
+}
+
+func hexRoot(root types.Root) string { return "0x" + hex.EncodeToString(root[:]) }
+
+// readSSZ decodes the case's file of that name into v.
+func readSSZ(t *testing.T, config *types.Config, c Case, name string, v any) {
+	t.Helper()
+	if err := config.SSZ().UnmarshalSSZ(v, readSnappy(t, filepath.Join(c.Dir, name+".ssz_snappy"))); err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+}
