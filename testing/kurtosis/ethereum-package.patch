@@ -1,0 +1,564 @@
+diff --git a/src/cl/cl_launcher.star b/src/cl/cl_launcher.star
+index 085b7c0..2c32d90 100644
+--- a/src/cl/cl_launcher.star
++++ b/src/cl/cl_launcher.star
+@@ -10,6 +10,7 @@ consensoor = import_module("./consensoor/consensoor_launcher.star")
+ caplin = import_module("./caplin/caplin_launcher.star")
+ silver = import_module("./silver/silver_launcher.star")
+ ethlambda = import_module("./ethlambda/ethlambda_launcher.star")
++gean = import_module("./gean/gean_launcher.star")
+ 
+ cl_shared = import_module("./cl_shared.star")
+ constants = import_module("../package_io/constants.star")
+@@ -135,6 +136,15 @@ def launch(
+             "get_cl_context": ethlambda.get_cl_context,
+             "get_blobber_config": cl_shared.get_blobber_config,
+         },
++        constants.CL_TYPE.gean: {
++            "launcher": gean.new_gean_launcher(
++                el_cl_data,
++                jwt_file,
++            ),
++            "get_beacon_config": gean.get_beacon_config,
++            "get_cl_context": gean.get_cl_context,
++            "get_blobber_config": cl_shared.get_blobber_config_none,
++        },
+     }
+ 
+     all_snooper_el_engine_contexts = []
+diff --git a/src/cl/gean/gean_launcher.star b/src/cl/gean/gean_launcher.star
+new file mode 100644
+index 0000000..6602819
+--- /dev/null
++++ b/src/cl/gean/gean_launcher.star
+@@ -0,0 +1,268 @@
++shared_utils = import_module("../../shared_utils/shared_utils.star")
++cl_context = import_module("../../cl/cl_context.star")
++cl_node_ready_conditions = import_module("../../cl/cl_node_ready_conditions.star")
++cl_shared = import_module("../cl_shared.star")
++node_metrics = import_module("../../node_metrics_info.star")
++constants = import_module("../../package_io/constants.star")
++
++GEAN_BINARY_PATH = "/usr/local/bin/gean"
++
++BEACON_DATA_DIRPATH_ON_SERVICE_CONTAINER = "/data/gean/beacon-data"
++
++# Port nums
++BEACON_DISCOVERY_PORT_NUM = 9000
++BEACON_LIBP2P_PORT_NUM = 9001
++BEACON_HTTP_PORT_NUM = 5052
++BEACON_METRICS_PORT_NUM = 5054
++BEACON_METRICS_PATH = "/metrics"
++
++NUMBER_OF_CUSTODY_GROUPS = 128
++
++
++def get_beacon_config(
++    plan,
++    launcher,
++    beacon_service_name,
++    participant,
++    global_log_level,
++    bootnode_contexts,
++    el_context,
++    full_name,
++    node_keystore_files,
++    snooper_el_engine_context,
++    persistent,
++    tolerations,
++    node_selectors,
++    checkpoint_sync_enabled,
++    checkpoint_sync_url,
++    port_publisher,
++    participant_index,
++    network_params,
++    extra_files_artifacts,
++    backend,
++    tempo_otlp_grpc_url,
++    otel_otlp_grpc_url=None,
++    bootnode_enr_override=None,
++    cl_binary_artifact=None,
++):
++    # If snooper is enabled use the snooper engine context, otherwise use the execution client context
++    execution_engine_endpoint = cl_shared.get_execution_engine_endpoint(
++        participant, el_context, snooper_el_engine_context
++    )
++
++    public_ports = {}
++    public_ports_for_component = None
++    if port_publisher.cl_enabled:
++        public_ports_for_component = shared_utils.get_public_ports_for_component(
++            "cl", port_publisher, participant_index
++        )
++        public_ports = shared_utils.get_port_specs(
++            {
++                constants.TCP_DISCOVERY_PORT_ID: public_ports_for_component[4],
++                constants.UDP_DISCOVERY_PORT_ID: public_ports_for_component[0],
++                constants.QUIC_DISCOVERY_PORT_ID: public_ports_for_component[4],
++                constants.HTTP_PORT_ID: public_ports_for_component[1],
++                constants.METRICS_PORT_ID: public_ports_for_component[2],
++            }
++        )
++
++    discovery_port = (
++        public_ports_for_component[0]
++        if public_ports_for_component
++        else BEACON_DISCOVERY_PORT_NUM
++    )
++    libp2p_port = (
++        public_ports_for_component[4]
++        if public_ports_for_component
++        else BEACON_LIBP2P_PORT_NUM
++    )
++
++    used_port_assignments = {
++        constants.TCP_DISCOVERY_PORT_ID: libp2p_port,
++        constants.UDP_DISCOVERY_PORT_ID: discovery_port,
++        constants.QUIC_DISCOVERY_PORT_ID: libp2p_port,
++        constants.HTTP_PORT_ID: BEACON_HTTP_PORT_NUM,
++        constants.METRICS_PORT_ID: BEACON_METRICS_PORT_NUM,
++    }
++    # Disable port checks if skip_start is enabled
++    if participant.skip_start:
++        used_ports = shared_utils.get_port_specs(used_port_assignments, wait=None)
++    else:
++        used_ports = shared_utils.get_port_specs(used_port_assignments)
++
++    cmd = [
++        GEAN_BINARY_PATH,
++        "beacon",
++        "--network=" + constants.GENESIS_CONFIG_MOUNT_PATH_ON_CONTAINER,
++        "--data-dir=" + BEACON_DATA_DIRPATH_ON_SERVICE_CONTAINER,
++        "--http-address=0.0.0.0",
++        "--http-port={0}".format(BEACON_HTTP_PORT_NUM),
++        "--metrics-address=0.0.0.0",
++        "--metrics-port={0}".format(BEACON_METRICS_PORT_NUM),
++        "--port={0}".format(libp2p_port),
++        "--discovery-port={0}".format(discovery_port),
++        "--advertise-ip={0}".format(
++            "${K8S_POD_IP}"
++            if backend == "kubernetes"
++            else port_publisher.cl_nat_exit_ip
++        ),
++    ]
++
++    if el_context != None:
++        cmd.append("--execution-endpoint=" + execution_engine_endpoint)
++        cmd.append("--execution-jwt-secret=" + constants.JWT_MOUNT_PATH_ON_CONTAINER)
++
++    if participant.supernode:
++        cmd.append("--custody-group-count={0}".format(NUMBER_OF_CUSTODY_GROUPS))
++
++    if checkpoint_sync_enabled:
++        cmd.append("--checkpoint-sync-url=" + checkpoint_sync_url)
++
++    files = {
++        constants.GENESIS_DATA_MOUNTPOINT_ON_CLIENTS: launcher.el_cl_genesis_data.files_artifact_uuid,
++    }
++    if el_context != None:
++        files[constants.JWT_MOUNTPOINT_ON_CLIENTS] = launcher.jwt_file
++
++    # Add bootnode argument if set
++    cl_shared.append_bootnode_arg(
++        plan,
++        cmd,
++        "--bootnodes=",
++        launcher,
++        network_params,
++        bootnode_contexts,
++        bootnode_enr_override,
++    )
++
++    if len(participant.cl_extra_params) > 0:
++        # we do the list comprehension as the default participant.extra_params is a proto repeated string
++        cmd.extend([param for param in participant.cl_extra_params])
++
++    if persistent:
++        files[
++            BEACON_DATA_DIRPATH_ON_SERVICE_CONTAINER
++        ] = cl_shared.get_beacon_data_directory(
++            beacon_service_name,
++            participant,
++            network_params,
++            constants.CL_TYPE.gean,
++        )
++
++    # Add extra mounts - automatically handle file uploads
++    processed_mounts = shared_utils.process_extra_mounts(
++        plan, participant.cl_extra_mounts, extra_files_artifacts
++    )
++    for mount_path, artifact in processed_mounts.items():
++        files[mount_path] = artifact
++
++    setup_cmds = []
++
++    # Binary injection - mount custom binary directory if provided
++    if cl_binary_artifact != None:
++        files["/opt/bin"] = cl_binary_artifact.artifact
++        setup_cmds.append(
++            "cp /opt/bin/{0} {1}".format(
++                cl_binary_artifact.filename, GEAN_BINARY_PATH
++            )
++        )
++
++    cmd_str = " && ".join(setup_cmds + ["exec " + " ".join(cmd)])
++
++    env_vars = {}
++    env_vars.update(
++        shared_utils.with_otel_env_vars(
++            participant.cl_extra_env_vars,
++            otel_otlp_grpc_url,
++            beacon_service_name,
++        )
++    )
++
++    config_args = {
++        "image": participant.cl_image,
++        "ports": used_ports,
++        "public_ports": public_ports,
++        "publish_udp": port_publisher.cl_enabled,
++        "entrypoint": ["sh", "-c"],
++        "cmd": [cmd_str],
++        "files": files,
++        "env_vars": env_vars,
++        "private_ip_address_placeholder": constants.PRIVATE_IP_ADDRESS_PLACEHOLDER,
++        "labels": shared_utils.label_maker(
++            client=constants.CL_TYPE.gean,
++            client_type=constants.CLIENT_TYPES.cl,
++            image=participant.cl_image[-constants.MAX_LABEL_LENGTH :],
++            connected_client=el_context.client_name if el_context != None else "none",
++            extra_labels=participant.cl_extra_labels
++            | {constants.NODE_INDEX_LABEL_KEY: str(participant_index + 1)},
++            supernode=participant.supernode,
++        ),
++        "tolerations": tolerations,
++        "node_selectors": node_selectors,
++    }
++
++    if len(participant.cl_devices) > 0:
++        config_args["devices"] = participant.cl_devices
++    # Only add ready_conditions if not skipping start
++    if not participant.skip_start:
++        config_args["ready_conditions"] = cl_node_ready_conditions.get_ready_conditions(
++            constants.HTTP_PORT_ID
++        )
++
++    cl_shared.apply_resource_limits(config_args, participant)
++    return ServiceConfig(**config_args)
++
++
++def get_cl_context(
++    plan,
++    service_name,
++    service,
++    participant,
++    snooper_el_engine_context,
++    node_keystore_files,
++    node_selectors,
++):
++    beacon_http_port = service.ports[constants.HTTP_PORT_ID]
++    beacon_http_url = "http://{0}:{1}".format(service.name, beacon_http_port.number)
++
++    beacon_metrics_port = service.ports[constants.METRICS_PORT_ID]
++    beacon_metrics_url = "{0}:{1}".format(service.name, beacon_metrics_port.number)
++
++    (
++        beacon_node_enr,
++        beacon_multiaddr,
++        beacon_peer_id,
++    ) = cl_shared.get_beacon_node_identity(
++        plan,
++        service_name,
++        participant,
++    )
++
++    beacon_node_metrics_info = node_metrics.new_node_metrics_info(
++        service_name, BEACON_METRICS_PATH, beacon_metrics_url
++    )
++    nodes_metrics_info = [beacon_node_metrics_info]
++    return cl_context.new_cl_context(
++        client_name="gean",
++        enr=beacon_node_enr,
++        ip_addr=service.name,
++        http_port=beacon_http_port.number,
++        beacon_http_url=beacon_http_url,
++        cl_nodes_metrics_info=nodes_metrics_info,
++        beacon_service_name=service_name,
++        multiaddr=beacon_multiaddr,
++        peer_id=beacon_peer_id,
++        snooper_enabled=participant.snooper_enabled,
++        snooper_el_engine_context=snooper_el_engine_context,
++        validator_keystore_files_artifact_uuid=node_keystore_files.files_artifact_uuid
++        if node_keystore_files
++        else "",
++        supernode=participant.supernode,
++    )
++
++
++def new_gean_launcher(el_cl_genesis_data, jwt_file):
++    return struct(
++        el_cl_genesis_data=el_cl_genesis_data,
++        jwt_file=jwt_file,
++    )
+diff --git a/src/package_io/constants.star b/src/package_io/constants.star
+index d94b8c8..3f0ceee 100644
+--- a/src/package_io/constants.star
++++ b/src/package_io/constants.star
+@@ -22,6 +22,7 @@ CL_TYPE = struct(
+     caplin="caplin",
+     silver="silver",
+     ethlambda="ethlambda",
++    gean="gean",
+ )
+ 
+ VC_TYPE = struct(
+@@ -34,6 +35,7 @@ VC_TYPE = struct(
+     grandine="grandine",
+     consensoor="consensoor",
+     ethlambda="ethlambda",
++    gean="gean",
+     silver="silver",
+ )
+ 
+@@ -114,7 +116,7 @@ DEFAULT_DORA_PQ_IMAGE = "ethpandaops/dora:pq-orb"
+ DEFAULT_NETWORK_ID = "3151908"
+ DEFAULT_XMSS_KEY_COUNT = 65536
+ DEFAULT_XMSS_PUBKEY_URL = "https://pq-keys.ethpandaops.io/public/v3/kurtosis/65536"
+-DEFAULT_XMSS_LEAVES = "0:1048575"
++DEFAULT_XMSS_LEAVES = "0:65535"
+ DEFAULT_VRF_SLOTS = "0:1048575"
+ DEFAULT_XMSS_CACHE_URL = "https://pq-keys.ethpandaops.io/public/v3/kurtosis/65536/04b1a557269e5e1b-3151908-validator.xmss"
+ DEFAULT_VRF_STATE_URL = "https://pq-keys.ethpandaops.io/public/v3/kurtosis/65536/04b1a557269e5e1b-3151908-validator.vrf"
+@@ -247,6 +249,7 @@ VOLUME_SIZE = {
+         "lighthouse_volume_size": 500000,  # 500GB
+         "silver_volume_size": 500000,  # 500GB
+         "ethlambda_volume_size": 500000,  # 500GB
++        "gean_volume_size": 500000,  # 500GB
+         "teku_volume_size": 500000,  # 500GB
+         "nimbus_volume_size": 500000,  # 500GB
+         "lodestar_volume_size": 500000,  # 500GB
+@@ -266,6 +269,7 @@ VOLUME_SIZE = {
+         "lighthouse_volume_size": 150000,  # 150GB
+         "silver_volume_size": 150000,  # 150GB
+         "ethlambda_volume_size": 150000,  # 150GB
++        "gean_volume_size": 150000,  # 150GB
+         "teku_volume_size": 150000,  # 150GB
+         "nimbus_volume_size": 150000,  # 150GB
+         "lodestar_volume_size": 150000,  # 150GB
+@@ -285,6 +289,7 @@ VOLUME_SIZE = {
+         "lighthouse_volume_size": 100000,  # 100GB
+         "silver_volume_size": 100000,  # 100GB
+         "ethlambda_volume_size": 100000,  # 100GB
++        "gean_volume_size": 100000,  # 100GB
+         "teku_volume_size": 100000,  # 100GB
+         "nimbus_volume_size": 100000,  # 100GB
+         "lodestar_volume_size": 100000,  # 100GB
+@@ -304,6 +309,7 @@ VOLUME_SIZE = {
+         "lighthouse_volume_size": 1000,  # 1GB
+         "silver_volume_size": 1000,  # 1GB
+         "ethlambda_volume_size": 1000,  # 1GB
++        "gean_volume_size": 1000,  # 1GB
+         "teku_volume_size": 1000,  # 1GB
+         "nimbus_volume_size": 1000,  # 1GB
+         "lodestar_volume_size": 1000,  # 1GB
+@@ -323,6 +329,7 @@ VOLUME_SIZE = {
+         "lighthouse_volume_size": 1000,  # 1GB
+         "silver_volume_size": 1000,  # 1GB
+         "ethlambda_volume_size": 1000,  # 1GB
++        "gean_volume_size": 1000,  # 1GB
+         "teku_volume_size": 1000,  # 1GB
+         "nimbus_volume_size": 1000,  # 1GB
+         "lodestar_volume_size": 1000,  # 1GB
+@@ -342,6 +349,7 @@ VOLUME_SIZE = {
+         "lighthouse_volume_size": 100000,  # 100GB
+         "silver_volume_size": 100000,  # 100GB
+         "ethlambda_volume_size": 100000,  # 100GB
++        "gean_volume_size": 100000,  # 100GB
+         "teku_volume_size": 100000,  # 100GB
+         "nimbus_volume_size": 100000,  # 100GB
+         "lodestar_volume_size": 100000,  # 100GB
+diff --git a/src/package_io/input_parser.star b/src/package_io/input_parser.star
+index aba2597..6519fd0 100644
+--- a/src/package_io/input_parser.star
++++ b/src/package_io/input_parser.star
+@@ -28,6 +28,7 @@ DEFAULT_CL_IMAGES = {
+     "caplin": "ethpandaops/caplin:main",
+     "silver": "ethpandaops/silver:main",
+     "ethlambda": "ghcr.io/lambdaclass/ethlambda:unstable",
++    "gean": "ghcr.io/geanlabs/gean:unstable",
+ }
+ 
+ DEFAULT_CL_IMAGES_MINIMAL = {
+@@ -40,6 +41,7 @@ DEFAULT_CL_IMAGES_MINIMAL = {
+     "consensoor": "ethpandaops/consensoor:main",
+     "caplin": "ethpandaops/caplin:main",
+     "ethlambda": "ghcr.io/lambdaclass/ethlambda:unstable",
++    "gean": "ghcr.io/geanlabs/gean:unstable",
+ }
+ 
+ DEFAULT_VC_IMAGES = {
+@@ -52,6 +54,7 @@ DEFAULT_VC_IMAGES = {
+     "vero": "ghcr.io/serenita-org/vero:latest",
+     "consensoor": "ethpandaops/consensoor:main",
+     "ethlambda": "ghcr.io/lambdaclass/ethlambda:unstable",
++    "gean": "ghcr.io/geanlabs/gean:unstable",
+     "silver": "ethpandaops/silver:main",
+ }
+ 
+@@ -65,6 +68,7 @@ DEFAULT_VC_IMAGES_MINIMAL = {
+     "vero": "ghcr.io/serenita-org/vero:latest",
+     "consensoor": "ethpandaops/consensoor:main",
+     "ethlambda": "ghcr.io/lambdaclass/ethlambda:unstable",
++    "gean": "ghcr.io/geanlabs/gean:unstable",
+ }
+ 
+ DEFAULT_REMOTE_SIGNER_IMAGES = {
+diff --git a/src/vc/gean.star b/src/vc/gean.star
+new file mode 100644
+index 0000000..aead418
+--- /dev/null
++++ b/src/vc/gean.star
+@@ -0,0 +1,121 @@
++constants = import_module("../package_io/constants.star")
++shared_utils = import_module("../shared_utils/shared_utils.star")
++vc_shared = import_module("./vc_shared.star")
++
++GEAN_BINARY_PATH = "/usr/local/bin/gean"
++
++
++def get_config(
++    plan,
++    participant,
++    el_cl_genesis_data,
++    keymanager_file,
++    image,
++    service_name,
++    global_log_level,
++    beacon_http_urls,
++    cl_context,
++    remote_signer_context,
++    full_name,
++    node_keystore_files,
++    tolerations,
++    node_selectors,
++    keymanager_enabled,
++    network_params,
++    port_publisher,
++    vc_index,
++    extra_files_artifacts,
++    prysm_password_relative_filepath=None,
++    prysm_password_artifact_uuid=None,
++    tempo_otlp_grpc_url=None,
++    otel_otlp_grpc_url=None,
++    vc_binary_artifact=None,
++):
++    if keymanager_enabled:
++        fail("gean's validator client has no keymanager API")
++    if remote_signer_context != None:
++        fail("gean's validator client signs with its own keys only")
++
++    validator_keys_dirpath = shared_utils.path_join(
++        constants.VALIDATOR_KEYS_DIRPATH_ON_SERVICE_CONTAINER,
++        node_keystore_files.raw_keys_relative_dirpath,
++    )
++    validator_secrets_dirpath = shared_utils.path_join(
++        constants.VALIDATOR_KEYS_DIRPATH_ON_SERVICE_CONTAINER,
++        node_keystore_files.raw_secrets_relative_dirpath,
++    )
++
++    setup_cmds = []
++    cmd = [
++        GEAN_BINARY_PATH,
++        "validator",
++        "--network=" + constants.GENESIS_CONFIG_MOUNT_PATH_ON_CONTAINER,
++        "--data-dir=/data/gean/validator-data",
++        "--beacon-node=" + beacon_http_urls[0],
++        "--keys-dir=" + validator_keys_dirpath,
++        "--secrets-dir=" + validator_secrets_dirpath,
++        # The keys are made for this network.
++        "--new-keys",
++        "--xmss-leaves=" + constants.DEFAULT_XMSS_LEAVES,
++        "--vrf-slots=" + constants.DEFAULT_VRF_SLOTS,
++        "--metrics-address=0.0.0.0",
++        "--metrics-port={0}".format(vc_shared.VALIDATOR_CLIENT_METRICS_PORT_NUM),
++        "--fee-recipient=" + constants.VALIDATING_REWARDS_ACCOUNT,
++    ]
++
++    if network_params.gas_limit > 0:
++        cmd.append("--gas-limit={0}".format(network_params.gas_limit))
++
++    if len(participant.vc_extra_params) > 0:
++        cmd.extend([param for param in participant.vc_extra_params])
++
++    files = {
++        constants.GENESIS_DATA_MOUNTPOINT_ON_CLIENTS: el_cl_genesis_data.files_artifact_uuid,
++        constants.VALIDATOR_KEYS_DIRPATH_ON_SERVICE_CONTAINER: node_keystore_files.files_artifact_uuid,
++    }
++
++    public_ports, _ = vc_shared.get_public_ports(
++        port_publisher, vc_index, with_keymanager=False
++    )
++
++    ports = {}
++    ports.update(vc_shared.used_ports(network_params))
++
++    vc_shared.apply_extra_mounts(plan, participant, extra_files_artifacts, files)
++
++    # Binary injection - mount custom binary directory if provided
++    if vc_binary_artifact != None:
++        files["/opt/bin"] = vc_binary_artifact.artifact
++        setup_cmds.append(
++            "cp /opt/bin/{0} {1}".format(
++                vc_binary_artifact.filename, GEAN_BINARY_PATH
++            )
++        )
++
++    env_vars = {}
++    env_vars.update(
++        shared_utils.with_otel_env_vars(
++            participant.vc_extra_env_vars,
++            otel_otlp_grpc_url,
++            full_name,
++        )
++    )
++
++    config_args = {
++        "image": image,
++        "ports": ports,
++        "public_ports": public_ports,
++        "publish_udp": port_publisher.vc_enabled,
++        "entrypoint": ["sh", "-c"],
++        "cmd": [" && ".join(setup_cmds + ["exec " + " ".join(cmd)])],
++        "files": files,
++        "env_vars": env_vars,
++        "labels": vc_shared.get_labels(
++            constants.VC_TYPE.gean, participant, image, cl_context, vc_index
++        ),
++        "tolerations": tolerations,
++        "node_selectors": node_selectors,
++    }
++
++    vc_shared.apply_resource_limits(config_args, participant)
++    return ServiceConfig(**config_args)
+diff --git a/src/vc/vc_launcher.star b/src/vc/vc_launcher.star
+index f90eb48..2a0f644 100644
+--- a/src/vc/vc_launcher.star
++++ b/src/vc/vc_launcher.star
+@@ -11,6 +11,7 @@ prysm = import_module("./prysm.star")
+ teku = import_module("./teku.star")
+ vero = import_module("./vero.star")
+ ethlambda = import_module("./ethlambda.star")
++gean = import_module("./gean.star")
+ silver = import_module("./silver.star")
+ vc_shared = import_module("./vc_shared.star")
+ 
+@@ -68,6 +69,9 @@ def get_vc_config(
+         constants.VC_TYPE.ethlambda: {
+             "get_config": ethlambda.get_config,
+         },
++        constants.VC_TYPE.gean: {
++            "get_config": gean.get_config,
++        },
+         constants.VC_TYPE.silver: {
+             "get_config": silver.get_config,
+         },

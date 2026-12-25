@@ -3,6 +3,7 @@ package validator
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -53,7 +54,7 @@ func TestValidatorsFinalize(t *testing.T) {
 	cfg := Config{
 		NetworkDir: dir, DataDir: filepath.Join(dir, "data"), KeysDir: filepath.Join(dir, "keys"), SecretsDir: filepath.Join(dir, "secrets"),
 		Leaves: keys.Range{Last: 255}, Slots: keys.Range{Last: 255}, NewKeys: true, FeeRecipient: types.ExecutionAddress{5}, GasLimit: 50_000_000,
-		Graffiti: [32]byte{'g'},
+		Graffiti: [32]byte{'g'}, MetricsAddress: "127.0.0.1:38064",
 	}
 	blocks := testchain.NewWith(t, func(index int) (izar.XMSSPubkey, izar.VRFRoot) {
 		return testkeys.Write(t, cfg.KeysDir, cfg.SecretsDir, [32]byte{byte(index)}, cfg.Leaves.Last, cfg.Slots.Last)
@@ -158,6 +159,16 @@ func TestValidatorsFinalize(t *testing.T) {
 		t.Errorf("payload for %x with gas limit %d", last.SuggestedFeeRecipient, last.TargetGasLimit)
 	}
 
+	response, err := http.Get("http://" + cfg.MetricsAddress + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close() //nolint:errcheck // It is only read.
+	metrics, err := io.ReadAll(response.Body)
+	if err != nil || !strings.Contains(string(metrics), `gean_validator_signed_total{message="block"} `) || !strings.Contains(string(metrics), "gean_validator_keys 64") {
+		t.Errorf("metrics: %v\n%s", err, metrics)
+	}
+
 	stopClient()
 	if err := <-done; err != nil {
 		t.Errorf("the client ended: %v", err)
@@ -193,7 +204,7 @@ func TestChecksTheNode(t *testing.T) {
 	key := &keys.Key{PublicKey: xmss.PublicKey{1}, VRF: proofs}
 	name := hexString(key.PublicKey[:])
 	cl := &client{
-		Config: Config{Clock: clock.Real{}}, config: c, node: node, keys: map[string]*keys.Key{name: key},
+		Config: Config{Clock: clock.Real{}}, metrics: newMetrics(), config: c, node: node, keys: map[string]*keys.Key{name: key},
 		byIndex: map[types.ValidatorIndex]*keys.Key{}, cannotPropose: map[types.ValidatorIndex]bool{},
 	}
 
