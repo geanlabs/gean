@@ -16,7 +16,10 @@ import (
 const usage = `Usage: gean <command> [flags]
 
 Commands:
-  beacon    follow a beacon chain
+  beacon                      follow a beacon chain
+  validator                   propose and attest with keys, through a beacon node
+  validator export-history    write what the keys have signed to a file, to move them
+  validator import-history    add what the keys have signed from a file
 
 gean <command> --help lists the flags of a command.
 `
@@ -47,6 +50,8 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 			return 1
 		}
 		return 0
+	case "validator":
+		return runValidator(ctx, args[1:], stdout, stderr)
 	}
 	fmt.Fprintf(stderr, "unknown command %q\n\n%s", args[0], usage)
 	return 2
@@ -83,20 +88,12 @@ func parseBeacon(args []string, stderr io.Writer) (*node.Config, error) {
 		return nil, err
 	}
 
-	fail := func(format string, args ...any) (*node.Config, error) {
-		fmt.Fprintf(stderr, format+"\n", args...)
-		return nil, errUsage
-	}
-	if flags.NArg() > 0 {
-		return fail("unexpected argument %q", flags.Arg(0))
-	}
-	for _, required := range []string{"network", "data-dir", "execution-endpoint", "execution-jwt-secret"} {
-		if flags.Lookup(required).Value.String() == "" {
-			return fail("--%s is required", required)
-		}
+	if err := checkFlags(flags, stderr, "network", "data-dir", "execution-endpoint", "execution-jwt-secret"); err != nil {
+		return nil, err
 	}
 	if cfg.Port == cfg.DiscoveryPort && cfg.Port != 0 {
-		return fail("--port and --discovery-port are both %d", cfg.Port)
+		fmt.Fprintf(stderr, "--port and --discovery-port are both %d\n", cfg.Port)
+		return nil, errUsage
 	}
 	if *apiPort != 0 {
 		cfg.APIAddress = net.JoinHostPort(*apiAddress, strconv.Itoa(*apiPort))

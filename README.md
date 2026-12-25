@@ -7,7 +7,7 @@
 ## Overview
 
 gean is an Ethereum consensus client written in Go, becoming a client for the post-quantum beacon
-chain. It follows the chain, and has no validators yet.
+chain. It follows the chain, and proposes and attests with validators.
 
 ## Building
 
@@ -47,6 +47,18 @@ bin/gean beacon --network ./network --data-dir ./data \
 
 It serves the [Beacon API](https://github.com/ethereum/beacon-APIs) on port 5052 and metrics on 5054, both
 to the local machine only. `gean beacon --help` lists the flags, among them `--checkpoint-sync-url`.
+
+To propose and attest, run a validator client next to it. It reads keystores as
+[eth2-val-tools](https://github.com/protolambda/eth2-val-tools) writes them:
+
+```sh
+bin/gean validator --network ./network --data-dir ./validator --keys-dir ./keys --secrets-dir ./secrets \
+  --fee-recipient 0x... --new-keys
+```
+
+The data directory has the history of what the keys signed. A key that signs without its history can be slashed,
+and its signatures forged. So `--new-keys` is only for keys that never signed anywhere, and keys that move take
+their history along, with `gean validator export-history` and `import-history`.
 
 ## Contact
 

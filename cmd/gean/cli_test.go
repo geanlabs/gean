@@ -2,14 +2,21 @@ package main
 
 import (
 	"bytes"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/geanlabs/gean/internal/crypto/keys"
 	"github.com/geanlabs/gean/internal/node"
+	"github.com/geanlabs/gean/internal/validator"
 )
 
 var required = []string{"beacon", "--network", "net", "--data-dir", "data", "--execution-endpoint", "http://el:8551", "--execution-jwt-secret", "jwt"}
+
+var requiredValidator = []string{
+	"validator", "--network", "net", "--data-dir", "data", "--keys-dir", "keys", "--secrets-dir", "secrets", "--fee-recipient", "0x0505050505050505050505050505050505050505",
+}
 
 func TestRunCommand(t *testing.T) {
 	tests := []struct {
@@ -29,6 +36,14 @@ func TestRunCommand(t *testing.T) {
 		{"stray argument", append(required[:len(required):len(required)], "stray"), 2, "", `unexpected argument "stray"`},
 		{"one port for two", append(required[:len(required):len(required)], "--port", "9001"), 2, "", "are both 9001"},
 		{"bad IP", append(required[:len(required):len(required)], "--advertise-ip", "here"), 2, "", "not an IP"},
+		{"validator help", []string{"validator", "--help"}, 0, "", "-new-keys"},
+		{"validator without an address", requiredValidator[:9], 2, "", "--fee-recipient is required"},
+		{"bad address", append(requiredValidator[:10:10], "0x05"), 2, "", "is not an address"},
+		{"bad leaves", append(requiredValidator[:len(requiredValidator):len(requiredValidator)], "--xmss-leaves", "5"), 2, "", "-xmss-leaves"},
+		{"long graffiti", append(requiredValidator[:len(requiredValidator):len(requiredValidator)], "--graffiti", strings.Repeat("g", 33)), 2, "", "33 bytes"},
+		{"history help", []string{"validator", "export-history", "--help"}, 0, "", "-file"},
+		{"no history file", []string{"validator", "import-history", "--data-dir", "data"}, 2, "", "--file is required"},
+		{"no history", []string{"validator", "export-history", "--data-dir", t.TempDir(), "--file", filepath.Join(t.TempDir(), "out")}, 1, "", "gean validator export-history: "},
 		{"no network", required, 1, "", "gean beacon: network files: "},
 	}
 	for _, tt := range tests {
@@ -54,6 +69,19 @@ func TestParseBeacon(t *testing.T) {
 		NetworkDir: "net", DataDir: "data", ExecutionURL: "http://el:8551", JWTSecretFile: "jwt",
 		Port: 9000, DiscoveryPort: 9001, Bootnodes: []string{"a", "b", "c"}, APIAddress: "127.0.0.1:5052",
 	}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("%+v, %v, want %+v", got, err, want)
+	}
+}
+
+func TestParseValidator(t *testing.T) {
+	args := append(requiredValidator[1:len(requiredValidator):len(requiredValidator)], "--graffiti", "gean", "--vrf-slots", "8:15")
+	got, err := parseValidator("gean validator", args, t.Output())
+	want := &validator.Config{
+		NetworkDir: "net", DataDir: "data", KeysDir: "keys", SecretsDir: "secrets", BeaconNode: "http://127.0.0.1:5052",
+		Leaves: keys.Range{Last: 1048575}, Slots: keys.Range{First: 8, Last: 15}, GasLimit: 60_000_000, Graffiti: [32]byte{'g', 'e', 'a', 'n'},
+	}
+	copy(want.FeeRecipient[:], bytes.Repeat([]byte{5}, 20))
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("%+v, %v, want %+v", got, err, want)
 	}

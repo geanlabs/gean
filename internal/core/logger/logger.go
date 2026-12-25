@@ -14,12 +14,13 @@ var (
 )
 
 const (
-	Node    = "node"
-	Chain   = "chain"
-	Sync    = "sync"
-	API     = "api"
-	Gossip  = "gossip"
-	Network = "network"
+	Node      = "node"
+	Chain     = "chain"
+	Sync      = "sync"
+	API       = "api"
+	Validator = "validator"
+	Gossip    = "gossip"
+	Network   = "network"
 )
 
 func timestamp() string {

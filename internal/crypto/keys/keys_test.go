@@ -1,13 +1,8 @@
 package keys
 
 import (
-	"crypto/aes"
-	"crypto/cipher"
-	"crypto/pbkdf2"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +10,7 @@ import (
 
 	"github.com/geanlabs/gean/internal/core/crypto/xmss"
 	"github.com/geanlabs/gean/internal/crypto/vrf"
+	"github.com/geanlabs/gean/testing/testkeys"
 )
 
 func bytes32(t *testing.T, text string) [32]byte {
@@ -85,51 +81,6 @@ func TestSeeds(t *testing.T) {
 	}
 }
 
-// writeKey writes the keystore of an account over a range of leaves, and returns its public key.
-func writeKey(t *testing.T, o Options, account [32]byte) xmss.PublicKey {
-	t.Helper()
-	xmssSeed, _, err := seeds(account)
-	if err != nil {
-		t.Fatal(err)
-	}
-	key, err := xmss.SecretKeyFromSeed(xmssSeed, o.Leaves.First, o.Leaves.Last)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer key.Close()
-	publicKey, err := key.PublicKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	derived, err := pbkdf2.Key(sha256.New, "secret", []byte{1}, 1, 64)
-	if err != nil {
-		t.Fatal(err)
-	}
-	block, err := aes.NewCipher(derived[:32])
-	if err != nil {
-		t.Fatal(err)
-	}
-	var encrypted [32]byte
-	cipher.NewCTR(block, make([]byte, 16)).XORKeyStream(encrypted[:], account[:])
-	checksum := sha256.Sum256(append(derived[32:64:64], encrypted[:]...))
-	text := fmt.Sprintf(`{"crypto":{"kdf":{"function":"pbkdf2","params":{"dklen":64,"c":1,"prf":"hmac-sha256","salt":"01"}},
-		"checksum":{"function":"sha256","message":"%x"},"cipher":{"function":"aes-256-ctr","params":{"iv":"%032x"},"message":"%x"}},
-		"scheme":"leanxmss","pubkey":"%x","version":5}`, checksum, 0, encrypted, publicKey)
-	name := fmt.Sprintf("0x%x", publicKey)
-	for path, content := range map[string]string{
-		filepath.Join(o.KeysDir, name, "voting-keystore.json"): text,
-		filepath.Join(o.SecretsDir, name):                      "secret\n",
-	} {
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return publicKey
-}
-
 func TestLoad(t *testing.T) {
 	dir := t.TempDir()
 	o := Options{
@@ -139,7 +90,11 @@ func TestLoad(t *testing.T) {
 	if _, err := Load(t.Context(), o); err == nil {
 		t.Error("loaded no keys, want an error")
 	}
-	want := map[xmss.PublicKey]bool{writeKey(t, o, [32]byte{1}): true, writeKey(t, o, [32]byte{2}): true}
+	want := map[xmss.PublicKey]bool{}
+	for account := range 2 {
+		publicKey, _ := testkeys.Write(t, o.KeysDir, o.SecretsDir, [32]byte{byte(account)}, o.Leaves.Last, o.Slots.Last)
+		want[publicKey] = true
+	}
 
 	check := func(when string) {
 		t.Helper()
