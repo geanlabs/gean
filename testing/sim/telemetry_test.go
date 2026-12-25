@@ -59,11 +59,28 @@ func TestTelemetry(t *testing.T) {
 			t.Fatalf("%s: status %d", path, response.StatusCode)
 		}
 	}
-	for _, block := range blocks {
+	// The next message waits for the last one, as the other node would also ask for what a message lacks.
+	imported := func(kind string, slot int) {
+		t.Helper()
+		nodes := map[any]bool{}
+		for end := time.Now().Add(30 * time.Second); len(nodes) < 2; time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("%d nodes imported the %s of slot %d", len(nodes), kind, slot)
+			}
+			for _, record := range c.Records("eth.cl.object_stage") {
+				if record.At("data.object.kind") == kind && record.At("data.object.slot") == int64(slot) && record.At("data.stage") == "import" {
+					nodes[record["process_id"]] = true
+				}
+			}
+		}
+	}
+	for i, block := range blocks {
 		post("/eth/v2/beacon/blocks", nil, block.Signed)
+		imported("beacon_block", i+1)
 		post("/eth/v1/beacon/execution_payload_envelopes", map[string]string{"Eth-Blob-Data-Included": "true"}, &izar.SignedExecutionPayloadEnvelopeContents{
 			SignedExecutionPayloadEnvelope: block.Envelope,
 		})
+		imported("execution_payload_envelope", i+1)
 	}
 	waitForMetric(t, b.MetricsAddress, "beacon_head_slot 3")
 	votes := chain.SingleVotes(blocks[2], 3)
@@ -121,14 +138,8 @@ func TestTelemetry(t *testing.T) {
 		for kind, stages := range map[string]string{"beacon_block": "import", "execution_payload_envelope": "data_availability execution import"} {
 			slot := i + 1
 			sent, checked := of("eth.cl.object_publication", kind, slot, true), of("eth.cl.object_processed", kind, slot, false)
-			if len(sent) != 1 || len(checked) == 0 {
+			if len(sent) != 1 || len(checked) != 1 {
 				t.Fatalf("%s of slot %d: %d publications and %d attempts", kind, slot, len(sent), len(checked))
-			}
-			// What overtakes the block that it needs is checked again.
-			for ; len(checked) > 1; checked = checked[1:] {
-				if checked[0].At("data.outcome") != "deferred" || checked[0].At("data.receipt.id") != checked[1].At("data.receipt.id") {
-					t.Errorf("attempt %v before %v", checked[0], checked[1])
-				}
 			}
 			if sent[0].At("data.result.outcome") != "accepted" || sent[0].At("data.object.beacon_block_root") != root ||
 				sent[0].At("data.role") != "api_submission" {
