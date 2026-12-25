@@ -3,10 +3,27 @@
 # prep-commit skill. The skill records the change it prepared in .git/prep-commit-done.
 input=$(cat)
 case $input in *commit*) ;; *) exit 0 ;; esac
-printf '%s' "$input" | jq -r '.tool_input.command' |
+command=$(printf '%s' "$input" | jq -r '.tool_input.command')
+printf '%s' "$command" |
 	grep -Eq '(^|[;&|(]|[[:space:]])git([[:space:]]+-[cC][[:space:]]+[^[:space:]]+)*[[:space:]]+commit([[:space:]]|$)' || exit 0
 
-cd "$(dirname "$0")/../.." || exit 0
+# The commit may be in another worktree than this hook: one that the command names or goes to, or
+# else the one that it runs in.
+cwd=$(printf '%s' "$input" | jq -r '.cwd // empty')
+cd "${cwd:-$(dirname "$0")}" || exit 0
+target=$(printf '%s' "$command" | sed -nE 's/.*git[[:space:]]+(-c[[:space:]]+[^[:space:]]+[[:space:]]+)*-C[[:space:]]+([^[:space:]]+).*[[:space:]]commit.*/\2/p' | tail -n 1)
+[ -n "$target" ] || target=$(printf '%s' "$command" | sed -nE 's/^[[:space:]]*cd[[:space:]]+([^[:space:];&]+).*/\1/p' | head -n 1)
+target=$(printf '%s' "$target" | tr -d "\"'")
+[ -z "$target" ] || cd "$target" 2>/dev/null || exit 0
+cd "$(git rev-parse --show-toplevel 2>/dev/null)" 2>/dev/null || exit 0
+[ -x .agents/skills/prep-commit/change-id.sh ] || exit 0 # It is another repository.
+
+# The skill prepares the files as they are, so what is staged has to be the same.
+if git status --porcelain -- . ':!*.md' | grep -q '^[MTARCD][MTD]'; then
+	echo "Some staged files differ from the working copy, which is what the prep-commit skill checks. Stage them again, then commit." >&2
+	exit 2
+fi
+
 id=$(.agents/skills/prep-commit/change-id.sh) || exit 0
 [ "$id" = "$(git rev-parse 'HEAD^{tree}')" ] && exit 0
 [ "$(cat "$(git rev-parse --git-dir)/prep-commit-done" 2>/dev/null)" = "$id" ] && exit 0
