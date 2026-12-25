@@ -23,11 +23,11 @@ type epochDuties struct {
 	dependentRoot types.Root
 }
 
-// duties returns what is known of an epoch, or nil.
+// duties returns what is known of an epoch, for the validators that may sign, or nil.
 func (c *client) duties(epoch types.Epoch) *epochDuties {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.known[epoch]
+	return c.withoutWatched(c.known[epoch])
 }
 
 func (c *client) key(validator types.ValidatorIndex) *keys.Key {
@@ -51,6 +51,7 @@ func (c *client) refresh(ctx context.Context, slot types.Slot) error {
 		indices = append(indices, text)
 		prepare = append(prepare, map[string]string{"validator_index": text, "fee_recipient": hexString(c.FeeRecipient[:])})
 	}
+	before := c.known
 	c.mu.Unlock()
 	if len(indices) == 0 {
 		return nil
@@ -63,16 +64,20 @@ func (c *client) refresh(ctx context.Context, slot types.Slot) error {
 		if err != nil {
 			errs = append(errs, fmt.Errorf("duties of epoch %d: %w", e, err))
 			// What was known is more likely right than not.
-			duties = c.duties(e)
+			duties = before[e]
 		}
 		if duties != nil {
 			known[e] = duties
-			c.telemetry.Scheduled(c.currentSlot(), e, duties.proposers)
 		}
 	}
 	c.mu.Lock()
 	c.known = known
 	c.mu.Unlock()
+	for _, e := range []types.Epoch{epoch, epoch + 1} {
+		if duties := c.duties(e); duties != nil {
+			c.telemetry.Scheduled(c.currentSlot(), e, duties.proposers)
+		}
+	}
 	if err := c.node.json(ctx, "POST", "/eth/v1/validator/prepare_beacon_proposer", prepare, nil); err != nil {
 		errs = append(errs, err)
 	}
@@ -123,6 +128,7 @@ func (c *client) findValidators(ctx context.Context, epoch types.Epoch) error {
 			c.cannotPropose[v.Index] = true
 		}
 		c.byIndex[v.Index] = key
+		c.watchNew(v.Index, epoch)
 	}
 	c.searched = &epoch
 	logger.Info(logger.Validator, "%d of %d keys are of validators", len(c.byIndex), len(c.keys))

@@ -43,10 +43,12 @@ type Config struct {
 	NewKeys bool
 	// FirstUnusedLeaf is a leaf before which no key signs, or 0 if new keys signed nothing but their registration.
 	FirstUnusedLeaf uint64
-	FeeRecipient    types.ExecutionAddress
-	GasLimit        uint64
-	Graffiti        [32]byte
-	Bids            BidTerms
+	// Doppelganger has validators sign only once no other client was seen with them.
+	Doppelganger bool
+	FeeRecipient types.ExecutionAddress
+	GasLimit     uint64
+	Graffiti     [32]byte
+	Bids         BidTerms
 	// MetricsAddress is where to serve metrics, or empty.
 	MetricsAddress string
 	// Telemetry is what to send to an OpenTelemetry collector, which the environment names, and Version names this program there.
@@ -94,6 +96,10 @@ type client struct {
 	// cannotPropose has the validators whose VRF key is not the registered one.
 	cannotPropose map[types.ValidatorIndex]bool
 	known         map[types.Epoch]*epochDuties
+	// watched has the validators that may not sign yet.
+	watched map[types.ValidatorIndex]*watch
+	// looked is the last slot in which the node was asked for them.
+	looked types.Slot
 	// changed is closed and replaced with each event, of which seen has the latest slot by topic.
 	changed chan struct{}
 	seen    map[string]types.Slot
@@ -113,7 +119,7 @@ func Run(ctx context.Context, cfg Config) (err error) {
 	}
 	c := &client{
 		Config: cfg, keys: map[string]*keys.Key{}, byIndex: map[types.ValidatorIndex]*keys.Key{}, cannotPropose: map[types.ValidatorIndex]bool{},
-		changed: make(chan struct{}), seen: map[string]types.Slot{},
+		changed: make(chan struct{}), seen: map[string]types.Slot{}, watched: map[types.ValidatorIndex]*watch{},
 	}
 	if c.config, err = types.ParseConfig(text); err != nil {
 		return err
@@ -177,8 +183,7 @@ func Run(ctx context.Context, cfg Config) (err error) {
 	defer func() { err = errors.Join(err, c.signer.Close()) }()
 	c.metrics.serveKeys(c.signer, len(loaded))
 	logger.Info(logger.Validator, "%d keys are ready", len(loaded))
-	c.run(ctx)
-	return nil
+	return c.run(ctx)
 }
 
 // waitForGenesis returns the genesis validators root, once the node answers.
@@ -203,11 +208,20 @@ func (c *client) waitForGenesis(ctx context.Context) (types.Root, error) {
 	}
 }
 
-// run does the duties of each slot.
-func (c *client) run(ctx context.Context) {
+// run does the duties of each slot, until ctx is done or another client is seen with the validators.
+func (c *client) run(ctx context.Context) error {
 	var group lifecycle.Group
 	defer group.Close()
+	ctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
 	group.Go(func() { c.follow(ctx) })
+	if c.Doppelganger {
+		group.Go(func() {
+			if err := c.watchOthers(ctx); err != nil {
+				stop(err)
+			}
+		})
+	}
 	next := c.currentSlot()
 	if clock.UnixMilli(c.Clock) >= c.genesisMs {
 		// What is left of this slot may be too short.
@@ -257,6 +271,10 @@ func (c *client) run(ctx context.Context) {
 			})
 		}
 	}
+	if err := context.Cause(ctx); errors.Is(err, ErrDoppelganger) {
+		return err
+	}
+	return nil
 }
 
 // propose makes and publishes the block of a slot, if it is the turn of one of the validators, and then its payload.

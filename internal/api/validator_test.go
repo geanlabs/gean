@@ -363,15 +363,36 @@ func TestBlockContentsSSZ(t *testing.T) {
 	}
 }
 
-// It is epoch 5, and a validator that votes is live in it.
+// A validator that votes in an epoch is live in it.
 func TestLiveness(t *testing.T) {
 	f := newFixture(t)
 	vote := f.chain.SingleVotes(f.blocks[40], 42)[0]
 	if code, got := f.get("POST", "/eth/v2/beacon/pool/attestations", "["+toJSON(t, vote)+"]"); code != 200 {
 		t.Fatalf("vote: status %d, %v", code, got)
 	}
-	other := (vote.AttesterIndex + 1) % 64
-	code, got := f.get("POST", "/eth/v1/validator/liveness/5", fmt.Sprintf(`["%d","%d"]`, other, vote.AttesterIndex))
+	// The node started in epoch 5, so it may have missed messages of those that it did not see.
+	other := types.ValidatorIndex(0)
+	for ; other < 64; other++ {
+		if code, _ := f.get("POST", "/eth/v1/validator/liveness/5", fmt.Sprintf(`["%d"]`, other)); code == 503 {
+			break
+		} else if code != 200 {
+			t.Fatalf("validator %d: status %d", other, code)
+		}
+	}
+	if other == 64 {
+		t.Fatal("all validators are live")
+	}
+	both := fmt.Sprintf(`["%d","%d"]`, other, vote.AttesterIndex)
+	if code, got := f.get("POST", "/eth/v1/validator/liveness/5", both); code != 503 {
+		t.Errorf("one that was seen and one that was not: status %d, %v", code, got)
+	}
+	// The node is up for all of epoch 6.
+	f.clock.Advance(5 * time.Duration(f.config.SlotDurationMs) * time.Millisecond)
+	vote.Data.Slot, vote.Data.Target.Epoch = 48, 6
+	if err := f.node.Do(t.Context(), func(*validate.Checker) { f.node.Receive("", vote) }); err != nil {
+		t.Fatal(err)
+	}
+	code, got := f.get("POST", "/eth/v1/validator/liveness/6", both)
 	if code != 200 {
 		t.Fatalf("status %d, %v", code, got)
 	}
@@ -384,14 +405,14 @@ func TestLiveness(t *testing.T) {
 			t.Errorf("%v, want live %t", entry, live)
 		}
 	}
-	for _, epoch := range []string{"3", "6", "x"} {
+	for _, epoch := range []string{"4", "7", "x"} {
 		if code, _ := f.get("POST", "/eth/v1/validator/liveness/"+epoch, `["1"]`); code != 400 {
 			t.Errorf("epoch %s: status %d, want 400", epoch, code)
 		}
 	}
 	// A validator client may start a validator that it is told is not live.
 	f.behind = true
-	if code, _ := f.get("POST", "/eth/v1/validator/liveness/5", `["1"]`); code != 503 {
+	if code, _ := f.get("POST", "/eth/v1/validator/liveness/6", `["1"]`); code != 503 {
 		t.Errorf("while syncing: status %d, want 503", code)
 	}
 }

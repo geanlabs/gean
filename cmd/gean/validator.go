@@ -72,6 +72,7 @@ func parseValidator(name string, args []string, stderr io.Writer) (*validator.Co
 		}
 		return err
 	})
+	flags.BoolVar(&cfg.Doppelganger, "enable-doppelganger-protection", false, "have a validator sign nothing until the node has seen no other client run it for an epoch in which it had to vote, and stop if it sees one. This takes two epochs or more, except in the first epoch of a chain, when validators sign at once")
 	flags.Uint64Var(&cfg.GasLimit, "gas-limit", 60_000_000, "gas limit to ask for in payloads")
 	flags.Uint64Var(&cfg.Bids.Boost, "builder-boost-factor", 100, "`percentage` of a builder's bid to compare with the value of the node's own payload. With 0, a builder's payload is taken only if the node has none")
 	flags.Uint64Var((*uint64)(&cfg.Bids.Min), "builder-min-bid", 0, "least `gwei` that a builder has to pay for its payload to be taken")
