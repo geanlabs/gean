@@ -114,7 +114,14 @@ func (i *Importer) OnBlock(signed *izar.SignedBeaconBlock) error {
 		}
 		return err
 	}
-	post := state.Copy(i.states[block.ParentRoot])
+	parent := i.states[block.ParentRoot]
+	if block.Slot <= parent.Slot {
+		return fmt.Errorf("block of slot %d on a block of slot %d", block.Slot, parent.Slot)
+	}
+	if err := transition.VerifyProposer(i.config, parent, signed, i.verify); err != nil {
+		return err
+	}
+	post := state.Copy(parent)
 	if err := transition.StateTransition(i.config, post, signed, i.verify); err != nil {
 		return err
 	}
@@ -161,23 +168,44 @@ func (i *Importer) OnAttestation(attestation *izar.Attestation) error {
 	return i.onAttestation(attestation, false, i.verify)
 }
 
+// committeeState returns a state that has the committees of an attestation's target epoch, which are
+// settled when the epoch before it starts. The attested block's own state serves unless the block is
+// older than that, so an attestation, whose signatures are yet to be checked, rarely has a state
+// advanced for it, and never for a block that no chain has as its checkpoint.
+func (i *Importer) committeeState(data *izar.AttestationData) (*izar.BeaconState, error) {
+	s, ok := i.states[data.BeaconBlockRoot]
+	if !ok {
+		return nil, fmt.Errorf("no state for attested block %x", data.BeaconBlockRoot)
+	}
+	if transition.ComputeEpochAtSlot(i.config, s.Slot)+1 >= data.Target.Epoch {
+		return s, nil
+	}
+	if !i.forkChoice.CouldBeCheckpoint(data.Target) {
+		return nil, fmt.Errorf("attestation target %x is no chain's checkpoint of epoch %d", data.Target.Root, data.Target.Epoch)
+	}
+	return i.checkpointState(data.Target)
+}
+
 // onAttestation skips the signatures if verify is nil.
 func (i *Importer) onAttestation(attestation *izar.Attestation, fromBlock bool, verify transition.SignatureVerifier) error {
 	if err := i.forkChoice.CheckAttestation(&attestation.Data, fromBlock); err != nil {
 		return err
 	}
-	target, err := i.checkpointState(attestation.Data.Target)
+	if len(attestation.Signature) == 0 {
+		return errors.New("attestation has no signature")
+	}
+	s, err := i.committeeState(&attestation.Data)
 	if err != nil {
 		return err
 	}
-	attesters, err := transition.GetAttestingIndices(i.config, target, attestation)
+	attesters, err := transition.GetAttestingIndices(i.config, s, attestation)
 	if err != nil {
 		return err
 	}
 	indexed := &izar.IndexedAttestation{
 		AttestingIndices: attesters, Data: attestation.Data, Signature: attestation.Signature,
 	}
-	if err := i.verifyIndexedAttestation(target, indexed, verify); err != nil {
+	if err := i.verifyIndexedAttestation(s, indexed, verify); err != nil {
 		return err
 	}
 	return i.forkChoice.OnAttestation(&attestation.Data, attesters)
@@ -231,6 +259,9 @@ func (i *Importer) OnExecutionPayloadEnvelope(signed *izar.SignedExecutionPayloa
 	if !ok {
 		return fmt.Errorf("envelope: %w %x", forkchoice.ErrUnknownBlock, root)
 	}
+	if i.forkChoice.PayloadVerified(root) {
+		return nil
+	}
 	if err := transition.VerifyExecutionPayloadEnvelope(i.config, s, signed, i.verify); err != nil {
 		return err
 	}
@@ -271,9 +302,10 @@ func (i *Importer) prune() {
 	for _, root := range i.forkChoice.Prune() {
 		delete(i.states, root)
 	}
-	finalized := i.forkChoice.Finalized().Epoch
+	// Votes no longer come for a target before the previous epoch.
+	epoch := transition.ComputeEpochAtSlot(i.config, i.forkChoice.CurrentSlot())
 	for checkpoint := range i.checkpointStates {
-		if checkpoint.Epoch < finalized {
+		if checkpoint.Epoch+1 < epoch && checkpoint != i.forkChoice.Justified() {
 			delete(i.checkpointStates, checkpoint)
 		}
 	}

@@ -1,6 +1,7 @@
 package forkchoice
 
 import (
+	"errors"
 	"slices"
 	"testing"
 
@@ -222,5 +223,87 @@ func TestPrune(t *testing.T) {
 	s.vote(t, 3, child, 0)
 	if got := s.attestationScores()[s.indices[child]][Pending]; got != 2*unit {
 		t.Errorf("child weighs %d, want %d", got, 2*unit)
+	}
+}
+
+// A proposer's other block counts against it even once finality has dropped that block.
+func TestPrunedEquivocation(t *testing.T) {
+	twin := types.Root{5}
+	s := newStore(2)
+	// The weak parent of the boosted child has a twin off the finalized chain.
+	s.blocks = []block{
+		{root: genesis, parent: -1},
+		{root: other, slot: 1, proposer: 2},
+		{root: parent, slot: 2, proposer: 1, parent: 1, ptcTimely: true},
+		{root: twin, slot: 2, proposer: 1, ptcTimely: true},
+		{root: child, slot: 3, proposer: 3, parent: 2},
+	}
+	s.indices = map[types.Root]int{genesis: 0, other: 1, parent: 2, twin: 3, child: 4}
+	s.finalized.Root, s.justified.Root = other, other
+	if got := s.Prune(); !slices.Equal(got, []types.Root{genesis, twin}) {
+		t.Fatalf("dropped %x, want genesis and the twin", got)
+	}
+	if s.shouldApplyProposerBoost(s.attestationScores(), s.indices[child]) {
+		t.Error("boosted a block on a weak parent whose proposer equivocated")
+	}
+	if !s.isProposerEquivocation(s.indices[parent]) {
+		t.Error("the twin was forgotten")
+	}
+	if s.isProposerEquivocation(s.indices[child]) {
+		t.Error("child's proposer made one block")
+	}
+	s.finalized.Root = child
+	if s.Prune(); slices.ContainsFunc(s.pruned, func(b prunedBlock) bool { return b.slot < 3 }) {
+		t.Error("kept a dropped block older than the finalized one")
+	}
+}
+
+func TestCouldBeCheckpoint(t *testing.T) {
+	s := newStore(20)
+	for _, tt := range []struct {
+		name  string
+		root  types.Root
+		epoch types.Epoch
+		want  bool
+	}{
+		{"block at the epoch's start", genesis, 0, true},
+		{"block after the epoch's start", parent, 0, false},
+		{"tip", child, 2, true},
+		{"block whose chain moved on before the epoch", parent, 2, false},
+		{"unknown block", types.Root{9}, 2, false},
+	} {
+		if got := s.CouldBeCheckpoint(izar.Checkpoint{Epoch: tt.epoch, Root: tt.root}); got != tt.want {
+			t.Errorf("%s: %t, want %t", tt.name, got, tt.want)
+		}
+	}
+	s.blocks[3].slot = 17
+	if !s.CouldBeCheckpoint(izar.Checkpoint{Epoch: 2, Root: parent}) {
+		t.Error("the last block before the epoch is its checkpoint")
+	}
+}
+
+// With its ancestors pruned, the oldest block must not pass for the target of an epoch before it.
+func TestCheckAttestationTargetAfterItsEpoch(t *testing.T) {
+	s := newStore(20)
+	s.blocks, s.indices = []block{{root: parent, slot: 3, parent: -1}}, map[types.Root]int{parent: 0}
+	data := &izar.AttestationData{Slot: 5, BeaconBlockRoot: parent, Target: izar.Checkpoint{Root: parent}}
+	if err := s.CheckAttestation(data, true); err == nil {
+		t.Error("took a block of slot 3 as the target of epoch 0")
+	}
+}
+
+func TestTickThatFailsIsRetried(t *testing.T) {
+	s := newStore(7)
+	s.unrealizedJustified = izar.Checkpoint{Epoch: 1, Root: child}
+	fail := errors.New("no state")
+	s.checkpointState = func(izar.Checkpoint) (*izar.BeaconState, error) {
+		return &izar.BeaconState{Slot: 8, AttestingSets: []izar.AttestingSet{{Epoch: 1}}}, fail
+	}
+	if err := s.OnTick(8 * slotMs); !errors.Is(err, fail) {
+		t.Fatalf("err = %v, want %v", err, fail)
+	}
+	fail = nil
+	if err := s.OnTick(8 * slotMs); err != nil || s.Justified().Epoch != 1 {
+		t.Errorf("justified epoch %d, err %v, want epoch 1", s.Justified().Epoch, err)
 	}
 }

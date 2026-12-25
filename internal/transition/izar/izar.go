@@ -807,11 +807,27 @@ func verifyBlockSignature(c *types.Config, s *izar.BeaconState, signed *izar.Sig
 	if err != nil {
 		return err
 	}
-	message := computeSigningRoot(root, getDomain(s, domainBeaconProposer, getCurrentEpoch(c, s)))
+	epoch := ComputeEpochAtSlot(c, signed.Message.Slot)
+	message := computeSigningRoot(root, getDomain(s, domainBeaconProposer, epoch))
 	if err := verify(s.Validators[proposer].Pubkey, message, signed.Signature); err != nil {
 		return fmt.Errorf("block signature: %w", err)
 	}
 	return nil
+}
+
+// VerifyProposer checks a block's proposer and signature against its parent's post state. The
+// transition checks both again, but only after running every slot between the two blocks, which this
+// spares for a block that its proposer did not sign.
+func VerifyProposer(c *types.Config, parent *izar.BeaconState, signed *izar.SignedBeaconBlock, verify SignatureVerifier) error {
+	block := &signed.Message
+	// The lookahead starts at the parent's epoch. It does not reach a block two epochs later.
+	first := ComputeStartSlotAtEpoch(c, getCurrentEpoch(c, parent))
+	if at := uint64(block.Slot - first); at < uint64(len(parent.ProposerLookahead)) {
+		if want := parent.ProposerLookahead[at]; block.ProposerIndex != want {
+			return fmt.Errorf("block proposer %d, want %d", block.ProposerIndex, want)
+		}
+	}
+	return verifyBlockSignature(c, parent, signed, verify)
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/beacon-chain.md#modified-process_epoch
@@ -1383,22 +1399,14 @@ func VerifyPayloadAttestationMessage(c *types.Config, s *izar.BeaconState, messa
 }
 
 // VerifyExecutionPayloadEnvelope checks an envelope against the post state of its block, and leaves
-// the payload itself to the execution engine.
+// the payload itself to the execution engine. The caller finds the state by the envelope's block
+// root, so this does not hash the state to compare the two.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#new-verify_execution_payload_envelope
 func VerifyExecutionPayloadEnvelope(c *types.Config, s *izar.BeaconState, signed *izar.SignedExecutionPayloadEnvelope,
 	verify SignatureVerifier) error {
 	envelope, bid := &signed.Message, &s.LatestExecutionPayloadBid
 	payload := &envelope.Payload
-	header := s.LatestBlockHeader
-	var err error
-	if header.StateRoot, err = c.SSZ().HashTreeRoot(s); err != nil {
-		return err
-	}
-	blockRoot, err := c.SSZ().HashTreeRoot(&header)
-	if err != nil {
-		return err
-	}
 	requestsRoot, err := c.SSZ().HashTreeRoot(&envelope.ExecutionRequests)
 	if err != nil {
 		return err
@@ -1410,8 +1418,6 @@ func VerifyExecutionPayloadEnvelope(c *types.Config, s *izar.BeaconState, signed
 		return fmt.Errorf("payload gas limit %d, want %d", payload.GasLimit, bid.GasLimit)
 	case payload.SlotNumber != uint64(s.Slot):
 		return fmt.Errorf("payload slot %d, want %d", payload.SlotNumber, s.Slot)
-	case envelope.BeaconBlockRoot != blockRoot:
-		return fmt.Errorf("envelope of block %x, want %x", envelope.BeaconBlockRoot, blockRoot)
 	case envelope.ParentBeaconBlockRoot != s.LatestBlockHeader.ParentRoot:
 		return errors.New("envelope's parent beacon block root is not the block's")
 	case payload.PrevRandao != bid.PrevRandao:
