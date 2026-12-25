@@ -30,9 +30,11 @@ type Anchor struct {
 	State *izar.BeaconState
 }
 
-// Genesis returns the genesis block of a network from its genesis state.
+// Genesis returns the genesis block of a network from its genesis state. All that its body has is the state's
+// payload bid, by which the next block finds its parent payload.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#genesis-block
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/tests/core/pyspec/eth_consensus_specs/test/helpers/genesis.py
 func Genesis(c *types.Config, encoded []byte) (*Anchor, error) {
 	s := new(izar.BeaconState)
 	if err := c.SSZ().UnmarshalSSZ(s, encoded); err != nil {
@@ -46,12 +48,13 @@ func Genesis(c *types.Config, encoded []byte) (*Anchor, error) {
 		return nil, err
 	}
 	block := &izar.SignedBeaconBlock{Message: izar.BeaconBlock{StateRoot: stateRoot}}
+	block.Message.Body.SignedExecutionPayloadBid.Message = s.LatestExecutionPayloadBid
 	bodyRoot, err := c.SSZ().HashTreeRoot(&block.Message.Body)
 	if err != nil {
 		return nil, err
 	}
 	if s.LatestBlockHeader.BodyRoot != bodyRoot {
-		return nil, fmt.Errorf("genesis state has block body %x, want the empty one %x", s.LatestBlockHeader.BodyRoot, bodyRoot)
+		return nil, fmt.Errorf("genesis state has block body %x, want %x", s.LatestBlockHeader.BodyRoot, bodyRoot)
 	}
 	return &Anchor{block, s}, nil
 }
