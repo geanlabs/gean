@@ -6,14 +6,16 @@ import (
 	"maps"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/geanlabs/gean/internal/chain"
 	"github.com/geanlabs/gean/internal/core/logger"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/gloas"
+	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 var eventTopics = []string{
@@ -23,7 +25,8 @@ var eventTopics = []string{
 // gossipTopics are of messages that passed the gossip checks.
 var gossipTopics = []string{
 	"block_gossip", "single_attestation", "execution_payload_gossip", "data_column_sidecar", "payload_attestation_message",
-	"proposer_preferences", "proposer_slashing", "attester_slashing",
+	"proposer_preferences", "proposer_slashing", "attester_slashing", "attestation", "voluntary_exit", "bls_to_execution_change",
+	"contribution_and_proof",
 }
 
 // events streams events of the topics asked for, as server-sent events.
@@ -130,31 +133,43 @@ func (a *api) eventMessages(event any) (map[string]any, error) {
 			},
 			"execution_payload_available": map[string]any{"slot": decimal(e.Slot), "block_root": hexString(e.Root[:])},
 		}, nil
-	case *izar.SignedBeaconBlock:
-		root, err := a.config.SSZ().HashTreeRoot(&e.Message)
-		return map[string]any{"block_gossip": map[string]any{"slot": decimal(e.Message.Slot), "block": hexString(root[:])}}, err
-	case *izar.SignedExecutionPayloadEnvelope:
-		m := &e.Message
-		// The envelope has no slot, but its payload has the slot's time.
-		slot := (m.Payload.Timestamp*1000 - min(m.Payload.Timestamp*1000, a.Chain.GenesisTimeMs)) / a.config.SlotDurationMs
+	case *gloas.SignedBeaconBlock, *heze.SignedBeaconBlock, *izar.SignedBeaconBlock:
+		block := versioned.BlockOf(e)
+		root, err := a.config.SSZ().HashTreeRoot(block.Message())
+		return map[string]any{"block_gossip": map[string]any{"slot": decimal(block.Slot()), "block": hexString(root[:])}}, err
+	case *gloas.SignedExecutionPayloadEnvelope, *heze.SignedExecutionPayloadEnvelope, *izar.SignedExecutionPayloadEnvelope:
+		envelope := versioned.EnvelopeOf(e)
+		m := envelope.Message()
 		return map[string]any{"execution_payload_gossip": map[string]any{
-			"slot": strconv.FormatUint(slot, 10), "builder_index": decimal(m.BuilderIndex),
+			"slot": decimal(envelope.Slot()), "builder_index": decimal(m.BuilderIndex),
 			"block_hash": hexString(m.Payload.BlockHash[:]), "block_root": hexString(m.BeaconBlockRoot[:]),
 		}}, nil
 	case *izar.DataColumnSidecar:
 		return map[string]any{"data_column_sidecar": map[string]any{
 			"block_root": hexString(e.BeaconBlockRoot[:]), "index": decimal(e.Index), "slot": decimal(e.Slot),
 		}}, nil
-	case *izar.SingleAttestation:
+	case *heze.SingleAttestation, *izar.SingleAttestation:
 		return map[string]any{"single_attestation": lazy{e}}, nil
+	case *heze.PayloadAttestationMessage:
+		return map[string]any{"payload_attestation_message": map[string]any{"version": a.forkAt(e.Data.Slot), "data": lazy{e}}}, nil
 	case *izar.PayloadAttestationMessage:
 		return map[string]any{"payload_attestation_message": map[string]any{"version": a.forkAt(e.Data.Slot), "data": lazy{e}}}, nil
+	case *heze.SignedProposerPreferences:
+		return map[string]any{"proposer_preferences": map[string]any{"version": a.forkAt(e.Message.ProposalSlot), "data": lazy{e}}}, nil
 	case *izar.SignedProposerPreferences:
 		return map[string]any{"proposer_preferences": map[string]any{"version": a.forkAt(e.Message.ProposalSlot), "data": lazy{e}}}, nil
-	case *izar.ProposerSlashing:
+	case *heze.ProposerSlashing, *izar.ProposerSlashing:
 		return map[string]any{"proposer_slashing": lazy{e}}, nil
-	case *izar.AttesterSlashing:
+	case *heze.AttesterSlashing, *izar.AttesterSlashing:
 		return map[string]any{"attester_slashing": lazy{e}}, nil
+	case *heze.SignedAggregateAndProof:
+		return map[string]any{"attestation": lazy{&e.Message.Aggregate}}, nil
+	case *heze.SignedVoluntaryExit:
+		return map[string]any{"voluntary_exit": lazy{e}}, nil
+	case *heze.SignedBLSToExecutionChange:
+		return map[string]any{"bls_to_execution_change": lazy{e}}, nil
+	case *heze.SignedContributionAndProof:
+		return map[string]any{"contribution_and_proof": lazy{e}}, nil
 	case chain.FinalizedEvent:
 		state, err := a.stateRootOf(e.Root)
 		return map[string]any{"finalized_checkpoint": map[string]any{

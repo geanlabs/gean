@@ -2,6 +2,7 @@ package chain
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/geanlabs/gean/internal/core/logger"
@@ -111,6 +112,22 @@ func (c *Chain) KeepMore(ctx context.Context, groups uint64, sampled []types.Col
 		return false, doErr
 	}
 	return more, err
+}
+
+// SetAttnets has peers told that the node is in other attestation subnets, if it is.
+func (c *Chain) SetAttnets(ctx context.Context, attnets [8]byte) (err error) {
+	doErr := c.Do(ctx, func(*validate.Checker) {
+		next := *c.custody.Load()
+		if next.MetaData.Attnets == attnets {
+			return
+		}
+		next.MetaData.Attnets = attnets
+		next.MetaData.SeqNumber++
+		if err = putCustody(c.Config, c.Store, &next.Custody); err == nil {
+			c.custody.Store(&next)
+		}
+	})
+	return errors.Join(doErr, err)
 }
 
 // Gap is a range of slots, of which End is not one, whose blocks may lack columns that the node keeps since.

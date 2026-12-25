@@ -211,6 +211,30 @@ func (c *Checker) SyncCommitteeMessage(message *hezetypes.SyncCommitteeMessage, 
 	}, nil
 }
 
+// syncSubnets returns the subnets of the parts of the sync committee that a message's validator is in.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/validator.md#broadcast-sync-committee-message
+func (c *Checker) syncSubnets(message *hezetypes.SyncCommitteeMessage, nowMs uint64) ([]uint64, error) {
+	s, err := c.syncState(message.Slot, nowMs)
+	if err != nil {
+		return nil, err
+	}
+	index := message.ValidatorIndex
+	if uint64(index) >= uint64(len(s.Validators)) {
+		return nil, reject("sync committee message of unknown validator %d", index)
+	}
+	var subnets []uint64
+	for subnet := range uint64(heze.SyncCommitteeSubnetCount) {
+		if slices.Contains(heze.SyncSubcommittee(c.config, s, message.Slot, subnet), s.Validators[index].Pubkey) {
+			subnets = append(subnets, subnet)
+		}
+	}
+	if len(subnets) == 0 {
+		return nil, reject("validator %d is not in the sync committee", index)
+	}
+	return subnets, nil
+}
+
 // ContributionAndProof checks a message of the sync_committee_contribution_and_proof topic.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/p2p-interface.md#new-sync_committee_contribution_and_proof

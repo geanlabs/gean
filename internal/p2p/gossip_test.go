@@ -13,10 +13,13 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 
 	"github.com/geanlabs/gean/internal/core/clock"
+	"github.com/geanlabs/gean/internal/core/p2p/discovery"
 	"github.com/geanlabs/gean/internal/core/p2p/gossip"
 	"github.com/geanlabs/gean/internal/core/p2p/host"
 	"github.com/geanlabs/gean/internal/p2p/validate"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/gloas"
+	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
 )
 
@@ -52,8 +55,8 @@ func TestJudge(t *testing.T) {
 	}
 	message := gossip.Compress(encoded)
 	fails, passes := func() error { return errStopped }, func() error { return nil }
-	answer := func(pending *validate.Pending, err error) check[izar.SingleAttestation] {
-		return func(*validate.Checker, *izar.SingleAttestation, uint64) (*validate.Pending, error) {
+	answer := func(pending *validate.Pending, err error) check {
+		return func(*validate.Checker, any, uint64) (*validate.Pending, error) {
 			return pending, err
 		}
 	}
@@ -61,14 +64,14 @@ func TestJudge(t *testing.T) {
 	tests := []struct {
 		name     string
 		data     []byte
-		check    check[izar.SingleAttestation]
+		check    check
 		want     pubsub.ValidationResult
 		received int
 		missing  int
 	}{
 		{"not snappy", []byte{0xff}, nil, pubsub.ValidationReject, 0, 0},
 		{"not an attestation", gossip.Compress([]byte("junk")), nil, pubsub.ValidationReject, 0, 0},
-		{"rejected", message, checkAttestation(0), pubsub.ValidationReject, 0, 0},
+		{"rejected", message, checkOn(0), pubsub.ValidationReject, 0, 0},
 		{"ignored", message, answer(nil, errStopped), pubsub.ValidationIgnore, 0, 0},
 		{"block missing", message, answer(nil, missing), pubsub.ValidationIgnore, 0, 1},
 		{"bad signature", message, answer(&validate.Pending{Verify: fails, Accept: passes}, nil), pubsub.ValidationReject, 0, 0},
@@ -79,7 +82,7 @@ func TestJudge(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			chain := &testChain{}
 			g := NewGossip(config, nil, genesisRoot, chain, clock.Real{}, nil)
-			got, err := judge(t.Context(), g, "peer", tt.data, new(izar.SingleAttestation), tt.check, nil)
+			got, err := g.judge(t.Context(), "peer", tt.data, new(izar.SingleAttestation), tt.check, nil)
 			if got != tt.want || (err == nil) != (tt.want == pubsub.ValidationAccept) {
 				t.Errorf("result %d, %v, want %d", got, err, tt.want)
 			}
@@ -90,7 +93,7 @@ func TestJudge(t *testing.T) {
 	}
 
 	g := NewGossip(config, nil, genesisRoot, &testChain{asked: make(chan struct{}, 1)}, clock.Real{}, nil)
-	if got, err := judge(t.Context(), g, "peer", message, new(izar.SingleAttestation), nil, nil); got != pubsub.ValidationIgnore || !errors.Is(err, errStopped) {
+	if got, err := g.judge(t.Context(), "peer", message, new(izar.SingleAttestation), nil, nil); got != pubsub.ValidationIgnore || !errors.Is(err, errStopped) {
 		t.Errorf("chain stopped: result %d, %v, want it ignored", got, err)
 	}
 }
@@ -102,7 +105,11 @@ func TestUpdateTopics(t *testing.T) {
 	_, h := connect(t, newTestNode(t, config))
 	g := NewGossip(config, h, genesisRoot, &testChain{}, clock.Real{}, nil)
 	names := func(epoch types.Epoch, columns ...uint64) (names []string) {
-		for name := range g.topics(columns) {
+		topics, err := g.topics(epoch, columns)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name := range topics {
 			names = append(names, g.topicName(name, epoch))
 		}
 		return names
@@ -127,6 +134,53 @@ func TestUpdateTopics(t *testing.T) {
 	}
 	if name, want := g.topicName(columnTopic(5), 0), "/data_column_sidecar_5/ssz_snappy"; !strings.HasSuffix(name, want) || !strings.HasPrefix(name, "/eth2/") || len(name) != len("/eth2/01234567")+len(want) {
 		t.Errorf("topic %q", name)
+	}
+}
+
+// Each fork has its own topics, and those of the next are joined an epoch before it starts.
+func TestTopicsAcrossForks(t *testing.T) {
+	config := configWith(t, map[string]string{"GLOAS": "2", "HEZE": "3", "IZAR": "6"})
+	h := newHosts(t, config)[0]
+	g := NewGossip(config, h, genesisRoot, &testChain{}, clock.Real{}, nil)
+	id, err := discovery.NodeID(h.PeerID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared := []string{
+		"beacon_block", "execution_payload", "payload_attestation_message", "execution_payload_bid", "proposer_preferences",
+		"proposer_slashing", "attester_slashing", "data_column_sidecar_5",
+	}
+	names := func(epoch types.Epoch) (names []string) {
+		short := append(slices.Clone(shared), "beacon_attestation_0")
+		if epoch < 6 {
+			short = append(slices.Clone(shared), "beacon_aggregate_and_proof", "voluntary_exit", "bls_to_execution_change",
+				"sync_committee_contribution_and_proof", "sync_committee_0", "sync_committee_1", "sync_committee_2", "sync_committee_3")
+			for _, subnet := range AttestationSubnets(config, id, epoch) {
+				short = append(short, attestationTopic(subnet))
+			}
+		}
+		for _, name := range short {
+			names = append(names, g.topicName(name, epoch))
+		}
+		return names
+	}
+	for _, tt := range []struct {
+		epoch types.Epoch
+		want  []string
+	}{
+		{0, nil},
+		{1, names(2)},
+		{2, slices.Concat(names(2), names(3))},
+		{4, slices.Concat(names(2), names(3))},
+		{5, slices.Concat(names(3), names(6))},
+		{8, slices.Concat(names(6))},
+	} {
+		if err := g.Update(tt.epoch, []uint64{5}); err != nil {
+			t.Fatalf("epoch %d: %v", tt.epoch, err)
+		}
+		if got, want := slices.Sorted(maps.Keys(g.joined)), slices.Sorted(slices.Values(tt.want)); !slices.Equal(got, want) {
+			t.Errorf("epoch %d: topics\n%s\nwant\n%s", tt.epoch, strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
 	}
 }
 
@@ -175,5 +229,49 @@ func TestPublish(t *testing.T) {
 	}
 	if err := sender.Publish(t.Context(), &izar.BeaconState{}); err == nil {
 		t.Error("published a state")
+	}
+}
+
+// Before Izar messages are in the containers of their fork, and some are only of then.
+func TestPublishBeforeIzar(t *testing.T) {
+	config := configWith(t, map[string]string{"HEZE": "1", "IZAR": "3"})
+	hosts := newHosts(t, config)
+	theirs := &testChain{asked: make(chan struct{}, 100)}
+	sender := NewGossip(config, hosts[0], genesisRoot, &testChain{}, clock.Real{}, nil)
+	receiver := NewGossip(config, hosts[1], genesisRoot, theirs, clock.Real{}, nil)
+	if err := errors.Join(sender.Update(0, nil), receiver.Update(0, nil)); err != nil {
+		t.Fatal(err)
+	}
+	mesh(t, hosts)
+	id, err := discovery.NodeID(hosts[1].PeerID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := types.Slot(config.SlotsPerEpoch)
+	later, laterPayload := &heze.SignedBeaconBlock{}, &heze.SignedExecutionPayloadEnvelope{}
+	later.Message.Slot, laterPayload.Message.Payload.SlotNumber = next, uint64(next)
+	for _, message := range []any{
+		&gloas.SignedBeaconBlock{}, &gloas.SignedExecutionPayloadEnvelope{}, later, laterPayload,
+		&heze.SingleAttestation{}, &heze.PayloadAttestationMessage{}, &heze.SignedExecutionPayloadBid{}, &heze.SignedProposerPreferences{},
+		&heze.ProposerSlashing{}, &heze.AttesterSlashing{}, &heze.SignedAggregateAndProof{}, &heze.SignedVoluntaryExit{},
+		&heze.SignedBLSToExecutionChange{}, &heze.SyncCommitteeMessage{}, &heze.SignedContributionAndProof{},
+	} {
+		subnet := uint64(3)
+		if _, ok := message.(*heze.SyncCommitteeMessage); ok {
+			if name, _, err := sender.address(message, subnet); err != nil || name != "sync_committee_3" {
+				t.Errorf("sync committee message goes to %s, %v", name, err)
+			}
+		}
+		if _, ok := message.(*heze.SingleAttestation); ok {
+			subnet = AttestationSubnets(config, id, 0)[1]
+		}
+		if err := sender.publish(t.Context(), message, subnet, nil); err != nil {
+			t.Fatalf("%T: %v", message, err)
+		}
+		select {
+		case <-theirs.asked:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%T did not reach the other node", message)
+		}
 	}
 }

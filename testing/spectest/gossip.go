@@ -5,8 +5,10 @@ package spectest
 import (
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -100,7 +102,11 @@ func networking(fork types.Fork) handlers {
 				func(m *izar.SingleAttestation) *versioned.SingleAttestation {
 					return &versioned.SingleAttestation{Izar: m}
 				}, read)
-			return v.Attestation(m, at.subnet, at.timeMs)
+			pending, err := v.Attestation(m, at.subnet, at.timeMs)
+			if m.BLS != nil && err == nil {
+				err = findsSubnet(v, m.BLS, at)
+			}
+			return pending, err
 		},
 		"payload_attestation_message": func(v *validate.Checker, read decoder, at arrival) (*validate.Pending, error) {
 			m := of(fork, func(m *hezetypes.PayloadAttestationMessage) *versioned.PayloadAttestationMessage {
@@ -160,7 +166,11 @@ func networking(fork types.Fork) handlers {
 		topics["sync_committee_message"] = func(v *validate.Checker, read decoder, at arrival) (*validate.Pending, error) {
 			var m hezetypes.SyncCommitteeMessage
 			read(&m)
-			return v.SyncCommitteeMessage(&m, at.subnet, at.timeMs)
+			pending, err := v.SyncCommitteeMessage(&m, at.subnet, at.timeMs)
+			if err == nil {
+				err = findsSubnet(v, &m, at)
+			}
+			return pending, err
 		}
 		topics["sync_committee_contribution_and_proof"] = func(v *validate.Checker, read decoder, at arrival) (*validate.Pending, error) {
 			var m hezetypes.SignedContributionAndProof
@@ -216,6 +226,15 @@ func gossip(topics map[string]topic, own topic) func(*testing.T, Case) {
 			}
 		}
 	}
+}
+
+// findsSubnet checks that a node whose validator made a valid message would send it to the subnet that it came on.
+func findsSubnet(v *validate.Checker, message any, at arrival) error {
+	subnets, err := v.Subnets(message, at.timeMs)
+	if err == nil && !slices.Contains(subnets, at.subnet) {
+		err = fmt.Errorf("sent to subnets %d and not to %d", subnets, at.subnet)
+	}
+	return err
 }
 
 // outcome finishes a check as the node would, and names its result as the cases do.

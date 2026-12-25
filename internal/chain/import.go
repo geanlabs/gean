@@ -46,30 +46,64 @@ func (c *Chain) Receive(from peer.ID, message any) {
 		})
 	case *izar.DataColumnSidecar:
 		c.addColumns(m)
+	case *heze.SingleAttestation:
+		c.seen(m.AttesterIndex, m.Data.Slot)
+		c.votes[m.Data] = append(c.votes[m.Data], m.AttesterIndex)
+	case *heze.SignedAggregateAndProof:
+		aggregate := &m.Message.Aggregate
+		voters, err := c.Importer.Attesters(&versioned.Attestation{BLS: aggregate})
+		if err != nil {
+			logger.Warn(logger.Chain, "aggregate of slot %d: %v", aggregate.Data.Slot, err)
+			return
+		}
+		for _, voter := range voters {
+			c.seen(voter, aggregate.Data.Slot)
+		}
+		c.votes[aggregate.Data] = append(c.votes[aggregate.Data], voters...)
 	case *izar.SingleAttestation:
 		c.seen(m.AttesterIndex, m.Data.Slot)
 		c.votes[m.Data] = append(c.votes[m.Data], m.AttesterIndex)
 		c.pool.AddAttestation(m)
+	case *heze.PayloadAttestationMessage:
+		c.countPayloadVote(&versioned.PayloadAttestationMessage{BLS: m})
 	case *izar.PayloadAttestationMessage:
-		c.seen(m.ValidatorIndex, m.Data.Slot)
-		if err := c.Importer.OnPayloadVote(&versioned.PayloadAttestationMessage{Izar: m}); err != nil {
-			logger.Warn(logger.Chain, "payload vote for block %x: %v", m.Data.BeaconBlockRoot, err)
-		}
+		c.countPayloadVote(&versioned.PayloadAttestationMessage{Izar: m})
 	case *izar.SignedExecutionPayloadBid:
 		c.addBid(m)
 	case *izar.ProposerSlashing:
 		c.pool.AddProposerSlashing(m)
+	case *heze.SignedProposerPreferences:
+		c.prefer(from, &m.Message)
 	case *izar.SignedProposerPreferences:
-		if from == "" {
-			c.Prefer(map[types.ValidatorIndex]PayloadPreference{
-				m.Message.ValidatorIndex: {FeeRecipient: m.Message.FeeRecipient, GasLimit: m.Message.TargetGasLimit},
-			})
-		}
+		c.prefer(from, &m.Message)
+	case *heze.AttesterSlashing:
+		c.countSlashing(&versioned.AttesterSlashing{BLS: m})
 	case *izar.AttesterSlashing:
 		c.pool.AddAttesterSlashing(m)
-		if err := c.Importer.OnAttesterSlashing(&versioned.AttesterSlashing{Izar: m}); err != nil {
-			logger.Warn(logger.Chain, "attester slashing: %v", err)
-		}
+		c.countSlashing(&versioned.AttesterSlashing{Izar: m})
+	}
+}
+
+func (c *Chain) countPayloadVote(message *versioned.PayloadAttestationMessage) {
+	data := message.Data()
+	c.seen(message.Validator(), data.Slot)
+	if err := c.Importer.OnPayloadVote(message); err != nil {
+		logger.Warn(logger.Chain, "payload vote for block %x: %v", data.BeaconBlockRoot, err)
+	}
+}
+
+// prefer keeps the preferences of this node's validators, which come from no peer.
+func (c *Chain) prefer(from peer.ID, preferences *izar.ProposerPreferences) {
+	if from == "" {
+		c.Prefer(map[types.ValidatorIndex]PayloadPreference{
+			preferences.ValidatorIndex: {FeeRecipient: preferences.FeeRecipient, GasLimit: preferences.TargetGasLimit},
+		})
+	}
+}
+
+func (c *Chain) countSlashing(slashing *versioned.AttesterSlashing) {
+	if err := c.Importer.OnAttesterSlashing(slashing); err != nil {
+		logger.Warn(logger.Chain, "attester slashing: %v", err)
 	}
 }
 
@@ -97,7 +131,8 @@ func (c *Chain) Missing(from peer.ID, message any, missing *validate.Missing, ch
 	}
 	large := true
 	switch message.(type) {
-	case *izar.SingleAttestation, *izar.PayloadAttestationMessage, *izar.SignedExecutionPayloadBid:
+	case *heze.SingleAttestation, *heze.PayloadAttestationMessage, *heze.SignedExecutionPayloadBid, *heze.SignedAggregateAndProof,
+		*izar.SingleAttestation, *izar.PayloadAttestationMessage, *izar.SignedExecutionPayloadBid:
 		large = false
 	}
 	c.parked.add(*missing, c.Importer.ForkChoice().CurrentSlot(), large, func() {

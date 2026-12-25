@@ -4,6 +4,7 @@ import (
 	"github.com/ethereum/go-ethereum/p2p/enode"
 	"github.com/ethereum/go-ethereum/p2p/enr"
 
+	transition "github.com/geanlabs/gean/internal/transition/heze"
 	"github.com/geanlabs/gean/internal/types"
 )
 
@@ -20,6 +21,7 @@ type enrForkID struct {
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/p2p-interface.md#enr-structure
 func (s *Service) UpdateRecord(epoch types.Epoch) error {
+	s.epoch.Store(uint64(epoch))
 	forkID := enrForkID{
 		ForkDigest:      s.config.ComputeForkDigest(s.genesisRoot, epoch),
 		NextForkVersion: s.config.ComputeForkVersion(epoch),
@@ -38,6 +40,8 @@ func (s *Service) UpdateRecord(epoch types.Epoch) error {
 	s.host.SetENREntry(enr.WithEntry("eth2", eth2))
 	s.host.SetENREntry(enr.WithEntry("nfd", nextDigest[:]))
 	s.host.SetENREntry(enr.WithEntry("attnets", metaData.Attnets[:]))
+	syncnets := s.syncnets()
+	s.host.SetENREntry(enr.WithEntry("syncnets", syncnets[:]))
 	// RLP has the number in the spec's form: big endian, without leading zeros.
 	s.host.SetENREntry(enr.WithEntry("cgc", metaData.CustodyGroupCount))
 	return nil
@@ -54,4 +58,12 @@ func (s *Service) Admits(node *enode.Node) bool {
 		return false
 	}
 	return forkID.ForkDigest == s.node.Status().ForkDigest
+}
+
+// syncnets returns the sync committee subnets that the node is in as bits: all of them, until Izar has none.
+func (s *Service) syncnets() [1]byte {
+	if s.config.ForkAt(types.Epoch(s.epoch.Load())) == types.Izar {
+		return [1]byte{}
+	}
+	return [1]byte{1<<transition.SyncCommitteeSubnetCount - 1}
 }

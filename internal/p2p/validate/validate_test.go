@@ -1,6 +1,7 @@
 package validate
 
 import (
+	"bytes"
 	"errors"
 	"testing"
 
@@ -174,6 +175,20 @@ func TestBLSInIzar(t *testing.T) {
 				t.Errorf("err = %v, want one that rejects the message: %t", err, tt.rejected)
 			}
 		})
+	}
+}
+
+// The topics of Izar are joined before it starts, so a vote on one that is too early is not its sender's fault.
+func TestAttestationBeforeIzar(t *testing.T) {
+	c, root := newChecker(t)
+	later, err := types.ParseConfig(bytes.Replace(testchain.ConfigYAML(t), []byte("\nIZAR_FORK_EPOCH: 0"), []byte("\nIZAR_FORK_EPOCH: 1"), 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.config = later
+	vote := &izar.SingleAttestation{Data: izar.AttestationData{BeaconBlockRoot: root, Target: izar.Checkpoint{Root: root}}}
+	if _, err := c.Attestation(&versioned.SingleAttestation{Izar: vote}, 0, 0); err == nil || errors.Is(err, ErrSeen) || Rejected(err) {
+		t.Errorf("err = %v, want one that ignores the vote", err)
 	}
 }
 

@@ -206,7 +206,7 @@ func Run(ctx context.Context, cfg Config) (err error) {
 	}()
 	group.Go(n.chain.Run)
 	epoch := transition.ComputeEpochAtSlot(c, n.chain.CurrentSlot())
-	if err := errors.Join(n.peers.UpdateRecord(epoch), n.gossip.Update(epoch, n.subnets())); err != nil {
+	if err := n.updateTopics(ctx, epoch); err != nil {
 		return err
 	}
 	if err := n.host.StartDiscovery(cfg.DiscoveryPort, cfg.AdvertiseIP, network.nodes, n.peers.Admits); err != nil {
@@ -344,6 +344,12 @@ func (n *node) keepMore(ctx context.Context) (bool, error) {
 	return n.chain.KeepMore(ctx, groups, sampled)
 }
 
+// updateTopics has the node in the topics of an epoch, and tells peers.
+func (n *node) updateTopics(ctx context.Context, epoch types.Epoch) error {
+	err := n.chain.SetAttnets(ctx, p2p.Attnets(p2p.AttestationSubnets(n.config, n.id, epoch)))
+	return errors.Join(err, n.peers.UpdateRecord(epoch), n.gossip.Update(epoch, n.subnets()))
+}
+
 // everySlot logs how the chain stands, and keeps topics and the discovery record up to date.
 func (n *node) everySlot(ctx context.Context, updated types.Epoch, genesisMs uint64) {
 	timer := n.clock.NewTimer(0)
@@ -364,7 +370,7 @@ func (n *node) everySlot(ctx context.Context, updated types.Epoch, genesisMs uin
 			logger.Error(logger.Node, "find out how many columns to keep: %v", err)
 		}
 		if epoch := transition.ComputeEpochAtSlot(n.config, slot); epoch != updated || more || stale {
-			err := errors.Join(n.peers.UpdateRecord(epoch), n.gossip.Update(epoch, n.subnets()))
+			err := n.updateTopics(ctx, epoch)
 			if stale = err != nil; stale {
 				logger.Error(logger.Node, "update topics and record: %v", err)
 			}

@@ -505,6 +505,15 @@ func (i *Importer) OnVotes(data *izar.AttestationData, voters []types.ValidatorI
 	return i.forkChoice.OnAttestation(data, voters)
 }
 
+// Attesters returns who attests in an attestation whose signature is verified.
+func (i *Importer) Attesters(attestation *versioned.Attestation) ([]types.ValidatorIndex, error) {
+	s, err := i.committeeState(attestation.Data())
+	if err != nil {
+		return nil, err
+	}
+	return i.rules.CheckAttestation(s, attestation, nil)
+}
+
 // committeeState returns a state that has the committees of an attestation's target epoch, which are
 // settled when the epoch before it starts. The attested block's own state serves unless the block is
 // older than that, or of another fork, which signs differently and may have other committees. So an attestation, whose signatures are yet to be checked, rarely has a state
