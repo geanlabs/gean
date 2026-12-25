@@ -151,6 +151,7 @@ func newChain(t testing.TB, executionGenesis types.Hash32, register func(int) (i
 	}
 
 	genesis := &izar.SignedBeaconBlock{}
+	genesis.Message.Body.SignedExecutionPayloadBid.Message = s.LatestExecutionPayloadBid
 	s.LatestBlockHeader.BodyRoot = c.root(&genesis.Message.Body)
 	genesis.Message.StateRoot = c.stateRoot(s)
 	c.Genesis = &Block{Root: c.root(&genesis.Message), Signed: genesis, State: s}
