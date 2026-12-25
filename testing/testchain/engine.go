@@ -24,11 +24,14 @@ type Engine struct {
 	// blobs is how many the payloads have, and value what they pay.
 	blobs int
 	value int64
+	// requests are of the next payload that is started.
+	requests izar.ExecutionRequests
 }
 
 type engineBuild struct {
 	parent     types.Hash32
 	attributes execution.PayloadAttributes
+	requests   izar.ExecutionRequests
 }
 
 // NewEngine returns an execution client.
@@ -46,6 +49,13 @@ func (e *Engine) SetValue(wei int64) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.value = wei
+}
+
+// SetRequests sets the requests of the next payload that is started.
+func (e *Engine) SetRequests(requests izar.ExecutionRequests) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.requests = requests
 }
 
 // Builds returns the attributes of the payloads that were started.
@@ -73,7 +83,8 @@ func (e *Engine) ForkchoiceUpdated(_ context.Context, state execution.Forkchoice
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.builds = append(e.builds, engineBuild{state.Head, *attributes})
+	e.builds = append(e.builds, engineBuild{state.Head, *attributes, e.requests})
+	e.requests = izar.ExecutionRequests{}
 	var id execution.PayloadID
 	binary.BigEndian.PutUint64(id[:], uint64(len(e.builds)))
 	return status, &id, nil
@@ -94,7 +105,7 @@ func (e *Engine) GetPayload(_ context.Context, id execution.PayloadID) (*executi
 	}
 	build := &e.builds[n-1]
 	a := &build.attributes
-	built := &execution.BuiltPayload{Value: big.NewInt(e.value), Payload: izar.ExecutionPayload{
+	built := &execution.BuiltPayload{Value: big.NewInt(e.value), Requests: build.requests, Payload: izar.ExecutionPayload{
 		ParentHash: build.parent, FeeRecipient: a.SuggestedFeeRecipient, PrevRandao: a.PrevRandao, GasLimit: a.TargetGasLimit,
 		SlotNumber: uint64(a.SlotNumber), BlockNumber: uint64(a.SlotNumber), Timestamp: a.Timestamp, Withdrawals: a.Withdrawals,
 	}}
@@ -105,7 +116,7 @@ func (e *Engine) GetPayload(_ context.Context, id execution.PayloadID) (*executi
 	built.Blobs.Proofs = slices.Repeat([]types.KZGProof{{0xc0}}, e.blobs*da.NumberOfColumns)
 	var err error
 	built.Payload.BlockHash, err = execution.BlockHash(e.config, &izar.ExecutionPayloadEnvelope{
-		Payload: built.Payload, ParentBeaconBlockRoot: a.ParentBeaconBlockRoot,
+		Payload: built.Payload, ExecutionRequests: built.Requests, ParentBeaconBlockRoot: a.ParentBeaconBlockRoot,
 	})
 	return built, err
 }

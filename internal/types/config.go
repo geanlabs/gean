@@ -73,6 +73,11 @@ type Config struct {
 	MaxAttestationsIzar                       uint64
 	MaxAttesterSlashingsIzar                  uint64
 	MaxProposerSlashings                      uint64
+	MaxAttestationsElectra                    uint64
+	MaxAttesterSlashingsElectra               uint64
+	MaxVoluntaryExits                         uint64
+	MaxBLSToExecutionChanges                  uint64
+	MaxPayloadAttestations                    uint64
 	ShardCommitteePeriod                      uint64
 	MinBuilderWithdrawabilityDelay            uint64
 	ConsolidationChurnLimitQuotient           uint64
@@ -186,6 +191,11 @@ func ParseConfig(data []byte) (*Config, error) {
 		{"MAX_ATTESTATIONS_IZAR", &c.MaxAttestationsIzar},
 		{"MAX_ATTESTER_SLASHINGS_IZAR", &c.MaxAttesterSlashingsIzar},
 		{"MAX_PROPOSER_SLASHINGS", &c.MaxProposerSlashings},
+		{"MAX_ATTESTATIONS_ELECTRA", &c.MaxAttestationsElectra},
+		{"MAX_ATTESTER_SLASHINGS_ELECTRA", &c.MaxAttesterSlashingsElectra},
+		{"MAX_VOLUNTARY_EXITS", &c.MaxVoluntaryExits},
+		{"MAX_BLS_TO_EXECUTION_CHANGES", &c.MaxBLSToExecutionChanges},
+		{"MAX_PAYLOAD_ATTESTATIONS", &c.MaxPayloadAttestations},
 	} {
 		value, ok := p.values[v.name].(uint64)
 		if !ok {

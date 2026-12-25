@@ -24,13 +24,18 @@ func (n *testNode) produce(slot types.Slot) (*Produced, error) {
 
 func (n *testNode) produceWith(slot types.Slot, terms BidTerms) (*Produced, error) {
 	n.t.Helper()
+	return n.produceFrom(slot, Reveal{Izar: n.blocks.Reveal(slot)}, terms)
+}
+
+func (n *testNode) produceFrom(slot types.Slot, reveal Reveal, terms BidTerms) (*Produced, error) {
+	n.t.Helper()
 	type result struct {
 		produced *Produced
 		err      error
 	}
 	done := make(chan result, 1)
 	go func() {
-		p, err := n.Produce(n.t.Context(), slot, n.blocks.Reveal(slot), [32]byte{'g'}, terms)
+		p, err := n.Produce(n.t.Context(), slot, reveal, [32]byte{'g'}, terms)
 		done <- result{p, err}
 	}()
 	for {
@@ -46,13 +51,13 @@ func (n *testNode) produceWith(slot types.Slot, terms BidTerms) (*Produced, erro
 // publish imports a produced block with its payload and columns.
 func (n *testNode) publish(p *Produced) error {
 	n.t.Helper()
-	columns, err := da.Sidecars(p.Block.Slot, p.Envelope.BeaconBlockRoot, p.Blobs.Blobs, p.Blobs.Proofs)
+	columns, err := da.Sidecars(p.Block.Slot(), p.Root, p.Blobs.Blobs, p.Blobs.Proofs)
 	if err != nil {
 		n.t.Fatal(err)
 	}
-	return errors.Join(n.ImportBlock(n.t.Context(), &versioned.Block{Izar: &izar.SignedBeaconBlock{Message: *p.Block}}),
+	return errors.Join(n.ImportBlock(n.t.Context(), p.Block),
 		n.AddColumns(n.t.Context(), columns),
-		n.ImportPayload(n.t.Context(), &versioned.Envelope{Izar: &izar.SignedExecutionPayloadEnvelope{Message: *p.Envelope}}))
+		n.ImportPayload(n.t.Context(), p.Envelope))
 }
 
 func (n *testNode) nextSlot() {
@@ -73,10 +78,10 @@ func TestProducedBlocksAreImported(t *testing.T) {
 		if err := n.publish(p); err != nil {
 			t.Fatalf("slot %d: %v", slot, err)
 		}
-		if head := n.Status().HeadRoot; head != p.Envelope.BeaconBlockRoot {
-			t.Fatalf("slot %d: head %x, want the new block %x", slot, head, p.Envelope.BeaconBlockRoot)
+		if head := n.Status().HeadRoot; head != p.Root {
+			t.Fatalf("slot %d: head %x, want the new block %x", slot, head, p.Root)
 		}
-		if parent != nil && p.Envelope.Payload.ParentHash != parent.Envelope.Payload.BlockHash {
+		if parent != nil && p.Envelope.Message().Payload.ParentHash != parent.Envelope.Message().Payload.BlockHash {
 			t.Errorf("slot %d: the payload is not on the one before", slot)
 		}
 		parent = p
@@ -108,7 +113,7 @@ func TestProduceTakesVotes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a := p.Block.Body.Attestations; len(a) != 1 || len(a[0].Signature) != len(votes) {
+	if a := p.Block.Izar.Message.Body.Attestations; len(a) != 1 || len(a[0].Signature) != len(votes) {
 		t.Errorf("%d attestations, want one of %d votes", len(a), len(votes))
 	}
 	if err := n.publish(p); err != nil {
@@ -137,7 +142,7 @@ func TestProduceWithoutBadVotes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if count := len(p.Block.Body.Attestations); count != 0 {
+	if count := len(p.Block.Izar.Message.Body.Attestations); count != 0 {
 		t.Errorf("%d attestations, want none", count)
 	}
 }
@@ -210,7 +215,7 @@ func TestProduceWithBid(t *testing.T) {
 		if tt.taken {
 			value = big.NewInt(int64(tt.bid.Message.Value) * gwei) //nolint:gosec // The values taken are small.
 		}
-		builders := p.Block.Body.SignedExecutionPayloadBid.Message.BuilderIndex == 0
+		builders := p.Block.Izar.Message.Body.SignedExecutionPayloadBid.Message.BuilderIndex == 0
 		if builders != tt.taken || (p.Envelope == nil) != tt.taken || (n.Made(p.Root) == nil) != tt.taken || p.Value.Cmp(value) != 0 {
 			t.Errorf("%s: a builder's block %t of value %d, want %t of %d", tt.name, builders, p.Value, tt.taken, value)
 		}
@@ -221,10 +226,10 @@ func TestProduceWithBid(t *testing.T) {
 		t.Fatal(err)
 	}
 	own := &execution.BuiltPayload{Value: new(big.Int), OverrideBuilder: true}
-	if preferBid(good, BidTerms{Boost: 100}, own) {
+	if preferBid(&versioned.Bid{Izar: good}, BidTerms{Boost: 100}, own) {
 		t.Error("took a bid against the advice of the execution client")
 	}
-	if own.OverrideBuilder = false; !preferBid(good, BidTerms{Boost: 100}, own) {
+	if own.OverrideBuilder = false; !preferBid(&versioned.Bid{Izar: good}, BidTerms{Boost: 100}, own) {
 		t.Error("did not take the bid without that advice")
 	}
 
@@ -239,7 +244,7 @@ func TestProduceWithBid(t *testing.T) {
 	if err != nil || made.Envelope != nil {
 		t.Fatalf("made %+v, %v, want a block with the bid", made, err)
 	}
-	if err := n.ImportBlock(t.Context(), &versioned.Block{Izar: &izar.SignedBeaconBlock{Message: *made.Block}}); err != nil {
+	if err := n.ImportBlock(t.Context(), made.Block); err != nil {
 		t.Errorf("import: %v", err)
 	}
 }
@@ -266,7 +271,7 @@ func TestProduceOnEmptyParent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Block.ParentRoot != chain[1].Root || p.Envelope.Payload.ParentHash != chain[0].Envelope.Message.Payload.BlockHash {
+	if p.Block.Header().ParentRoot != chain[1].Root || p.Envelope.Message().Payload.ParentHash != chain[0].Envelope.Message.Payload.BlockHash {
 		t.Error("the block is not on the last block and the last payload")
 	}
 	if err := n.publish(p); err != nil {
@@ -301,7 +306,7 @@ func TestPayloadIsStartedAhead(t *testing.T) {
 	if builds := n.engine.Builds(); len(builds) != 1 {
 		t.Errorf("%d payloads were started, want 1", len(builds))
 	}
-	if got := p.Envelope.Payload; got.FeeRecipient != preference.FeeRecipient || got.GasLimit != preference.GasLimit {
+	if got := p.Envelope.Message().Payload; got.FeeRecipient != preference.FeeRecipient || got.GasLimit != preference.GasLimit {
 		t.Errorf("fee recipient %x and gas limit %d, want %x and %d", got.FeeRecipient, got.GasLimit, preference.FeeRecipient, preference.GasLimit)
 	}
 }

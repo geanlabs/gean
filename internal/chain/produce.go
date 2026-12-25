@@ -13,10 +13,13 @@ import (
 	"github.com/geanlabs/gean/internal/core/logger"
 	"github.com/geanlabs/gean/internal/execution"
 	"github.com/geanlabs/gean/internal/p2p/validate"
-	"github.com/geanlabs/gean/internal/state"
 	"github.com/geanlabs/gean/internal/telemetry"
+	"github.com/geanlabs/gean/internal/transition/heze"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
+	"github.com/geanlabs/gean/internal/transition/rules"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/gloas"
+	hezetypes "github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
 	"github.com/geanlabs/gean/internal/types/versioned"
 )
@@ -53,7 +56,7 @@ type proposals struct {
 	// made has what was made for the last slots with payloads of this node, by block. Its lock is mu.
 	made map[types.Root]*Produced
 	// bids has the best bid of a builder for each slot and parent. Its lock is mu.
-	bids map[bidParent]*izar.SignedExecutionPayloadBid
+	bids map[bidParent]*versioned.Bid
 }
 
 // build is a payload in the making.
@@ -94,9 +97,10 @@ type proposal struct {
 	// requests are of the parent's payload, or nil if the block does not build on it.
 	requests *izar.ExecutionRequests
 	// before is the state that the block is applied to, and must not be changed. The other one has the
-	// parent's payload applied too.
-	before, state *izar.BeaconState
+	// parent's payload applied too, and is as Heze has it if the block is of Gloas.
+	before, state *versioned.State
 	operations    *transition.Operations
+	blsOperations *heze.Operations
 	selected      time.Time
 	forkchoice    execution.ForkchoiceState
 	attributes    execution.PayloadAttributes
@@ -127,38 +131,38 @@ func (c *Chain) propose(ctx context.Context, slot types.Slot) (*proposal, error)
 		if store.ShouldBuildOnFull(parent, slot) {
 			p.requests = c.Importer.ExecutionRequests(parent.Root)
 		}
-		p.operations, p.selected = c.pool.Operations(), time.Now()
+		p.operations, p.blsOperations, p.selected = c.pool.Operations(), c.blsPool.Operations(slot), time.Now()
 		p.forkchoice = c.forkchoiceState(types.Hash32{})
 	}); err != nil || refusal != nil {
 		return nil, errors.Join(err, refusal)
 	}
 
 	var err error
-	if p.before, err = versioned.IzarState(c.stateAt(ctx, p.parentRoot, slot)); err != nil {
+	if p.before, err = c.stateAt(ctx, p.parentRoot, slot); err != nil {
 		return nil, err
 	}
+	run := c.Importer.Rules()
 	var ok bool
-	if p.proposer, ok = transition.ProposerAt(c.Config, p.before, slot); !ok {
+	if p.proposer, ok = run.ProposerAt(p.before, slot); !ok {
 		return nil, fmt.Errorf("no proposer for slot %d", slot)
 	}
-	p.state = state.Copy(p.before)
-	withdrawals := p.state.PayloadExpectedWithdrawals
-	if p.requests != nil {
-		if withdrawals, err = transition.ApplyParentPayload(c.Config, p.state, p.requests); err != nil {
-			return nil, err
-		}
+	var withdrawals []izar.Withdrawal
+	p.state, withdrawals, err = run.ForProposal(p.before, p.requests, rules.Verifiers{BLS: c.Importer.VerifyBLS, XMSS: c.Importer.Verify})
+	if err != nil {
+		return nil, err
 	}
-	p.forkchoice.Head = p.state.LatestBlockHash
+	p.forkchoice.Head = p.state.LatestBlockHash()
 	preference, _ := c.preference(p.proposer)
 	if preference.GasLimit == 0 {
-		preference.GasLimit = p.state.LatestExecutionPayloadBid.GasLimit
+		preference.GasLimit = p.state.LatestBid().GasLimit
 	}
 	if preference.GasLimit == 0 {
 		preference.GasLimit = defaultGasLimit
 	}
+	mixes, epoch := p.state.RandaoMixes(), transition.ComputeEpochAtSlot(c.Config, slot)
 	p.attributes = execution.PayloadAttributes{
-		Timestamp:             p.state.GenesisTime + uint64(slot)*c.Config.SlotDurationMs/1000,
-		PrevRandao:            transition.GetRandaoMix(c.Config, p.state, transition.ComputeEpochAtSlot(c.Config, slot)),
+		Timestamp:             p.state.GenesisTime() + uint64(slot)*c.Config.SlotDurationMs/1000,
+		PrevRandao:            mixes[uint64(epoch)%c.Config.EpochsPerHistoricalVector],
 		SuggestedFeeRecipient: preference.FeeRecipient, Withdrawals: withdrawals, ParentBeaconBlockRoot: p.parentRoot,
 		SlotNumber: slot, TargetGasLimit: preference.GasLimit,
 	}
@@ -186,12 +190,12 @@ func (c *Chain) startBuild(ctx context.Context, p *proposal) (*build, error) {
 // buildAhead starts the payload of a slot if its proposer is one of this node's.
 func (c *Chain) buildAhead(slot types.Slot) {
 	head := c.Importer.ForkChoice().Head()
-	s, err := versioned.IzarState(c.Importer.State(head.Root))
+	s, err := c.Importer.State(head.Root)
 	if err != nil {
 		logger.Error(logger.Chain, "read the head's state: %v", err)
 		return
 	}
-	proposer, known := transition.ProposerAt(c.Config, s, slot)
+	proposer, known := c.Importer.Rules().ProposerAt(s, slot)
 	if _, ours := c.preference(proposer); !known || !ours {
 		return
 	}
@@ -208,26 +212,49 @@ func (c *Chain) buildAhead(slot types.Slot) {
 
 // Produced is a block for its proposer to sign, and the payload to reveal after it.
 type Produced struct {
-	Root  types.Root
-	Block *izar.BeaconBlock
+	Root types.Root
+	// Block and Envelope have no signature yet.
+	Block *versioned.Block
 	// Value is what the payload pays the proposer, in wei.
 	Value *big.Int
 	// Envelope is nil if the payload is a builder's, who reveals it.
-	Envelope *izar.ExecutionPayloadEnvelope
+	Envelope *versioned.Envelope
 	Blobs    execution.BlobsBundle
+}
+
+// Reveal is what the proposer of a block reveals for randomness. The fork of the block's slot says which one counts.
+type Reveal struct {
+	BLS  types.BLSSignature
+	Izar izar.VRFProof
+}
+
+// contents is a block's body before its bid. Exactly one is set.
+type contents struct {
+	bls  *hezetypes.BeaconBlockBody
+	izar *izar.BeaconBlockBody
+}
+
+// emptyContents returns contents without operations.
+func (c *Chain) emptyContents(p *proposal, reveal *Reveal, graffiti [32]byte) contents {
+	if p.before.Izar != nil {
+		return contents{izar: &izar.BeaconBlockBody{RandaoReveal: reveal.Izar, Graffiti: graffiti}}
+	}
+	return contents{bls: &hezetypes.BeaconBlockBody{
+		RandaoReveal: reveal.BLS, Graffiti: graffiti, SyncAggregate: heze.NoSyncAggregate(c.Config),
+	}}
 }
 
 // Produce makes the block of a slot, whose proposer has the given reveal. Its payload is the node's own or that of the best
 // bid, by the terms.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/validator.md#block-and-sidecar-proposal
-func (c *Chain) Produce(ctx context.Context, slot types.Slot, reveal izar.VRFProof, graffiti [32]byte, terms BidTerms) (*Produced, error) {
+func (c *Chain) Produce(ctx context.Context, slot types.Slot, reveal Reveal, graffiti [32]byte, terms BidTerms) (*Produced, error) {
 	p, err := c.propose(ctx, slot)
 	if err != nil {
 		return nil, err
 	}
 	measured := &telemetry.Proposal{Slot: slot, Proposer: p.proposer, Parent: p.parentRoot, Selected: p.selected}
-	produced, err := c.produce(ctx, p, reveal, graffiti, terms, measured)
+	produced, err := c.produce(ctx, p, &reveal, graffiti, terms, measured)
 	if err != nil {
 		c.Telemetry.Proposed(measured, types.Root{}, err)
 		return nil, err
@@ -238,7 +265,7 @@ func (c *Chain) Produce(ctx context.Context, slot types.Slot, reveal izar.VRFPro
 }
 
 // produce makes the block of a proposal, and fills in how packing it went.
-func (c *Chain) produce(ctx context.Context, p *proposal, reveal izar.VRFProof, graffiti [32]byte, terms BidTerms,
+func (c *Chain) produce(ctx context.Context, p *proposal, reveal *Reveal, graffiti [32]byte, terms BidTerms,
 	measured *telemetry.Proposal) (*Produced, error) {
 	built, buildErr := c.build(ctx, p)
 	bid := c.bidFor(p, terms)
@@ -248,31 +275,48 @@ func (c *Chain) produce(ctx context.Context, p *proposal, reveal izar.VRFProof, 
 		}
 		logger.Warn(logger.Chain, "only a builder has a payload for slot %d: %v", p.slot, buildErr)
 	}
-	body := izar.BeaconBlockBody{RandaoReveal: reveal, Graffiti: graffiti}
-	measured.Started = time.Now()
-	measured.Packed, measured.PackErr = transition.Pack(c.Config, p.state, &body, p.operations)
-	measured.Finished = time.Now()
-	if measured.PackErr != nil {
-		return nil, measured.PackErr
+	packed := c.emptyContents(p, reveal, graffiti)
+	if err := c.pack(p, packed, measured); err != nil {
+		return nil, err
 	}
-	own := func(body izar.BeaconBlockBody) (*Produced, error) { return c.assemble(p, body, built) }
-	builders := func(body izar.BeaconBlockBody) (*Produced, error) { return c.assembleWithBid(p, body, bid) }
+	// A block without operations is worth more than none.
+	either := func(assemble func(contents) (*Produced, error)) (*Produced, error) {
+		produced, err := assemble(packed)
+		if err != nil {
+			logger.Error(logger.Chain, "a block of slot %d with its operations is invalid: %v", p.slot, err)
+			produced, err = assemble(c.emptyContents(p, reveal, graffiti))
+		}
+		return produced, err
+	}
+	own := func(body contents) (*Produced, error) { return c.assemble(p, body, built) }
+	builders := func(body contents) (*Produced, error) { return c.assembleWithBid(p, body, bid) }
 	switch {
 	case bid == nil:
-		return c.assembleAnyway(p, body, own)
+		return either(own)
 	case built == nil:
-		return c.assembleAnyway(p, body, builders)
+		return either(builders)
 	}
 	first, second := own, builders
 	if preferBid(bid, terms, built) {
 		first, second = builders, own
 	}
-	produced, err := c.assembleAnyway(p, body, first)
+	produced, err := either(first)
 	if err != nil {
-		logger.Error(logger.Chain, "slot %d gets its other payload, of the node and builder %d: %v", p.slot, bid.Message.BuilderIndex, err)
-		produced, err = c.assembleAnyway(p, body, second)
+		logger.Error(logger.Chain, "slot %d gets its other payload, of the node and builder %d: %v", p.slot, bid.Message().BuilderIndex, err)
+		produced, err = either(second)
 	}
 	return produced, err
+}
+
+// pack fills a block's contents with operations.
+func (c *Chain) pack(p *proposal, body contents, measured *telemetry.Proposal) error {
+	if body.bls != nil {
+		return c.Importer.Rules().Pack(p.state.Heze, p.parentRoot, body.bls, p.blsOperations)
+	}
+	measured.Started = time.Now()
+	measured.Packed, measured.PackErr = transition.Pack(c.Config, p.state.Izar, body.izar, p.operations)
+	measured.Finished = time.Now()
+	return measured.PackErr
 }
 
 // build has the execution client build the payload of a proposal, and waits for it.
@@ -295,25 +339,15 @@ func (c *Chain) build(ctx context.Context, p *proposal) (*execution.BuiltPayload
 	return built, nil
 }
 
-// assembleAnyway completes a block, without its operations if they make it invalid.
-func (c *Chain) assembleAnyway(p *proposal, body izar.BeaconBlockBody, assemble func(izar.BeaconBlockBody) (*Produced, error)) (*Produced, error) {
-	produced, err := assemble(body)
-	if err != nil && len(body.ProposerSlashings)+len(body.AttesterSlashings)+len(body.Attestations) > 0 {
-		// A block without operations is worth more than none.
-		logger.Error(logger.Chain, "a block of slot %d with its operations is invalid: %v", p.slot, err)
-		produced, err = assemble(izar.BeaconBlockBody{RandaoReveal: body.RandaoReveal, Graffiti: body.Graffiti})
-	}
-	return produced, err
-}
-
 func (c *Chain) keep(produced *Produced) {
-	c.Telemetry.Built(produced.Root, produced.Block.Slot, produced.Block.ProposerIndex)
+	block := produced.Block.Header()
+	c.Telemetry.Built(produced.Root, block.Slot, block.ProposerIndex)
 	if produced.Envelope == nil {
 		return
 	}
 	c.proposals.mu.Lock()
 	defer c.proposals.mu.Unlock()
-	maps.DeleteFunc(c.proposals.made, func(_ types.Root, old *Produced) bool { return old.Block.Slot+1 < produced.Block.Slot })
+	maps.DeleteFunc(c.proposals.made, func(_ types.Root, old *Produced) bool { return old.Block.Slot()+1 < block.Slot })
 	c.proposals.made[produced.Root] = produced
 }
 
@@ -324,62 +358,79 @@ func (c *Chain) Made(block types.Root) *Produced {
 	return c.proposals.made[block]
 }
 
-// finish completes a block that has its bid, and checks it as peers will. It also returns the block's post state.
-func (c *Chain) finish(p *proposal, body izar.BeaconBlockBody) (*Produced, *izar.BeaconState, error) {
-	if p.requests != nil {
-		body.ParentExecutionRequests = *p.requests
+// block returns the block of a proposal, without its state root.
+func (p *proposal) block(body contents, bid *versioned.Bid) *versioned.Block {
+	requests := p.requests
+	if requests == nil {
+		requests = &izar.ExecutionRequests{}
 	}
-	block := &izar.BeaconBlock{Slot: p.slot, ProposerIndex: p.proposer, ParentRoot: p.parentRoot, Body: body}
-	post := state.Copy(p.before)
-	if err := c.Importer.SideBySide(func(verify transition.SignatureVerifier) error {
-		return transition.ProcessBlock(c.Config, post, block, verify)
+	if body.izar != nil {
+		full := *body.izar
+		full.SignedExecutionPayloadBid, full.ParentExecutionRequests = *bid.Izar, *requests
+		return &versioned.Block{Izar: &izar.SignedBeaconBlock{
+			Message: izar.BeaconBlock{Slot: p.slot, ProposerIndex: p.proposer, ParentRoot: p.parentRoot, Body: full},
+		}}
+	}
+	full := *body.bls
+	full.SignedExecutionPayloadBid, full.ParentExecutionRequests = *bid.BLS, *requests
+	block := &hezetypes.BeaconBlock{Slot: p.slot, ProposerIndex: p.proposer, ParentRoot: p.parentRoot, Body: full}
+	if s := p.before.Gloas; s != nil {
+		return &versioned.Block{Gloas: &gloas.SignedBeaconBlock{Message: *gloas.NewBeaconBlock(block, s.Eth1Data)}}
+	}
+	return &versioned.Block{Heze: &hezetypes.SignedBeaconBlock{Message: *block}}
+}
+
+// finish completes a block, and checks it as peers will. It also returns the block's post state.
+func (c *Chain) finish(p *proposal, body contents, bid *versioned.Bid) (*Produced, *versioned.State, error) {
+	block := p.block(body, bid)
+	var post *versioned.State
+	if err := c.Importer.SideBySide(func(verify rules.Verifiers) (err error) {
+		post, err = c.states.rules.Seal(p.before, block, verify)
+		return err
 	}); err != nil {
 		return nil, nil, err
 	}
-	var err error
-	if block.StateRoot, err = c.states.rules.Root(&versioned.State{Izar: post}); err != nil {
-		return nil, nil, err
-	}
-	root, err := c.Config.SSZ().HashTreeRoot(block)
+	root, err := c.Config.SSZ().HashTreeRoot(block.Message())
 	return &Produced{Root: root, Block: block}, post, err
 }
 
 // assembleWithBid completes a block whose payload a builder has.
-func (c *Chain) assembleWithBid(p *proposal, body izar.BeaconBlockBody, bid *izar.SignedExecutionPayloadBid) (*Produced, error) {
-	body.SignedExecutionPayloadBid = *bid
-	produced, _, err := c.finish(p, body)
+func (c *Chain) assembleWithBid(p *proposal, body contents, bid *versioned.Bid) (*Produced, error) {
+	produced, _, err := c.finish(p, body, bid)
 	if err != nil {
 		return nil, err
 	}
-	produced.Value = inWei(bid.Message.Value)
+	produced.Value = inWei(bid.Message().Value)
 	return produced, nil
 }
 
 // assemble completes a block around a payload, and checks both as peers will.
-func (c *Chain) assemble(p *proposal, body izar.BeaconBlockBody, built *execution.BuiltPayload) (*Produced, error) {
-	requestsRoot, err := c.Config.SSZ().HashTreeRoot(&built.Requests)
-	if err != nil {
-		return nil, err
-	}
-	payload := &built.Payload
-	body.SignedExecutionPayloadBid.Message = izar.ExecutionPayloadBid{
+func (c *Chain) assemble(p *proposal, body contents, built *execution.BuiltPayload) (*Produced, error) {
+	run, fork, payload := c.Importer.Rules(), p.before.Fork(), &built.Payload
+	bid, err := run.SelfBuiltBid(fork, izar.ExecutionPayloadBid{
 		ParentBlockHash: payload.ParentHash, ParentBlockRoot: p.parentRoot, BlockHash: payload.BlockHash,
 		PrevRandao: payload.PrevRandao, FeeRecipient: payload.FeeRecipient, GasLimit: payload.GasLimit,
-		BuilderIndex: transition.BuilderIndexSelfBuild, Slot: p.slot, BlobKZGCommitments: built.Blobs.Commitments,
-		ExecutionRequestsRoot: requestsRoot,
-	}
-	produced, post, err := c.finish(p, body)
+		Slot: p.slot, BlobKZGCommitments: built.Blobs.Commitments,
+	}, &built.Requests)
 	if err != nil {
 		return nil, err
 	}
-	envelope := &izar.ExecutionPayloadEnvelope{
+	produced, post, err := c.finish(p, body, bid)
+	if err != nil {
+		return nil, err
+	}
+	message := &izar.ExecutionPayloadEnvelope{
 		Payload: *payload, ExecutionRequests: built.Requests, BuilderIndex: transition.BuilderIndexSelfBuild,
 		ParentBeaconBlockRoot: p.parentRoot, BeaconBlockRoot: produced.Root,
 	}
-	if err := transition.CheckExecutionPayloadEnvelope(c.Config, post, envelope); err != nil {
+	envelope, err := versioned.UnsignedEnvelope(fork, message)
+	if err != nil {
+		return nil, err
+	}
+	if err := run.CheckEnvelope(post, envelope, nil); err != nil {
 		return nil, fmt.Errorf("payload: %w", err)
 	}
-	hash, err := execution.BlockHash(c.Config, envelope)
+	hash, err := execution.BlockHash(c.Config, message)
 	if err != nil {
 		return nil, err
 	}

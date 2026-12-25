@@ -14,6 +14,7 @@ import (
 	"github.com/geanlabs/gean/internal/transition/heze"
 	"github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
+	gloastypes "github.com/geanlabs/gean/internal/types/gloas"
 	hezetypes "github.com/geanlabs/gean/internal/types/heze"
 	izartypes "github.com/geanlabs/gean/internal/types/izar"
 	"github.com/geanlabs/gean/internal/types/versioned"
@@ -187,6 +188,73 @@ func (r *Rules) Apply(parent *versioned.State, b *versioned.Block, v Verifiers) 
 		return nil, err
 	}
 	return s, nil
+}
+
+// Seal gives a block that has no signature yet its state root, and returns the block's post state. It takes the parent's
+// post state advanced to the block's slot, and leaves it as it is.
+func (r *Rules) Seal(before *versioned.State, b *versioned.Block, v Verifiers) (*versioned.State, error) {
+	if b.Fork() != before.Fork() {
+		return nil, fmt.Errorf("block of slot %d is of %s, on a state of %s", b.Slot(), b.Fork(), before.Fork())
+	}
+	s := copyState(before)
+	var err error
+	switch {
+	case b.Gloas != nil:
+		err = gloas.Seal(r.config, r.hashers.Gloas, &r.committees, s.Gloas, &b.Gloas.Message, v.BLS)
+	case b.Heze != nil:
+		err = heze.Seal(r.config, r.hashers.Heze, &r.committees, s.Heze, &b.Heze.Message, v.BLS)
+	default:
+		if err = izar.ProcessBlock(r.config, s.Izar, &b.Izar.Message, v.XMSS); err == nil {
+			b.Izar.Message.StateRoot, err = r.hashers.Izar.Root(s.Izar)
+		}
+	}
+	return s, err
+}
+
+// ForProposal returns a state to choose a block's contents by, given the parent's post state advanced to the block's
+// slot, and the withdrawals that the block's payload has to have. The requests are of the parent's payload, or nil if the
+// block does not build on it. The state is a copy, and as Heze has it if it is of Gloas.
+func (r *Rules) ForProposal(before *versioned.State, requests *izartypes.ExecutionRequests, v Verifiers) (*versioned.State, []izartypes.Withdrawal, error) {
+	s := copyState(before)
+	if s.Gloas != nil {
+		s = &versioned.State{Heze: s.Gloas.Heze()}
+	}
+	if s.Izar != nil {
+		withdrawals := s.Izar.PayloadExpectedWithdrawals
+		var err error
+		if requests != nil {
+			withdrawals, err = izar.ApplyParentPayload(r.config, s.Izar, requests)
+		}
+		return s, withdrawals, err
+	}
+	withdrawals := s.Heze.PayloadExpectedWithdrawals
+	var err error
+	if requests != nil {
+		withdrawals, err = heze.ApplyParentPayload(r.config, &r.committees, s.Heze, requests, v.BLS)
+	}
+	return s, withdrawals, err
+}
+
+// SelfBuiltBid returns the bid of a proposer for its own payload, whose requests are given.
+func (r *Rules) SelfBuiltBid(fork types.Fork, message izartypes.ExecutionPayloadBid, requests *izartypes.ExecutionRequests) (*versioned.Bid, error) {
+	var hashed any = requests
+	if fork == types.Gloas {
+		hashed = gloastypes.NewExecutionRequests(requests)
+	}
+	root, err := r.config.SSZ().HashTreeRoot(hashed)
+	if err != nil {
+		return nil, err
+	}
+	message.BuilderIndex, message.ExecutionRequestsRoot = izar.BuilderIndexSelfBuild, root
+	if fork == types.Izar {
+		return &versioned.Bid{Izar: &izartypes.SignedExecutionPayloadBid{Message: message}}, nil
+	}
+	return &versioned.Bid{BLS: heze.SelfBuiltBid(message)}, nil
+}
+
+// Pack is heze.Pack.
+func (r *Rules) Pack(s *hezetypes.BeaconState, parent types.Root, body *hezetypes.BeaconBlockBody, operations *heze.Operations) error {
+	return heze.Pack(r.config, &r.committees, s, parent, body, operations)
 }
 
 // ProposerAt returns the proposer of a slot in the state's epoch or the next, or false if the state does not know it. A

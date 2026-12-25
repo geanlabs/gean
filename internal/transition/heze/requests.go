@@ -49,6 +49,26 @@ func (p *BlockProcessor) ProcessParentExecutionPayload(block *heze.BeaconBlock) 
 	return p.applyParentExecutionPayload(requests)
 }
 
+// ApplyParentPayload does to a state at the slot of a proposal what a block does first if it builds on
+// the parent's payload, which has the given requests. It returns the withdrawals that the new payload
+// has to have.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/validator.md#executionpayload
+func ApplyParentPayload(c *types.Config, cache *CommitteeCache, s *heze.BeaconState, requests *izar.ExecutionRequests, verify SignatureVerifier) ([]izar.Withdrawal, error) {
+	p, err := NewBlockProcessor(c, cache, s, verify)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.applyParentExecutionPayload(requests); err != nil {
+		return nil, err
+	}
+	w, err := sweepWithdrawals(c, s)
+	if err != nil {
+		return nil, err
+	}
+	return w.withdrawals, nil
+}
+
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/heze/beacon-chain.md#modified-apply_parent_execution_payload
 func (p *BlockProcessor) applyParentExecutionPayload(requests *izar.ExecutionRequests) error {
 	c, s := p.config, p.state

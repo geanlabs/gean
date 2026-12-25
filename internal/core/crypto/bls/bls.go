@@ -1,4 +1,4 @@
-// Package bls verifies the BLS signatures that validators and builders make before Izar.
+// Package bls verifies and aggregates the BLS signatures that validators and builders make before Izar.
 package bls
 
 import (
@@ -56,6 +56,27 @@ func Verify(keys []*PublicKey, message [32]byte, signature [96]byte) error {
 		return ErrInvalidSignature
 	}
 	return nil
+}
+
+// AggregateSignatures returns the sum of signatures, compressed. That of none is the point at infinity.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#bls-signatures
+func AggregateSignatures(signatures [][96]byte) ([96]byte, error) {
+	if len(signatures) == 0 {
+		return [96]byte{0xc0}, nil
+	}
+	points := make([]*blst.P2Affine, len(signatures))
+	for i := range signatures {
+		points[i] = new(blst.P2Affine).Uncompress(signatures[i][:])
+		if points[i] == nil {
+			return [96]byte{}, ErrInvalidSignature
+		}
+	}
+	var sum blst.P2Aggregate
+	if !sum.Aggregate(points, true) {
+		return [96]byte{}, ErrInvalidSignature
+	}
+	return [96]byte(sum.ToAffine().Compress()), nil
 }
 
 func points(keys []*PublicKey) []*blst.P1Affine {

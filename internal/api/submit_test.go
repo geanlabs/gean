@@ -43,7 +43,7 @@ func (f *fixture) produced() (*izar.SignedBeaconBlock, *izar.SignedExecutionPayl
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	return &izar.SignedBeaconBlock{Message: *block}, &izar.SignedExecutionPayloadEnvelope{Message: *f.node.Made(root).Envelope}
+	return &izar.SignedBeaconBlock{Message: *block}, f.node.Made(root).Envelope.Izar
 }
 
 func TestPublishBlockAndEnvelope(t *testing.T) {

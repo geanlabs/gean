@@ -27,6 +27,7 @@ import (
 	"github.com/geanlabs/gean/internal/transition/rules"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 // Engine is the execution client.
@@ -79,6 +80,7 @@ type Chain struct {
 	// watching is the first epoch all of which this node was up for.
 	watching types.Epoch
 	pool     *pool.Pool
+	blsPool  *pool.BLS
 	// blocks and payloads are being imported.
 	blocks   map[types.Root]*blockImport
 	payloads map[types.Root]*payloadImport
@@ -111,6 +113,7 @@ func New(ctx context.Context, o Options) (*Chain, error) {
 		votes:     map[izar.AttestationData][]types.ValidatorIndex{},
 		live:      map[types.Epoch]map[types.ValidatorIndex]bool{},
 		pool:      pool.New(o.Config),
+		blsPool:   pool.NewBLS(o.Config),
 		blocks:    map[types.Root]*blockImport{},
 		payloads:  map[types.Root]*payloadImport{},
 		timely:    map[types.Root]bool{},
@@ -129,7 +132,7 @@ func New(ctx context.Context, o Options) (*Chain, error) {
 	c.states.rules = rules.New(o.Config)
 	c.proposals.preferences = map[types.ValidatorIndex]PayloadPreference{}
 	c.proposals.made = map[types.Root]*Produced{}
-	c.proposals.bids = map[bidParent]*izar.SignedExecutionPayloadBid{}
+	c.proposals.bids = map[bidParent]*versioned.Bid{}
 	c.events.subscribers = map[chan any]bool{}
 	return c, c.updateView()
 }
@@ -235,8 +238,12 @@ func (c *Chain) onSlot() {
 	if uint64(slot)%c.Config.SlotsPerEpoch == 0 {
 		if finalized, err := c.Importer.State(store.Finalized().Root); err != nil {
 			logger.Error(logger.Chain, "read the finalized state: %v", err)
-		} else if finalized.Izar != nil {
-			c.pool.Prune(transition.ComputeEpochAtSlot(c.Config, slot), finalized.Izar)
+		} else {
+			epoch := transition.ComputeEpochAtSlot(c.Config, slot)
+			if finalized.Izar != nil {
+				c.pool.Prune(epoch, finalized.Izar)
+			}
+			c.blsPool.Prune(epoch, finalized.AsHeze())
 		}
 	}
 	for root, p := range c.payloads {
