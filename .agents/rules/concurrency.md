@@ -1,6 +1,7 @@
 ---
 paths:
   - "internal/node/**"
+  - "internal/chain/**"
   - "internal/syncer/**"
   - "internal/core/lifecycle/**"
   - "internal/core/pending/**"
@@ -10,7 +11,7 @@ paths:
 
 # Concurrency
 
-- **Single writer.** The node's dispatch loop owns the consensus store and fork choice. Other
+- **Single writer.** The dispatch loop of `internal/chain` owns the consensus store and fork choice. Other
   goroutines (gossip validators, req/resp handlers, the syncer, workers) reach that state through
   channels and hooks, never directly.
 - **The loop keeps the slot clock.** Every event it handles delays the next tick, and the loop logs

@@ -21,10 +21,12 @@ internal/execution/    the Engine API client
 internal/da/           data availability: PeerDAS columns and sampling
 internal/importer/     block, envelope and column import
 internal/p2p/          topics, protocols and message handling
+internal/chain/        the goroutine that owns the chain, and what it answers peers
 internal/syncer/       range and by-root sync
 internal/api/          the Beacon API
 internal/node/         wires the node together; only cmd/gean imports it
 testing/spectest/      consensus-spec reference tests
+testing/testchain/     makes valid chains for tests
 testing/sim/           multi-node tests in one process on core/p2p/memnet
 ```
 

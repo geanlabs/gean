@@ -1,0 +1,281 @@
+// Package chain runs a chain: one goroutine owns its importer, fork choice and gossip checks, and has
+// others do what takes long.
+package chain
+
+import (
+	"context"
+	"errors"
+	"runtime"
+	"sync/atomic"
+	"time"
+
+	"github.com/libp2p/go-libp2p/core/peer"
+
+	"github.com/geanlabs/gean/internal/core/clock"
+	"github.com/geanlabs/gean/internal/core/lifecycle"
+	"github.com/geanlabs/gean/internal/core/logger"
+	"github.com/geanlabs/gean/internal/da"
+	"github.com/geanlabs/gean/internal/execution"
+	"github.com/geanlabs/gean/internal/forkchoice"
+	"github.com/geanlabs/gean/internal/importer"
+	"github.com/geanlabs/gean/internal/p2p"
+	"github.com/geanlabs/gean/internal/p2p/validate"
+	"github.com/geanlabs/gean/internal/store"
+	transition "github.com/geanlabs/gean/internal/transition/izar"
+	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/izar"
+)
+
+// Engine is the execution client.
+type Engine interface {
+	NewPayload(context.Context, *izar.NewPayloadRequest) (execution.PayloadStatus, error)
+	ForkchoiceUpdated(context.Context, execution.ForkchoiceState, *execution.PayloadAttributes, *[16]byte) (
+		execution.PayloadStatus, *execution.PayloadID, error)
+}
+
+// Options is what a chain is made of.
+type Options struct {
+	Config *types.Config
+	// Importer and Store belong to the chain from New on, though anyone may read the store.
+	Importer *importer.Importer
+	Store    *store.Store
+	Engine   Engine
+	Clock    clock.Clock
+	Verify   transition.SignatureVerifier
+	// GenesisRoot is the genesis validators root.
+	GenesisRoot   types.Root
+	GenesisTimeMs uint64
+	// Sampled has the columns that a block's data has to have, and MetaData what peers are told of them.
+	Sampled  []types.ColumnIndex
+	MetaData p2p.MetaData
+	// Wanted is called with each block and payload that something from a peer was found to need. It must
+	// not wait.
+	Wanted func(from peer.ID, missing validate.Missing)
+}
+
+// Chain is a running chain. Its exported methods may be called from any goroutine, except Receive and
+// Missing.
+type Chain struct {
+	Options
+
+	ctx   context.Context
+	calls chan func()
+	group lifecycle.Group
+
+	checker *validate.Checker
+	columns *da.Tracker
+	parked  parking
+	votes   map[izar.AttestationData][]types.ValidatorIndex
+	// blocks and payloads are being imported.
+	blocks   map[types.Root]*blockImport
+	payloads map[types.Root]*payloadImport
+	// transitions and engine each do one thing at a time, in order.
+	transitions, engine queue
+	// verifying has a place for each parked message whose signatures are being verified.
+	verifying chan struct{}
+
+	// sent is what the execution client was last told, or zero if that has to be repeated.
+	sent execution.ForkchoiceState
+	view atomic.Pointer[view]
+}
+
+// New returns a chain that Run starts. It stops when ctx is done.
+func New(ctx context.Context, o Options) (*Chain, error) {
+	c := &Chain{
+		Options: o, ctx: ctx, calls: make(chan func()),
+		checker:   validate.New(o.Config, o.Importer, o.Verify),
+		columns:   da.NewTracker(o.Sampled),
+		parked:    parking{},
+		votes:     map[izar.AttestationData][]types.ValidatorIndex{},
+		blocks:    map[types.Root]*blockImport{},
+		payloads:  map[types.Root]*payloadImport{},
+		verifying: make(chan struct{}, runtime.GOMAXPROCS(0)),
+	}
+	c.transitions.chain, c.engine.chain = c, c
+	return c, c.updateView()
+}
+
+// Run runs the chain until its context is done, and returns when all its goroutines have.
+func (c *Chain) Run() {
+	defer c.group.Close()
+	timer := c.Clock.NewTimer(0)
+	defer timer.Stop()
+	for {
+		select {
+		case <-c.ctx.Done():
+			return
+		case call := <-c.calls:
+			call()
+		case <-timer.C():
+			c.onSlot()
+			timer.Reset(c.untilNextSlot())
+		}
+	}
+}
+
+// post has the chain's goroutine call f, unless the chain stops first.
+func (c *Chain) post(f func()) bool {
+	select {
+	case c.calls <- f:
+		return true
+	case <-c.ctx.Done():
+		return false
+	}
+}
+
+// Do has the chain's goroutine call f, and returns when it has. An error means that f was not called.
+func (c *Chain) Do(ctx context.Context, f func(*validate.Checker)) error {
+	done := make(chan struct{})
+	select {
+	case c.calls <- func() { defer close(done); f(c.checker) }:
+		<-done
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.ctx.Done():
+		return c.ctx.Err()
+	}
+}
+
+// queue does jobs one after another on another goroutine. Each returns what the chain's goroutine is to
+// do with its result.
+type queue struct {
+	chain *Chain
+	busy  bool
+	jobs  []func() func()
+}
+
+func (q *queue) add(job func() func()) {
+	q.jobs = append(q.jobs, job)
+	q.next()
+}
+
+func (q *queue) next() {
+	if q.busy || len(q.jobs) == 0 {
+		return
+	}
+	job := q.jobs[0]
+	q.jobs = q.jobs[1:]
+	q.busy = true
+	q.chain.group.Go(func() {
+		finish := job()
+		q.chain.post(func() {
+			q.busy = false
+			finish()
+			q.next()
+		})
+	})
+}
+
+func (c *Chain) nowMs() uint64 { return clock.UnixMilli(c.Clock) }
+
+// clockSlot returns the slot it is.
+func (c *Chain) clockSlot() types.Slot {
+	now := c.nowMs()
+	return types.Slot((now - min(now, c.GenesisTimeMs)) / c.Config.SlotDurationMs)
+}
+
+// advance brings the chain's time up to now.
+func (c *Chain) advance() {
+	if err := c.Importer.OnTick(c.nowMs()); err != nil {
+		logger.Error(logger.Chain, "advance the clock: %v", err)
+	}
+}
+
+// onSlot does what is due at the start of a slot.
+func (c *Chain) onSlot() {
+	c.advance()
+	slot := c.Importer.ForkChoice().CurrentSlot()
+	c.checker.Prune()
+	store := c.Importer.ForkChoice()
+	c.columns.Prune(func(block types.Root, of types.Slot) bool {
+		return of+types.Slot(2*c.Config.SlotsPerEpoch) >= slot || store.Contains(block) && !store.PayloadVerified(block)
+	})
+	c.parked.prune(slot)
+	for root, p := range c.payloads {
+		switch {
+		case !store.Contains(root):
+			c.endPayload(root, errors.New("another chain was finalized"))
+		case p.failed:
+			// The execution client may have been away.
+			c.judge(root, p)
+		}
+	}
+	// It may also have restarted.
+	c.sent = execution.ForkchoiceState{}
+	c.updateHead()
+}
+
+func (c *Chain) untilNextSlot() time.Duration {
+	now, next := c.nowMs(), c.GenesisTimeMs
+	if now >= next {
+		next += ((now-next)/c.Config.SlotDurationMs + 1) * c.Config.SlotDurationMs
+	}
+	return time.UnixMilli(int64(next)).Sub(c.Clock.Now()) //nolint:gosec // It is a time not far from now.
+}
+
+// updateHead counts the votes that have come due, and tells the execution client and peers of the head.
+func (c *Chain) updateHead() {
+	store := c.Importer.ForkChoice()
+	for data, voters := range c.votes {
+		if data.Slot >= store.CurrentSlot() {
+			continue
+		}
+		if err := c.Importer.OnVotes(&data, voters); err != nil {
+			logger.Warn(logger.Chain, "%d votes of slot %d: %v", len(voters), data.Slot, err)
+		}
+		delete(c.votes, data)
+	}
+	if err := c.updateView(); err != nil {
+		logger.Error(logger.Chain, "read the store: %v", err)
+	}
+	c.tellEngine()
+}
+
+// tellEngine tells the execution client of the head, if that has changed and it has nothing else to do.
+func (c *Chain) tellEngine() {
+	if c.engine.busy || len(c.engine.jobs) > 0 {
+		return
+	}
+	store := c.Importer.ForkChoice()
+	head, ok := store.ExecutionHash(store.Head())
+	if !ok {
+		return
+	}
+	// The safe and finalized blocks are only known to be on the payloads that they build on.
+	safe, _ := store.ExecutionHash(forkchoice.Node{Root: store.Justified().Root, Status: forkchoice.Empty})
+	finalized, _ := store.ExecutionHash(forkchoice.Node{Root: store.Finalized().Root, Status: forkchoice.Empty})
+	state := execution.ForkchoiceState{Head: head, Safe: safe, Finalized: finalized}
+	if state == c.sent {
+		return
+	}
+	c.sent = state
+	var custody [16]byte
+	for _, column := range c.Sampled {
+		custody[column/8] |= 1 << (column % 8)
+	}
+	c.engine.add(func() func() {
+		status, _, err := c.Engine.ForkchoiceUpdated(c.ctx, state, nil, &custody)
+		return func() {
+			c.onHeadStatus(head, status, err)
+			// The head may have changed in the meantime.
+			c.tellEngine()
+		}
+	})
+}
+
+func (c *Chain) onHeadStatus(head types.Hash32, status execution.PayloadStatus, err error) {
+	store := c.Importer.ForkChoice()
+	switch {
+	case err != nil:
+		logger.Warn(logger.Chain, "tell the execution client the head: %v", err)
+	case status.Validity == execution.Valid:
+		store.ValidatePayload(head)
+	case status.Validity == execution.Invalid:
+		logger.Warn(logger.Chain, "head payload %x is invalid: %s", head, status.Reason)
+		if err := store.InvalidatePayload(head, status.LatestValidHash); err != nil {
+			logger.Error(logger.Chain, "%v", err)
+		}
+		c.updateHead()
+	}
+}

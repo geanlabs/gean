@@ -1,6 +1,7 @@
 package forkchoice
 
 import (
+	"iter"
 	"slices"
 
 	transition "github.com/geanlabs/gean/internal/transition/izar"
@@ -34,6 +35,16 @@ func (s *Store) PayloadParent(root types.Root) (types.Root, bool) {
 		}
 	}
 	return types.Root{}, false
+}
+
+// Ancestors yields a block and those before it, back to the first that fork choice holds.
+func (s *Store) Ancestors(root types.Root) iter.Seq[types.Root] {
+	return func(yield func(types.Root) bool) {
+		i, ok := s.indices[root]
+		for ok && yield(s.blocks[i].root) && s.blocks[i].parent >= 0 {
+			i = s.blocks[i].parent
+		}
+	}
 }
 
 // DependentRoot returns the block that settles the shuffling of epoch on the chain of a block that
