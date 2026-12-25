@@ -47,6 +47,7 @@ func TestRunCommand(t *testing.T) {
 		{"bad leaves", append(requiredValidator[:len(requiredValidator):len(requiredValidator)], "--xmss-leaves", "5"), 2, "", "-xmss-leaves"},
 		{"used leaf", append(requiredValidator[:len(requiredValidator):len(requiredValidator)], "--first-unused-leaf", "0"), 2, "", "registration"},
 		{"long graffiti", append(requiredValidator[:len(requiredValidator):len(requiredValidator)], "--graffiti", strings.Repeat("g", 33)), 2, "", "33 bytes"},
+		{"BLS keys without passwords", append(requiredValidator[:len(requiredValidator):len(requiredValidator)], "--bls-keys-dir", "bls"), 2, "", "--bls-secrets-dir need each other"},
 		{"history help", []string{"validator", "export-history", "--help"}, 0, "", "-file"},
 		{"no history file", []string{"validator", "import-history", "--data-dir", "data"}, 2, "", "--file is required"},
 		{"no history", []string{"validator", "export-history", "--data-dir", t.TempDir(), "--file", filepath.Join(t.TempDir(), "out")}, 1, "", "gean validator export-history: "},
@@ -82,10 +83,10 @@ func TestParseBeacon(t *testing.T) {
 
 func TestParseValidator(t *testing.T) {
 	args := append(requiredValidator[1:len(requiredValidator):len(requiredValidator)], "--graffiti", "gean", "--vrf-slots", "8:15", "--builder-min-bid", "9",
-		"--xmss-cache-url", "set.xmss", "--vrf-state-url", "http://keys/set.vrf", "--new-keys", "--first-unused-leaf", "9", "--enable-doppelganger-protection")
+		"--xmss-cache-url", "set.xmss", "--vrf-state-url", "http://keys/set.vrf", "--new-keys", "--first-unused-leaf", "9", "--bls-keys-dir", "bls-keys", "--bls-secrets-dir", "bls-secrets", "--enable-doppelganger-protection")
 	got, err := parseValidator("gean validator", args, t.Output())
 	want := &validator.Config{
-		NetworkDir: "net", DataDir: "data", KeysDir: "keys", SecretsDir: "secrets", BeaconNode: "http://127.0.0.1:5052", MetricsAddress: "127.0.0.1:5064",
+		NetworkDir: "net", DataDir: "data", KeysDir: "keys", SecretsDir: "secrets", BLSKeysDir: "bls-keys", BLSSecretsDir: "bls-secrets", BeaconNode: "http://127.0.0.1:5052", MetricsAddress: "127.0.0.1:5064",
 		XMSSCache: "set.xmss", VRFCache: "http://keys/set.vrf", NewKeys: true, FirstUnusedLeaf: 9, Doppelganger: true,
 		Leaves: keys.Range{Last: 1048575}, Slots: keys.Range{First: 8, Last: 15}, GasLimit: 60_000_000, Graffiti: [32]byte{'g', 'e', 'a', 'n'},
 		Bids: validator.BidTerms{Min: 9, Boost: 100},

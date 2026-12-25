@@ -4,13 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 
 	"github.com/geanlabs/gean/internal/core/logger"
 	"github.com/geanlabs/gean/internal/crypto/keys"
-	"github.com/geanlabs/gean/internal/signer"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
 )
 
@@ -19,6 +21,8 @@ type epochDuties struct {
 	proposers map[types.Slot]types.ValidatorIndex
 	attesters map[types.Slot][]duty
 	payload   map[types.Slot][]types.ValidatorIndex
+	// sync has the members of the sync committee, which there is until Izar.
+	sync []syncDuty
 	// dependentRoot is the block that settled the proposers.
 	dependentRoot types.Root
 }
@@ -30,18 +34,50 @@ func (c *client) duties(epoch types.Epoch) *epochDuties {
 	return c.withoutWatched(c.known[epoch])
 }
 
-func (c *client) key(validator types.ValidatorIndex) *keys.Key {
+// account has the keys of a validator: BLS until Izar and pq from then on. One may be nil.
+type account struct {
+	bls *keys.BLSKey
+	pq  *keys.Key
+}
+
+func (c *client) account(validator types.ValidatorIndex) account {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.byIndex[validator]
+}
+
+// signs reports whether a validator has a key here for a fork.
+func (c *client) signs(validator types.ValidatorIndex, fork types.Fork) bool {
+	if fork == types.Izar {
+		return c.account(validator).pq != nil
+	}
+	return c.account(validator).bls != nil
+}
+
+// learn notes that a public key is of a validator. It returns false if it is not one of the client's. The caller holds mu.
+func (c *client) learn(validator types.ValidatorIndex, publicKey string, epoch types.Epoch) bool {
+	a, known := c.byIndex[validator]
+	if key := c.keys[publicKey]; key != nil {
+		a.pq = key
+	} else if key := c.blsKeys[publicKey]; key != nil {
+		a.bls = key
+	} else {
+		return false
+	}
+	c.byIndex[validator] = a
+	if !known {
+		c.watchNew(validator, epoch)
+	}
+	return true
 }
 
 // refresh learns the duties of an epoch and the next again, as a reorg may have changed them, and tells
 // the node what the proposers want.
 func (c *client) refresh(ctx context.Context, slot types.Slot) error {
 	epoch := c.epoch(slot)
+	var errs []error
 	if err := c.findValidators(ctx, epoch); err != nil {
-		return fmt.Errorf("find the validators: %w", err)
+		errs = append(errs, fmt.Errorf("find the validators: %w", err))
 	}
 	c.mu.Lock()
 	var indices []string
@@ -54,10 +90,9 @@ func (c *client) refresh(ctx context.Context, slot types.Slot) error {
 	before := c.known
 	c.mu.Unlock()
 	if len(indices) == 0 {
-		return nil
+		return errors.Join(errs...)
 	}
 
-	var errs []error
 	known := map[types.Epoch]*epochDuties{}
 	for _, e := range []types.Epoch{epoch, epoch + 1} {
 		duties, err := c.fetch(ctx, e, indices)
@@ -65,6 +100,13 @@ func (c *client) refresh(ctx context.Context, slot types.Slot) error {
 			errs = append(errs, fmt.Errorf("duties of epoch %d: %w", e, err))
 			// What was known is more likely right than not.
 			duties = before[e]
+		} else if c.config.ForkAt(e) != types.Izar {
+			if duties.sync, err = c.syncDuties(ctx, e, indices); err != nil {
+				errs = append(errs, fmt.Errorf("sync committee of epoch %d: %w", e, err))
+				if before[e] != nil {
+					duties.sync = before[e].sync
+				}
+			}
 		}
 		if duties != nil {
 			known[e] = duties
@@ -81,24 +123,27 @@ func (c *client) refresh(ctx context.Context, slot types.Slot) error {
 	if err := c.node.json(ctx, "POST", "/eth/v1/validator/prepare_beacon_proposer", prepare, nil); err != nil {
 		errs = append(errs, err)
 	}
+	if err := c.subscribe(ctx, slot); err != nil {
+		errs = append(errs, fmt.Errorf("subnets: %w", err))
+	}
 	if err := c.sendPreferences(ctx, slot); err != nil {
 		errs = append(errs, fmt.Errorf("proposer preferences: %w", err))
 	}
 	return errors.Join(errs...)
 }
 
-// findValidators learns the indices of the keys, once per epoch as long as some have none.
+// findValidators learns the indices of the keys of the fork, once per epoch as long as some have none.
 func (c *client) findValidators(ctx context.Context, epoch types.Epoch) error {
 	c.mu.Lock()
-	var missing []string
+	fork := c.config.ForkAt(epoch)
+	names, missing := slices.Collect(maps.Keys(c.blsKeys)), []string{}
+	if fork == types.Izar {
+		names = slices.Collect(maps.Keys(c.keys))
+	}
 	if c.searched == nil || *c.searched != epoch {
-		found := map[*keys.Key]bool{}
-		for _, key := range c.byIndex {
-			found[key] = true
-		}
-		for _, key := range c.keys {
-			if !found[key] {
-				missing = append(missing, hexString(key.PublicKey[:]))
+		for _, name := range names {
+			if !c.found[name] {
+				missing = append(missing, name)
 			}
 		}
 	}
@@ -113,9 +158,14 @@ func (c *client) findValidators(ctx context.Context, epoch types.Epoch) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, v := range list {
-		key := c.keys[v.Validator.Pubkey]
-		if key == nil {
+		name := v.Validator.Pubkey
+		if !c.learn(v.Index, name, epoch) {
 			return fmt.Errorf("the node answered with validator %d, whose key was not asked for", v.Index)
+		}
+		c.found[name] = true
+		key := c.keys[name]
+		if key == nil {
+			continue
 		}
 		root, err := key.VRF.Root()
 		if err != nil {
@@ -127,12 +177,18 @@ func (c *client) findValidators(ctx context.Context, epoch types.Epoch) error {
 				v.Index, v.Validator.VRFRoot, root)
 			c.cannotPropose[v.Index] = true
 		}
-		c.byIndex[v.Index] = key
-		c.watchNew(v.Index, epoch)
 	}
-	c.searched = &epoch
-	logger.Info(logger.Validator, "%d of %d keys are of validators", len(c.byIndex), len(c.keys))
+	// The head has the keys of Izar only once a block of it is there.
+	if epoch == 0 || epoch != c.config.ForkEpoch(types.Izar) {
+		c.searched = &epoch
+	}
+	logger.Info(logger.Validator, "%d of %d keys for %s are of validators", len(names)-len(missing)+len(list), len(names), fork)
 	return nil
+}
+
+func (c *client) syncDuties(ctx context.Context, epoch types.Epoch, indices []string) ([]syncDuty, error) {
+	list, err := c.node.syncDuties(ctx, epoch, indices)
+	return slices.DeleteFunc(list, func(one syncDuty) bool { return !c.signs(one.Validator, c.config.ForkAt(epoch)) }), err
 }
 
 func (c *client) fetch(ctx context.Context, epoch types.Epoch, indices []string) (*epochDuties, error) {
@@ -160,20 +216,25 @@ func (c *client) fetch(ctx context.Context, epoch types.Epoch, indices []string)
 			if c.epoch(one.Slot) != epoch {
 				return nil, fmt.Errorf("a duty at slot %d", one.Slot)
 			}
+			// The duties of Izar's first epoch are known before the head has the keys that do them.
+			c.mu.Lock()
+			c.learn(one.Validator, one.Pubkey, c.epoch(c.currentSlot()))
+			c.mu.Unlock()
 		}
 	}
+	fork := c.config.ForkAt(epoch)
 	for _, one := range proposers {
-		if c.key(one.Validator) != nil {
+		if c.signs(one.Validator, fork) {
 			d.proposers[one.Slot] = one.Validator
 		}
 	}
 	for _, one := range attesters {
-		if c.key(one.Validator) != nil {
+		if c.signs(one.Validator, fork) {
 			d.attesters[one.Slot] = append(d.attesters[one.Slot], one)
 		}
 	}
 	for _, one := range payload {
-		if c.key(one.Validator) != nil {
+		if c.signs(one.Validator, fork) {
 			d.payload[one.Slot] = append(d.payload[one.Slot], one.Validator)
 		}
 	}
@@ -188,8 +249,9 @@ type preference struct {
 }
 
 type signedPreference struct {
-	message izar.SignedProposerPreferences
-	sent    bool
+	message   izar.ProposerPreferences
+	signature signature
+	sent      bool
 }
 
 // sendPreferences tells builders what the coming proposers want of payloads. Each message is signed once,
@@ -199,14 +261,17 @@ type signedPreference struct {
 func (c *client) sendPreferences(ctx context.Context, slot types.Slot) error {
 	epoch := c.epoch(slot)
 	due := map[preference]*signedPreference{}
-	var unsigned []*signedPreference
-	var requests []signer.Request
+	var errs []error
 	for _, e := range []types.Epoch{epoch, epoch + 1} {
-		duties := c.duties(e)
-		// Nobody takes them before the proposers are settled, which matters before genesis.
-		if duties == nil || c.Clock.Now().Before(c.startOf(transition.ComputeShufflingLookaheadStartSlot(c.config, e))) {
+		duties, fork := c.duties(e), c.config.ForkAt(e)
+		// Nobody takes them before the proposers are settled, which matters before genesis. Those of the epoch in which a
+		// chain gets to Izar are settled only at its start, and send none.
+		if duties == nil || c.Clock.Now().Before(c.startOf(transition.ComputeShufflingLookaheadStartSlot(c.config, e))) ||
+			e > 0 && e == c.config.ForkEpoch(types.Izar) {
 			continue
 		}
+		var unsigned []*signedPreference
+		var requests []request
 		for at, validator := range duties.proposers {
 			// One for the next slot could come too late.
 			if at <= slot+1 {
@@ -214,39 +279,44 @@ func (c *client) sendPreferences(ctx context.Context, slot types.Slot) error {
 			}
 			p := preference{at, validator, duties.dependentRoot}
 			if due[p] = c.preferences[p]; due[p] == nil {
-				due[p] = &signedPreference{message: izar.SignedProposerPreferences{Message: izar.ProposerPreferences{
+				due[p] = &signedPreference{message: izar.ProposerPreferences{
 					DependentRoot: p.dependentRoot, ProposalSlot: at, ValidatorIndex: validator, FeeRecipient: c.FeeRecipient, TargetGasLimit: c.GasLimit,
-				}}}
+				}}
 				unsigned = append(unsigned, due[p])
-				requests = append(requests, signer.Request{Key: c.key(validator).PublicKey, Object: &due[p].message.Message})
+				requests = append(requests, request{validator, &due[p].message})
 			}
 		}
-	}
-	var errs []error
-	for i, result := range c.signer.Sign(requests...) {
-		message := &unsigned[i].message
-		if message.Signature = result.Signature; result.Err != nil {
-			errs = append(errs, fmt.Errorf("validator %d: %w", message.Message.ValidatorIndex, result.Err))
-			delete(due, preference{message.Message.ProposalSlot, message.Message.ValidatorIndex, message.Message.DependentRoot})
+		for i, result := range c.sign(fork, requests...) {
+			message := &unsigned[i].message
+			if unsigned[i].signature = result; result.err != nil {
+				errs = append(errs, fmt.Errorf("validator %d: %w", message.ValidatorIndex, result.err))
+				delete(due, preference{message.ProposalSlot, message.ValidatorIndex, message.DependentRoot})
+			}
 		}
 	}
 	// Those of slots that are over, or that a reorg took away, are not needed again.
 	c.preferences = due
 
-	var messages []*izar.SignedProposerPreferences
-	for _, signed := range due {
-		if !signed.sent {
-			messages = append(messages, &signed.message)
+	messages := map[types.Fork][]any{}
+	for p, signed := range due {
+		if signed.sent {
+			continue
 		}
+		fork := c.config.ForkAt(c.epoch(p.slot))
+		var message any = &heze.SignedProposerPreferences{Message: signed.message, Signature: signed.signature.bls}
+		if fork == types.Izar {
+			message = &izar.SignedProposerPreferences{Message: signed.message, Signature: signed.signature.pq}
+		}
+		messages[fork] = append(messages[fork], message)
 	}
-	if len(messages) == 0 {
-		return errors.Join(errs...)
-	}
-	if err := submit(ctx, c.node, "/eth/v1/validator/proposer_preferences", messages); err != nil {
-		return errors.Join(append(errs, err)...)
-	}
-	for _, signed := range due {
-		signed.sent = true
+	for fork, list := range messages {
+		if err := submit(ctx, c.node, "/eth/v1/validator/proposer_preferences", fork, list); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		for p, signed := range due {
+			signed.sent = signed.sent || c.config.ForkAt(c.epoch(p.slot)) == fork
+		}
 	}
 	return errors.Join(errs...)
 }

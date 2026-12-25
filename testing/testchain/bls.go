@@ -42,6 +42,17 @@ type BLS struct {
 // NewBLS returns a genesis for a config of BLSConfigYAML.
 func NewBLS(t testing.TB, hezeEpoch, izarEpoch types.Epoch) *BLS {
 	t.Helper()
+	return newBLS(t, hezeEpoch, izarEpoch, New(t))
+}
+
+// NewBLSWith is NewBLS for validators with the keys for Izar that register returns for each.
+func NewBLSWith(t testing.TB, hezeEpoch, izarEpoch types.Epoch, register func(index int) (izar.XMSSPubkey, izar.VRFRoot)) *BLS {
+	t.Helper()
+	return newBLS(t, hezeEpoch, izarEpoch, NewWith(t, register))
+}
+
+func newBLS(t testing.TB, hezeEpoch, izarEpoch types.Epoch, chain *Chain) *BLS {
+	t.Helper()
 	config, err := types.ParseConfig(BLSConfigYAML(t, hezeEpoch, izarEpoch))
 	if err != nil {
 		t.Fatal(err)
@@ -49,7 +60,7 @@ func NewBLS(t testing.TB, hezeEpoch, izarEpoch types.Epoch) *BLS {
 	if config.ForkEpoch(types.Heze) != hezeEpoch || config.ForkEpoch(types.Izar) != izarEpoch {
 		t.Fatal("the config does not have the forks")
 	}
-	b := &BLS{Config: config, t: t, izar: New(t)}
+	b := &BLS{Config: config, t: t, izar: chain}
 	like := b.izar.Genesis.State
 	version := config.ForkVersion(types.Gloas)
 	s := &gloas.BeaconState{
@@ -107,6 +118,9 @@ func (b *BLS) root(value any) types.Root {
 	}
 	return root
 }
+
+// Secret returns a validator's secret key.
+func (b *BLS) Secret(validator int) [32]byte { return [32]byte(b.secrets[validator].Serialize()) }
 
 // Sign returns a validator's signature of the object that is pointed to, or of a root, in a domain at an epoch.
 func (b *BLS) Sign(validator types.ValidatorIndex, object any, domainType [4]byte, epoch types.Epoch) types.BLSSignature {

@@ -409,7 +409,8 @@ func (s *Store) CheckpointRoot(root types.Root, epoch types.Epoch) (types.Root, 
 }
 
 // CouldBeCheckpoint reports whether a chain that fork choice holds, or one that builds on its tips,
-// has the checkpoint's block at the start of its epoch.
+// has the checkpoint's block at the start of its epoch, or had it until the block of the epoch's first slot came. A vote
+// of that slot may be from before it did.
 func (s *Store) CouldBeCheckpoint(checkpoint izar.Checkpoint) bool {
 	at, ok := s.indices[checkpoint.Root]
 	start := transition.ComputeStartSlotAtEpoch(s.config, checkpoint.Epoch)
@@ -421,7 +422,7 @@ func (s *Store) CouldBeCheckpoint(checkpoint izar.Checkpoint) bool {
 		if s.blocks[i].parent != at {
 			continue
 		}
-		if s.blocks[i].slot > start {
+		if s.blocks[i].slot >= start {
 			return true
 		}
 		leaf = false

@@ -83,6 +83,9 @@ type Config struct {
 	ConsolidationChurnLimitQuotient           uint64
 	SlotDurationMs                            uint64
 	AttestationDueBPSGloas                    uint64
+	AggregateDueBPSGloas                      uint64
+	SyncMessageDueBPSGloas                    uint64
+	ContributionDueBPSGloas                   uint64
 	PayloadDueBPS                             uint64
 	PayloadAttestationDueBPS                  uint64
 	ProposerReorgCutoffBPS                    uint64
@@ -256,6 +259,18 @@ func ParseConfig(data []byte) (*Config, error) {
 	if _, ok := raw[disabled]; ok {
 		if err := raw.decode(disabled, &c.AttesterSlashingsDisabledEpoch); err != nil {
 			return nil, err
+		}
+	}
+	// The configs of networks that start with Izar lack what it does not have.
+	c.AggregateDueBPSGloas, c.SyncMessageDueBPSGloas, c.ContributionDueBPSGloas = 5000, 2500, 5000
+	for name, out := range map[string]*uint64{
+		"AGGREGATE_DUE_BPS_GLOAS": &c.AggregateDueBPSGloas, "SYNC_MESSAGE_DUE_BPS_GLOAS": &c.SyncMessageDueBPSGloas,
+		"CONTRIBUTION_DUE_BPS_GLOAS": &c.ContributionDueBPSGloas,
+	} {
+		if _, ok := raw[name]; ok {
+			if err := raw.decode(name, out); err != nil {
+				return nil, err
+			}
 		}
 	}
 	// An unscheduled fork is skipped in the order check, as a devnet may leave out a fork

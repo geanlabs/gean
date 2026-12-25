@@ -15,8 +15,11 @@ import (
 	"strings"
 
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/gloas"
+	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
 	"github.com/geanlabs/gean/internal/types/specjson"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 // maxAnswer is more than the answer with the largest block.
@@ -145,18 +148,18 @@ func (b *beaconNode) decode(response *http.Response, data []byte, into any) erro
 }
 
 // publish sends a signed container of a slot.
-func (b *beaconNode) publish(ctx context.Context, path string, headers map[string]string, container any) error {
+func (b *beaconNode) publish(ctx context.Context, path string, fork types.Fork, headers map[string]string, container any) error {
 	encoded, err := b.config.SSZ().MarshalSSZ(container)
 	if err != nil {
 		return err
 	}
-	headers["Content-Type"], headers["Eth-Consensus-Version"] = ssz, types.Izar.String()
+	headers["Content-Type"], headers["Eth-Consensus-Version"] = ssz, fork.String()
 	_, _, err = b.call(ctx, "POST", path, headers, encoded)
 	return err
 }
 
 // submit sends a list of signed containers.
-func submit[T any](ctx context.Context, b *beaconNode, path string, containers []*T) error {
+func submit(ctx context.Context, b *beaconNode, path string, fork types.Fork, containers []any) error {
 	list := make([]json.RawMessage, len(containers))
 	for i, container := range containers {
 		var err error
@@ -168,7 +171,7 @@ func submit[T any](ctx context.Context, b *beaconNode, path string, containers [
 	if err != nil {
 		return err
 	}
-	_, _, err = b.call(ctx, "POST", path, map[string]string{"Eth-Consensus-Version": types.Izar.String()}, encoded)
+	_, _, err = b.call(ctx, "POST", path, map[string]string{"Eth-Consensus-Version": fork.String()}, encoded)
 	return err
 }
 
@@ -267,9 +270,43 @@ func (b *beaconNode) connected(ctx context.Context, slots types.Slot) error {
 
 type duty struct {
 	Validator types.ValidatorIndex `json:"validator_index,string"`
+	Pubkey    string               `json:"pubkey"`
 	Slot      types.Slot           `json:"slot,string"`
-	// Committee is of attesters.
-	Committee types.CommitteeIndex `json:"committee_index,string"`
+	// These are of attesters: the committee, how many members it has, and how many committees the slot has.
+	Committee  types.CommitteeIndex `json:"committee_index,string"`
+	Length     uint64               `json:"committee_length,string"`
+	Committees uint64               `json:"committees_at_slot,string"`
+}
+
+// syncDuty is of a member of the sync committee, with its places there.
+type syncDuty struct {
+	Validator types.ValidatorIndex `json:"validator_index,string"`
+	Places    []string             `json:"validator_sync_committee_indices"`
+}
+
+func (b *beaconNode) syncDuties(ctx context.Context, epoch types.Epoch, validators []string) ([]syncDuty, error) {
+	var answer struct {
+		Data []syncDuty `json:"data"`
+	}
+	err := b.json(ctx, "POST", fmt.Sprintf("/eth/v1/validator/duties/sync/%d", epoch), validators, &answer)
+	return answer.Data, err
+}
+
+// head returns the root of the head, which has to be verified.
+func (b *beaconNode) head(ctx context.Context) (types.Root, error) {
+	var answer struct {
+		Optimistic bool `json:"execution_optimistic"`
+		Data       struct {
+			Root string `json:"root"`
+		} `json:"data"`
+	}
+	if err := b.json(ctx, "GET", "/eth/v1/beacon/blocks/head/root", nil, &answer); err != nil {
+		return types.Root{}, err
+	}
+	if answer.Optimistic {
+		return types.Root{}, errors.New("the node has not verified its head")
+	}
+	return parseRoot(answer.Data.Root)
 }
 
 // duties returns the duties of a kind, and the block that settled them. A nil list of validators asks for
@@ -330,23 +367,100 @@ func (b *beaconNode) events(ctx context.Context, f func(event)) error {
 	return io.EOF
 }
 
-// produceBlock has the node make a block. It comes with its payload, unless a builder reveals that. Not every node
-// hands out the payload on its own afterwards.
-func (b *beaconNode) produceBlock(ctx context.Context, slot types.Slot, reveal *izar.VRFProof, graffiti [32]byte, bids BidTerms) (*izar.BlockContents, error) {
-	var digits strings.Builder
-	for _, part := range reveal {
-		fmt.Fprintf(&digits, "%x", part)
-	}
-	path := fmt.Sprintf("/eth/v4/validator/blocks/%d?include_payload=true&graffiti=0x%x&randao_reveal=0x%s", slot, graffiti, digits.String())
+// contents is a block with the payload that the node made for it, if it did.
+type contents struct {
+	block    *versioned.Block
+	envelope *versioned.Envelope
+	proofs   []types.KZGProof
+	blobs    [][]byte
+}
+
+// produceBlock has the node make a block, for a randao reveal in hex. It comes with its payload, unless a builder reveals
+// that. Not every node hands out the payload on its own afterwards.
+func (b *beaconNode) produceBlock(ctx context.Context, fork types.Fork, slot types.Slot, reveal string, graffiti [32]byte, bids BidTerms) (*contents, error) {
+	path := fmt.Sprintf("/eth/v4/validator/blocks/%d?include_payload=true&graffiti=0x%x&randao_reveal=%s", slot, graffiti, reveal)
 	config := fmt.Sprintf(`{"min_bid":"%d","builder_boost_factor":"%d","builders":[]}`, bids.Min, bids.Boost)
 	response, data, err := b.call(ctx, "POST", path, map[string]string{"Accept": containers}, []byte(config))
 	if err != nil {
 		return nil, err
 	}
-	contents := &izar.BlockContents{Block: new(izar.BeaconBlock)}
-	if response.Header.Get("Eth-Execution-Payload-Included") != "true" {
-		return contents, b.decode(response, data, contents.Block)
+	if version := response.Header.Get("Eth-Consensus-Version"); version != "" && version != fork.String() {
+		return nil, fmt.Errorf("the node made a block of %s, not %s", version, fork)
 	}
-	contents.ExecutionPayloadEnvelope = new(izar.ExecutionPayloadEnvelope)
-	return contents, b.decode(response, data, contents)
+	block, err := versioned.NewBlock(fork)
+	if err != nil {
+		return nil, err
+	}
+	if response.Header.Get("Eth-Execution-Payload-Included") != "true" {
+		return &contents{block: block}, b.decode(response, data, block.Message())
+	}
+	envelope, err := versioned.NewEnvelope(fork)
+	if err != nil {
+		return nil, err
+	}
+	made := &contents{block: block, envelope: envelope}
+	switch fork {
+	case types.Gloas:
+		in := &gloas.BlockContents{Block: new(gloas.BeaconBlock), ExecutionPayloadEnvelope: new(gloas.ExecutionPayloadEnvelope)}
+		err = b.decode(response, data, in)
+		block.Gloas.Message, envelope.Gloas.Message, made.proofs, made.blobs = *in.Block, *in.ExecutionPayloadEnvelope, in.KZGProofs, in.Blobs
+	case types.Heze:
+		in := &heze.BlockContents{Block: new(heze.BeaconBlock), ExecutionPayloadEnvelope: new(izar.ExecutionPayloadEnvelope)}
+		err = b.decode(response, data, in)
+		block.Heze.Message, envelope.Heze.Message, made.proofs, made.blobs = *in.Block, *in.ExecutionPayloadEnvelope, in.KZGProofs, in.Blobs
+	default:
+		in := &izar.BlockContents{Block: new(izar.BeaconBlock), ExecutionPayloadEnvelope: new(izar.ExecutionPayloadEnvelope)}
+		err = b.decode(response, data, in)
+		block.Izar.Message, envelope.Izar.Message, made.proofs, made.blobs = *in.Block, *in.ExecutionPayloadEnvelope, in.KZGProofs, in.Blobs
+	}
+	return made, err
+}
+
+// reveal returns the randao reveal of the block in hex.
+func (c *contents) reveal() string {
+	switch {
+	case c.block.Gloas != nil:
+		return hexString(c.block.Gloas.Message.Body.RandaoReveal[:])
+	case c.block.Heze != nil:
+		return hexString(c.block.Heze.Message.Body.RandaoReveal[:])
+	default:
+		return proofString(&c.block.Izar.Message.Body.RandaoReveal)
+	}
+}
+
+func proofString(proof *izar.VRFProof) string {
+	var digits strings.Builder
+	digits.WriteString("0x")
+	for _, part := range proof {
+		fmt.Fprintf(&digits, "%x", part)
+	}
+	return digits.String()
+}
+
+// signed returns the block with its signature.
+func (c *contents) signed(s signature) any {
+	switch {
+	case c.block.Gloas != nil:
+		c.block.Gloas.Signature = s.bls
+	case c.block.Heze != nil:
+		c.block.Heze.Signature = s.bls
+	default:
+		c.block.Izar.Signature = s.pq
+	}
+	return c.block.Value()
+}
+
+// signedPayload returns the payload with its signature and its blobs.
+func (c *contents) signedPayload(s signature) any {
+	switch envelope := c.envelope; {
+	case envelope.Gloas != nil:
+		envelope.Gloas.Signature = s.bls
+		return &gloas.SignedExecutionPayloadEnvelopeContents{SignedExecutionPayloadEnvelope: envelope.Gloas, KZGProofs: c.proofs, Blobs: c.blobs}
+	case envelope.Heze != nil:
+		envelope.Heze.Signature = s.bls
+		return &heze.SignedExecutionPayloadEnvelopeContents{SignedExecutionPayloadEnvelope: envelope.Heze, KZGProofs: c.proofs, Blobs: c.blobs}
+	default:
+		envelope.Izar.Signature = s.pq
+		return &izar.SignedExecutionPayloadEnvelopeContents{SignedExecutionPayloadEnvelope: envelope.Izar, KZGProofs: c.proofs, Blobs: c.blobs}
+	}
 }
