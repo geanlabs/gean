@@ -686,15 +686,23 @@ func objectCoverage() []coverage {
 	}
 }
 
+func (r *Recorder) chain() chainInfo {
+	return chainInfo{hexString(r.options.GenesisRoot[:]), r.options.GenesisTime, r.slot.Nanoseconds()}
+}
+
+func (r *Recorder) clock() clockInfo { return clockInfo{r.process, 1, 1, "recorder start"} }
+
+func (r *Recorder) instrumentation(selector string) string {
+	return "gean " + schemaVersion + " registry 0.19.0: " + selector
+}
+
 // declare sends the context that the records of a selector refer to.
 func (r *Recorder) declare(selector, id string, slots, receipts int, covered ...coverage) {
 	data := contextData{
-		Chain:  chainInfo{hexString(r.options.GenesisRoot[:]), r.options.GenesisTime, r.slot.Nanoseconds()},
-		Client: r.options.Version, Instrumentation: "gean " + schemaVersion + " registry 0.19.0: " + selector,
+		Chain: r.chain(), Client: r.options.Version, Instrumentation: r.instrumentation(selector),
 		Protocol: "gossipsub", Variant: "control",
 		GossipIDRule: "consensus-specs altair p2p-interface message-id, 20 bytes as 0x hex", Deployment: r.settings.resource[nodeID],
-		Clock:    clockInfo{r.process, 1, 1, "recorder start"},
-		Coverage: covered, Limits: limits{slots, receipts, openSlots},
+		Clock: r.clock(), Coverage: covered, Limits: limits{slots, receipts, openSlots},
 	}
 	for _, one := range covered {
 		r.contextOf[one.Kind] = id

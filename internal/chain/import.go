@@ -121,6 +121,7 @@ func (c *Chain) importBlock(signed *izar.SignedBeaconBlock, done func(error)) {
 	}
 	if err != nil {
 		c.Telemetry.Failed(signed, types.Root{}, telemetry.Import, false)
+		c.Telemetry.Verified(signed, types.Root{}, importer.Verification{})
 	}
 	if err != nil || pending == nil {
 		done(err)
@@ -134,6 +135,7 @@ func (c *Chain) importBlock(signed *izar.SignedBeaconBlock, done func(error)) {
 	c.blocks[pending.Root] = running
 	c.transitions.add(func() func() {
 		err := pending.Transition()
+		c.Telemetry.Verified(signed, pending.Root, pending.Verification)
 		return func() {
 			delete(c.blocks, pending.Root)
 			c.addBlock(pending, err, running.done)
