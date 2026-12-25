@@ -1,0 +1,207 @@
+package validator
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/geanlabs/gean/internal/api"
+	"github.com/geanlabs/gean/internal/chain"
+	"github.com/geanlabs/gean/internal/core/clock"
+	"github.com/geanlabs/gean/internal/core/crypto/xmss"
+	"github.com/geanlabs/gean/internal/core/p2p/host"
+	"github.com/geanlabs/gean/internal/core/p2p/memnet"
+	"github.com/geanlabs/gean/internal/core/storage"
+	"github.com/geanlabs/gean/internal/crypto/keys"
+	"github.com/geanlabs/gean/internal/crypto/vrf"
+	"github.com/geanlabs/gean/internal/da"
+	"github.com/geanlabs/gean/internal/importer"
+	"github.com/geanlabs/gean/internal/p2p"
+	"github.com/geanlabs/gean/internal/signer"
+	"github.com/geanlabs/gean/internal/store"
+	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/testing/testchain"
+	"github.com/geanlabs/gean/testing/testkeys"
+)
+
+// fastClock is a clock that starts at a time and runs faster than the system's.
+type fastClock struct {
+	clock.Real
+	start, began time.Time
+	speed        time.Duration
+}
+
+func (c fastClock) Now() time.Time { return c.start.Add(time.Since(c.began) * c.speed) }
+func (c fastClock) NewTimer(d time.Duration) clock.Timer {
+	return c.Real.NewTimer(d / c.speed)
+}
+
+// The validators of a network, all with one client and node, finalize the chain with real signatures.
+func TestValidatorsFinalize(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs for half a minute")
+	}
+	t.Parallel()
+	dir := t.TempDir()
+	cfg := Config{
+		NetworkDir: dir, DataDir: filepath.Join(dir, "data"), KeysDir: filepath.Join(dir, "keys"), SecretsDir: filepath.Join(dir, "secrets"),
+		Leaves: keys.Range{Last: 255}, Slots: keys.Range{Last: 255}, NewKeys: true, FeeRecipient: types.ExecutionAddress{5}, GasLimit: 50_000_000,
+		Graffiti: [32]byte{'g'},
+	}
+	blocks := testchain.NewWith(t, func(index int) (izar.XMSSPubkey, izar.VRFRoot) {
+		return testkeys.Write(t, cfg.KeysDir, cfg.SecretsDir, [32]byte{byte(index)}, cfg.Leaves.Last, cfg.Slots.Last)
+	})
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), testchain.ConfigYAML(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, genesis := blocks.Config, blocks.Genesis
+	genesisMs := genesis.State.GenesisTime * 1000
+	if err := da.LoadSetup(); err != nil {
+		t.Fatal(err)
+	}
+	// Slots take 750 ms, as a signature takes some 50 ms of a core.
+	cfg.Clock = fastClock{start: clock.FromUnixMilli(genesisMs - 4*c.SlotDurationMs), began: time.Now(), speed: time.Duration(c.SlotDurationMs / 750)}
+
+	st := store.New(c, storage.NewInMemoryBackend())
+	i, err := importer.New(c, st, genesis.Signed, genesis.State, xmss.Verify)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	engine := testchain.NewEngine(c)
+	engine.SetBlobs(1)
+	n, err := chain.New(ctx, chain.Options{
+		Config: c, Importer: i, Store: st, Engine: engine, Clock: cfg.Clock, Verify: xmss.Verify,
+		GenesisRoot: genesis.State.GenesisValidatorsRoot, GenesisTimeMs: genesisMs,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped := make(chan struct{})
+	go func() { defer close(stopped); n.Run() }()
+	defer func() { cancel(); <-stopped }()
+	network := memnet.New()
+	defer network.Close() //nolint:errcheck // Nothing is left to do about it.
+	key := filepath.Join(dir, "node.key")
+	if err := os.WriteFile(key, []byte(strings.Repeat("01", 32)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h, err := host.New(ctx, host.Config{NodeKeyPath: key, Network: network, SeenTTL: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	server := httptest.NewServer(api.Handler(api.Options{
+		Chain: n, Host: h, Gossip: p2p.NewGossip(c, h, genesis.State.GenesisValidatorsRoot, n, cfg.Clock), Behind: func() bool { return false },
+	}))
+	defer server.Close()
+	cfg.BeaconNode = server.URL
+
+	events, unsubscribe := n.Subscribe()
+	defer unsubscribe()
+	client, stopClient := context.WithCancel(ctx)
+	defer stopClient()
+	done := make(chan error, 1)
+	go func() { done <- Run(client, cfg) }()
+	timeout := time.After(90 * time.Second)
+	imported, payloads := map[types.Slot]types.Root{}, 0
+	for finalized := false; !finalized; {
+		select {
+		case err := <-done:
+			t.Fatalf("the client ended: %v", err)
+		case <-timeout:
+			t.Fatalf("no finality: chain %+v", n.Summary())
+		case event := <-events:
+			switch e := event.(type) {
+			case chain.BlockEvent:
+				imported[e.Slot] = e.Root
+			case chain.PayloadEvent:
+				payloads++
+			case chain.FinalizedEvent:
+				finalized = true
+			}
+		}
+	}
+	head := n.Summary()
+	// A slow machine may miss some.
+	if slots := int(head.HeadSlot); len(imported) < slots*3/4 || payloads < slots*3/4 {
+		t.Errorf("%d blocks and %d payloads by slot %d", len(imported), payloads, head.HeadSlot)
+	}
+	block, err := st.Block(imported[head.HeadSlot])
+	if err != nil || block == nil {
+		t.Fatalf("head block %v, %v", block, err)
+	}
+	body := &block.Message.Body
+	if body.Graffiti != cfg.Graffiti || len(body.Attestations) == 0 {
+		t.Errorf("graffiti %x and %d attestations", body.Graffiti, len(body.Attestations))
+	}
+	builds := engine.Builds()
+	if last := builds[len(builds)-1]; last.SuggestedFeeRecipient != cfg.FeeRecipient || last.TargetGasLimit != cfg.GasLimit {
+		t.Errorf("payload for %x with gas limit %d", last.SuggestedFeeRecipient, last.TargetGasLimit)
+	}
+
+	stopClient()
+	if err := <-done; err != nil {
+		t.Errorf("the client ended: %v", err)
+	}
+	cfg.NewKeys, cfg.DataDir = false, filepath.Join(dir, "other")
+	if err := Run(ctx, cfg); !errors.Is(err, signer.ErrNoHistory) {
+		t.Errorf("without the signing history: %v, want %v", err, signer.ErrNoHistory)
+	}
+}
+
+// A client does not follow a node of another network, and does not propose with a VRF key that is not registered.
+func TestChecksTheNode(t *testing.T) {
+	c := testchain.Config(t)
+	answers := map[string]string{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		answer, ok := answers[r.URL.Path]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+		}
+		_, _ = w.Write([]byte(answer))
+	}))
+	defer server.Close()
+	node, err := newBeaconNode(c, server.URL+"/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed := [32]byte{1}
+	proofs, err := vrf.KeyFromSeed(seed, 0, 15)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer proofs.Close()
+	key := &keys.Key{PublicKey: xmss.PublicKey{1}, VRF: proofs}
+	name := hexString(key.PublicKey[:])
+	cl := &client{
+		Config: Config{Clock: clock.Real{}}, config: c, node: node, keys: map[string]*keys.Key{name: key},
+		byIndex: map[types.ValidatorIndex]*keys.Key{}, cannotPropose: map[types.ValidatorIndex]bool{},
+	}
+
+	answers["/eth/v1/beacon/genesis"] = `{"data":{"genesis_time":"1","genesis_validators_root":"0x` + strings.Repeat("11", 32) + `","genesis_fork_version":"0x01020304"}}`
+	if _, err := cl.waitForGenesis(t.Context()); err == nil || !strings.Contains(err.Error(), "network") {
+		t.Errorf("a node of another network: %v", err)
+	}
+
+	validators := "/eth/v1/beacon/states/head/validators"
+	answers[validators] = `{"data":[{"index":"7","validator":{"pubkey":"0x99","vrf_root":"0x"}}]}`
+	if err := cl.findValidators(t.Context(), 0); err == nil {
+		t.Error("took a validator that was not asked for")
+	}
+	answers[validators] = `{"data":[{"index":"7","validator":{"pubkey":"` + name + `","vrf_root":"0x` + strings.Repeat("22", 40) + `"}}]}`
+	if err := cl.findValidators(t.Context(), 0); err != nil || cl.key(7) != key {
+		t.Fatalf("validator 7 is not found: %v", err)
+	}
+	cl.known = map[types.Epoch]*epochDuties{0: {proposers: map[types.Slot]types.ValidatorIndex{3: 7}}}
+	if err := cl.propose(t.Context(), 3); err == nil || !strings.Contains(err.Error(), "VRF") {
+		t.Errorf("proposed with a VRF key that is not registered: %v", err)
+	}
+}

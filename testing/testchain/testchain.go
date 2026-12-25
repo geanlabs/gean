@@ -21,7 +21,8 @@ import (
 )
 
 const (
-	validators = 64
+	// Validators is how many validators a chain has.
+	Validators = 64
 	// maxSlot is the last slot that the validators can propose in.
 	maxSlot     = 4095
 	genesisTime = 1_700_000_000
@@ -88,6 +89,17 @@ func New(t testing.TB) *Chain {
 // NewOn is New for a chain whose first payload is on a given execution block.
 func NewOn(t testing.TB, executionGenesis types.Hash32) *Chain {
 	t.Helper()
+	return newChain(t, executionGenesis, nil)
+}
+
+// NewWith is New for validators with the keys that register returns for each. Build cannot make blocks for them.
+func NewWith(t testing.TB, register func(index int) (izar.XMSSPubkey, izar.VRFRoot)) *Chain {
+	t.Helper()
+	return newChain(t, types.Hash32{0xee}, register)
+}
+
+func newChain(t testing.TB, executionGenesis types.Hash32, register func(int) (izar.XMSSPubkey, izar.VRFRoot)) *Chain {
+	t.Helper()
 	c := &Chain{Config: Config(t), t: t}
 	c.hasher = state.NewHasher(c.Config)
 	var err error
@@ -108,16 +120,16 @@ func NewOn(t testing.TB, executionGenesis types.Hash32) *Chain {
 		StateRoots:                   make([]types.Root, config.SlotsPerHistoricalRoot),
 		RandaoMixes:                  make([][32]byte, config.EpochsPerHistoricalVector),
 		Slashings:                    make([]types.Gwei, config.EpochsPerSlashingsVector),
-		PreviousEpochParticipation:   make([]types.ParticipationFlags, validators),
-		CurrentEpochParticipation:    make([]types.ParticipationFlags, validators),
-		InactivityScores:             make([]uint64, validators),
+		PreviousEpochParticipation:   make([]types.ParticipationFlags, Validators),
+		CurrentEpochParticipation:    make([]types.ParticipationFlags, Validators),
+		InactivityScores:             make([]uint64, Validators),
 		LatestBlockHash:              executionGenesis,
 		ProposerLookahead:            make([]types.ValidatorIndex, 2*config.SlotsPerEpoch),
 		ExecutionPayloadAvailability: bytes.Repeat([]byte{0xff}, int(config.SlotsPerHistoricalRoot/8)), //nolint:gosec // It is 8.
 		BuilderPendingPayments:       make([]izar.BuilderPendingPayment, 2*config.SlotsPerEpoch),
 		AttestingSets:                make([]izar.AttestingSet, 3),
 	}
-	core := make([]types.ValidatorIndex, validators)
+	core := make([]types.ValidatorIndex, Validators)
 	for i := range core {
 		core[i] = types.ValidatorIndex(i) //nolint:gosec // It is small.
 		balance := types.Gwei(32_000_000_000)
@@ -126,6 +138,9 @@ func NewOn(t testing.TB, executionGenesis types.Hash32) *Chain {
 			MaxEffectiveBalance: balance, EffectiveBalance: balance,
 			ExitEpoch: types.FarFutureEpoch, WithdrawableEpoch: types.FarFutureEpoch,
 		})
+		if register != nil {
+			s.Validators[i].Pubkey, s.Validators[i].VRFRoot = register(i)
+		}
 		s.Balances = append(s.Balances, balance)
 	}
 	for epoch := range s.AttestingSets {
