@@ -197,39 +197,6 @@ func EnvelopeOf(container any) *Envelope {
 	return nil
 }
 
-// IzarState takes what a function returned, for a caller that knows only Izar: it gives an error for another fork.
-func IzarState(s *State, err error) (*izar.BeaconState, error) {
-	if err != nil || s == nil {
-		return nil, err
-	}
-	if s.Izar == nil {
-		return nil, fmt.Errorf("state of slot %d is of %s, not izar", s.Slot(), s.Fork())
-	}
-	return s.Izar, nil
-}
-
-// IzarBlock is IzarState for a block.
-func IzarBlock(b *Block, err error) (*izar.SignedBeaconBlock, error) {
-	if err != nil || b == nil {
-		return nil, err
-	}
-	if b.Izar == nil {
-		return nil, fmt.Errorf("block of slot %d is not of izar", b.Slot())
-	}
-	return b.Izar, nil
-}
-
-// IzarEnvelope is IzarState for an envelope.
-func IzarEnvelope(e *Envelope, err error) (*izar.SignedExecutionPayloadEnvelope, error) {
-	if err != nil || e == nil {
-		return nil, err
-	}
-	if e.Izar == nil {
-		return nil, fmt.Errorf("envelope of block %x is not of izar", e.Message().BeaconBlockRoot)
-	}
-	return e.Izar, nil
-}
-
 // Fork returns the fork that the state is of.
 func (s *State) Fork() types.Fork {
 	switch {
@@ -598,4 +565,15 @@ func UnsignedEnvelope(fork types.Fork, message *izar.ExecutionPayloadEnvelope) (
 		return &Envelope{Izar: &izar.SignedExecutionPayloadEnvelope{Message: *message}}, nil
 	}
 	return nil, unsupported(fork)
+}
+
+// Unsigned returns the fork's container of the envelope without its signature, as a pointer.
+func (e *Envelope) Unsigned() any {
+	switch {
+	case e.Gloas != nil:
+		return &e.Gloas.Message
+	case e.Heze != nil:
+		return &e.Heze.Message
+	}
+	return &e.Izar.Message
 }

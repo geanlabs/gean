@@ -117,6 +117,28 @@ func (p *BLS) Operations(slot types.Slot) *heze.Operations {
 	return operations
 }
 
+// VotesFor returns the data of a slot with a root, and the votes for it, or nil if there are none.
+func (p *BLS) VotesFor(slot types.Slot, root types.Root) (*izar.AttestationData, []*hezetypes.SingleAttestation, error) {
+	for data, votes := range p.votes {
+		if data.Slot != slot {
+			continue
+		}
+		if got, err := p.config.SSZ().HashTreeRoot(&data); err != nil || got != root {
+			if err != nil {
+				return nil, nil, err
+			}
+			continue
+		}
+		return &data, slices.Collect(maps.Values(votes)), nil
+	}
+	return nil, nil, nil
+}
+
+// SyncMessages returns the messages of the sync committee for a slot.
+func (p *BLS) SyncMessages(slot types.Slot) []*hezetypes.SyncCommitteeMessage {
+	return slices.Clone(p.syncMessages[slot])
+}
+
 // Prune drops what no block from epoch on can have, given the state of the finalized block. That is all if it is of Izar,
 // and the state is nil then.
 func (p *BLS) Prune(epoch types.Epoch, finalized *hezetypes.BeaconState) {

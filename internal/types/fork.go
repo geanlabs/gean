@@ -34,6 +34,12 @@ var forkNames = [forkCount]string{
 
 func (f Fork) String() string { return forkNames[f] }
 
+// ForkNamed returns the fork with a name, whatever its case, or false.
+func ForkNamed(name string) (Fork, bool) {
+	i := slices.IndexFunc(forkNames[:], func(known string) bool { return strings.EqualFold(known, name) })
+	return Fork(max(i, 0)), i >= 0
+}
+
 // configName is the prefix of the fork's version and epoch in config.yaml. Phase0's version is
 // GENESIS_FORK_VERSION, and it has no epoch: it starts at genesis.
 func (f Fork) configName() string {

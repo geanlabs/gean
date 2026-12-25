@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"fmt"
+	"slices"
 	"testing"
 
 	blst "github.com/supranational/blst/bindings/go"
@@ -80,7 +81,9 @@ func NewBLS(t testing.TB, hezeEpoch, izarEpoch types.Epoch) *BLS {
 	var sum blst.P1Aggregate
 	sum.Aggregate(keys, false)
 	s.CurrentSyncCommittee.AggregatePubkey = types.BLSPubkey(sum.ToAffine().Compress())
+	// The next one has the same members, each a place earlier.
 	s.NextSyncCommittee = s.CurrentSyncCommittee
+	s.NextSyncCommittee.Pubkeys = append(slices.Clone(s.CurrentSyncCommittee.Pubkeys[1:]), s.CurrentSyncCommittee.Pubkeys[0])
 	for slot := range 3 * config.SlotsPerEpoch {
 		s.PTCWindow = append(s.PTCWindow, make([]types.ValidatorIndex, config.PTCSize))
 		for seat := range s.PTCWindow[slot] {

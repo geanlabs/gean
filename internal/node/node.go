@@ -368,7 +368,7 @@ func (n *node) everySlot(ctx context.Context, updated types.Epoch, genesisMs uin
 		if err != nil && ctx.Err() == nil {
 			logger.Error(logger.Node, "find out how many columns to keep: %v", err)
 		}
-		if epoch := transition.ComputeEpochAtSlot(n.config, slot); epoch != updated || more || stale {
+		if epoch := transition.ComputeEpochAtSlot(n.config, slot); epoch != updated || more || stale || n.gossip.Outdated() {
 			err := n.updateTopics(ctx, epoch)
 			if stale = err != nil; stale {
 				logger.Error(logger.Node, "update topics and record: %v", err)
