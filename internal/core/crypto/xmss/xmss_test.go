@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
-	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -13,11 +12,10 @@ import (
 
 var update = flag.Bool("update", false, "rewrite testdata/scheme_vector.json from this build")
 
-// TestXMSS shares one key between its subtests, as deriving one takes seconds. Each subtest signs
-// at its own leaf, as a leaf signs only once.
+// Each subtest signs at its own leaf, as a leaf signs only once.
 func TestXMSS(t *testing.T) {
 	seed := [32]byte{'g', 'e', 'a', 'n'}
-	key, err := SecretKeyFromSeed(seed)
+	key, err := SecretKeyFromSeed(seed, 0, 7)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,48 +26,38 @@ func TestXMSS(t *testing.T) {
 	}
 
 	t.Run("sign and verify", func(t *testing.T) {
-		// The leaf spans two bytes, so LeafIndex decodes more than the first.
-		const leaf = 1<<15 + 7
-		message := [32]byte{0x42}
+		const leaf = 3
+		message := Message{0x42}
 		signature, err := key.Sign(leaf, message)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := LeafIndex(signature); got != leaf {
-			t.Fatalf("LeafIndex = %d, want %d", got, leaf)
+		if err := Verify(publicKey, message, signature); err != nil {
+			t.Fatalf("Verify = %v, want nil", err)
 		}
-
-		tests := []struct {
-			name    string
-			leaf    uint64
-			message [32]byte
-			valid   bool
+		anotherLeaf := signature
+		anotherLeaf[3]++ // the last byte of the big-endian leaf index
+		for _, tt := range []struct {
+			name      string
+			message   Message
+			signature Signature
 		}{
-			{"valid", leaf, message, true},
-			{"another leaf", leaf + 1, message, false},
-			{"another message", leaf, [32]byte{0x43}, false},
+			{"another leaf", message, anotherLeaf},
+			{"another message", Message{0x43}, signature},
+		} {
+			if err := Verify(publicKey, tt.message, tt.signature); !errors.Is(err, ErrInvalidSignature) {
+				t.Errorf("%s: Verify = %v, want ErrInvalidSignature", tt.name, err)
+			}
 		}
-		for _, tt := range tests {
-			t.Run(tt.name, func(t *testing.T) {
-				err := Verify(publicKey, tt.leaf, tt.message, signature)
-				if tt.valid && err != nil {
-					t.Fatalf("Verify = %v, want nil", err)
-				}
-				if !tt.valid && !errors.Is(err, ErrInvalidSignature) {
-					t.Fatalf("Verify = %v, want ErrInvalidSignature", err)
-				}
-			})
-		}
-
-		if _, err := key.Sign(math.MaxUint32+1, message); err == nil {
-			t.Fatal("Sign past the 32 bits a signature carries succeeded")
+		if _, err := key.Sign(8, message); err == nil {
+			t.Error("Sign past the key's last leaf succeeded")
 		}
 	})
 
 	// Derivation and signing are deterministic, so this fails only when a leanVM upgrade changes
 	// the scheme, which would invalidate every genesis key.
 	t.Run("known answer", func(t *testing.T) {
-		signature, err := key.Sign(7, seed)
+		signature, err := key.Sign(7, Message{})
 		if err != nil {
 			t.Fatal(err)
 		}

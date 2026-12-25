@@ -31,7 +31,7 @@ type Config struct {
 	InactivityScoreRecoveryRate             uint64
 	MaxSeedLookahead                        uint64
 	MinActivationBalance                    Gwei
-	MaxEffectiveBalanceElectra              Gwei
+	MaxEffectiveBalanceIzar                 Gwei
 	ProportionalSlashingMultiplierBellatrix uint64
 	EpochsPerSlashingsVector                uint64
 	HysteresisQuotient                      uint64
@@ -48,6 +48,25 @@ type Config struct {
 	MaxValidatorsPerWithdrawalsSweep        uint64
 	MaxPendingPartialsPerWithdrawalsSweep   uint64
 	MaxBuildersPerWithdrawalsSweep          uint64
+	TargetCommitteeSize                     uint64
+	MaxCommitteesPerSlot                    uint64
+	MinAttestationInclusionDelay            uint64
+	MaxPendingDepositsPerEpoch              uint64
+	MaxPerEpochActivationChurnLimitGloas    Gwei
+	PTCSizeIzar                             uint64
+	MinDepositAmount                        Gwei
+	MinSlashingPenaltyQuotientElectra       uint64
+	WhistleblowerRewardQuotientElectra      uint64
+	PendingPartialWithdrawalsLimit          uint64
+	PendingConsolidationsLimit              uint64
+	MaxAttestationSignaturesPerBlock        uint64
+	MaxAttesterSlashingSignaturesPerBlock   uint64
+	MaxOrbitAttestationSignaturesPerBlock   uint64
+	ShardCommitteePeriod                    uint64
+	MinBuilderWithdrawabilityDelay          uint64
+	ConsolidationChurnLimitQuotient         uint64
+	CoreSize                                uint64
+	OrbitSize                               uint64
 }
 
 type scheduledFork struct {
@@ -90,7 +109,7 @@ func ParseConfig(data []byte) (*Config, error) {
 		{"INACTIVITY_PENALTY_QUOTIENT_BELLATRIX", &c.InactivityPenaltyQuotientBellatrix},
 		{"MAX_SEED_LOOKAHEAD", &c.MaxSeedLookahead},
 		{"MIN_ACTIVATION_BALANCE", (*uint64)(&c.MinActivationBalance)},
-		{"MAX_EFFECTIVE_BALANCE_ELECTRA", (*uint64)(&c.MaxEffectiveBalanceElectra)},
+		{"MAX_EFFECTIVE_BALANCE_IZAR", (*uint64)(&c.MaxEffectiveBalanceIzar)},
 		{"PROPORTIONAL_SLASHING_MULTIPLIER_BELLATRIX", &c.ProportionalSlashingMultiplierBellatrix},
 		{"EPOCHS_PER_SLASHINGS_VECTOR", &c.EpochsPerSlashingsVector},
 		{"HYSTERESIS_QUOTIENT", &c.HysteresisQuotient},
@@ -103,6 +122,19 @@ func ParseConfig(data []byte) (*Config, error) {
 		{"MAX_VALIDATORS_PER_WITHDRAWALS_SWEEP", &c.MaxValidatorsPerWithdrawalsSweep},
 		{"MAX_PENDING_PARTIALS_PER_WITHDRAWALS_SWEEP", &c.MaxPendingPartialsPerWithdrawalsSweep},
 		{"MAX_BUILDERS_PER_WITHDRAWALS_SWEEP", &c.MaxBuildersPerWithdrawalsSweep},
+		{"TARGET_COMMITTEE_SIZE", &c.TargetCommitteeSize},
+		{"MAX_COMMITTEES_PER_SLOT", &c.MaxCommitteesPerSlot},
+		{"MIN_ATTESTATION_INCLUSION_DELAY", &c.MinAttestationInclusionDelay},
+		{"MAX_PENDING_DEPOSITS_PER_EPOCH", &c.MaxPendingDepositsPerEpoch},
+		{"PTC_SIZE_IZAR", &c.PTCSizeIzar},
+		{"MIN_DEPOSIT_AMOUNT", (*uint64)(&c.MinDepositAmount)},
+		{"MIN_SLASHING_PENALTY_QUOTIENT_ELECTRA", &c.MinSlashingPenaltyQuotientElectra},
+		{"WHISTLEBLOWER_REWARD_QUOTIENT_ELECTRA", &c.WhistleblowerRewardQuotientElectra},
+		{"PENDING_PARTIAL_WITHDRAWALS_LIMIT", &c.PendingPartialWithdrawalsLimit},
+		{"PENDING_CONSOLIDATIONS_LIMIT", &c.PendingConsolidationsLimit},
+		{"MAX_ATTESTATION_SIGNATURES_PER_BLOCK", &c.MaxAttestationSignaturesPerBlock},
+		{"MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK", &c.MaxAttesterSlashingSignaturesPerBlock},
+		{"MAX_ORBIT_ATTESTATION_SIGNATURES_PER_BLOCK", &c.MaxOrbitAttestationSignaturesPerBlock},
 	} {
 		value, ok := p.values[v.name].(uint64)
 		if !ok {
@@ -120,6 +152,12 @@ func ParseConfig(data []byte) (*Config, error) {
 		{"MIN_VALIDATOR_WITHDRAWABILITY_DELAY", &c.MinValidatorWithdrawabilityDelay},
 		{"MIN_PER_EPOCH_CHURN_LIMIT_ELECTRA", &c.MinPerEpochChurnLimitElectra},
 		{"CHURN_LIMIT_QUOTIENT_GLOAS", &c.ChurnLimitQuotientGloas},
+		{"MAX_PER_EPOCH_ACTIVATION_CHURN_LIMIT_GLOAS", &c.MaxPerEpochActivationChurnLimitGloas},
+		{"SHARD_COMMITTEE_PERIOD", &c.ShardCommitteePeriod},
+		{"MIN_BUILDER_WITHDRAWABILITY_DELAY", &c.MinBuilderWithdrawabilityDelay},
+		{"CONSOLIDATION_CHURN_LIMIT_QUOTIENT", &c.ConsolidationChurnLimitQuotient},
+		{"CORE_SIZE", &c.CoreSize},
+		{"ORBIT_SIZE", &c.OrbitSize},
 	} {
 		if err := raw.decode(v.name, v.out); err != nil {
 			return nil, err
@@ -189,8 +227,25 @@ func (v configValues) decode(name string, out any) error {
 	if !ok {
 		return fmt.Errorf("config: %s is not set", name)
 	}
+	if err := refuseNullAndFloat(&node); err != nil {
+		return fmt.Errorf("config: %s: %w", name, err)
+	}
 	if err := node.Decode(out); err != nil {
 		return fmt.Errorf("config: %s: %w", name, err)
+	}
+	return nil
+}
+
+// refuseNullAndFloat refuses the values yaml decodes into an integer without an error but changes:
+// it reads null as zero, or drops it from a list, and cuts 2.5 down to 2.
+func refuseNullAndFloat(node *yaml.Node) error {
+	if tag := node.ShortTag(); tag == "!!null" || tag == "!!float" {
+		return fmt.Errorf("unexpected %s %q", tag, node.Value)
+	}
+	for _, child := range node.Content {
+		if err := refuseNullAndFloat(child); err != nil {
+			return err
+		}
 	}
 	return nil
 }

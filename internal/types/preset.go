@@ -12,7 +12,7 @@ import (
 	dynssz "github.com/pk910/dynamic-ssz"
 )
 
-// presets holds the preset files of the forks PQ builds on, as make presets copies them from the
+// presets holds the preset files of the forks Izar builds on, as make presets copies them from the
 // pinned consensus-specs commit.
 //
 //go:embed presets

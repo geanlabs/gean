@@ -5,13 +5,13 @@ Guidance for AI coding agents working in gean. `CLAUDE.md` is a symlink to this 
 ## Project
 
 gean is an Ethereum consensus client in Go, becoming a client for the post-quantum beacon chain
-(XMSS signatures, leanVM aggregation). It has no runnable node yet and runs on devnets only.
+(the Izar fork: XMSS signatures and an attesting set of a core and an orbit). It has no runnable node yet and runs on devnets only.
 
 ```
 cmd/gean/              CLI: subcommands and flags
 internal/core/         chain-agnostic: clock, crypto/xmss (leanVM bindings), httpapi, lifecycle,
                        logger, p2p, pending, protoarray, storage
-internal/crypto/       stark, vrf, keys, kzg
+internal/crypto/       vrf, keys, kzg
 internal/types/        config, presets, the fork table, containers
 internal/state/        the beacon state
 internal/transition/   slot, epoch and block processing
@@ -22,7 +22,6 @@ internal/da/           data availability: PeerDAS columns and sampling
 internal/importer/     block, envelope and column import
 internal/p2p/          topics, protocols and message handling
 internal/syncer/       range and by-root sync
-internal/aggregation/  attestation proofs: proving and merging
 internal/api/          the Beacon API
 internal/node/         wires the node together; only cmd/gean imports it
 testing/spectest/      consensus-spec reference tests
@@ -30,7 +29,7 @@ testing/sim/           multi-node tests in one process on core/p2p/memnet
 ```
 
 A package appears with its first code. Where a package's rules differ by fork, each fork is a
-subpackage (`transition/pq`) and the parent package holds what forks share; the fork table in
+subpackage (`transition/izar`) and the parent package holds what forks share; the fork table in
 `types` picks the fork for an epoch.
 
 ## Commands
@@ -40,10 +39,9 @@ make build            # bin/gean
 make test             # unit tests
 make lint             # go vet and golangci-lint
 make fmt              # gofmt
-make loc              # lines of code per package; BASE=origin/pq compares
-make spec-pq          # download the reference tests for the pin (needs gh)
+make loc              # lines of code per package; BASE=origin/main compares
+make spec-tests       # download the reference tests for the pin
 make spectest         # run them
-make devnet-pq        # download pq-devnet-3's genesis state, which make spectest also checks
 go test ./internal/core/protoarray/ -run TestName -count=1   # one test
 ```
 
@@ -75,12 +73,11 @@ Rules for each area live in `.agents/rules/`; read the ones a task touches.
 `.claude/rules/<name>.md` is a relative symlink to each, never a copy, loaded by its `paths:`
 frontmatter.
 
-- [`consensus`](.agents/rules/consensus.md): state, transition, fork choice, import, aggregation,
-  store.
+- [`consensus`](.agents/rules/consensus.md): state, transition, fork choice, import, store.
 - [`ssz-types`](.agents/rules/ssz-types.md): `types`: containers that match the spec.
 - [`concurrency`](.agents/rules/concurrency.md): the node's dispatch loop, workers, goroutines.
 - [`p2p`](.agents/rules/p2p.md): networking, the API and hostile peer input.
-- [`crypto`](.agents/rules/crypto.md): XMSS, attestation proofs and the leanVM bindings.
+- [`crypto`](.agents/rules/crypto.md): XMSS and the leanVM bindings.
 - [`storage`](.agents/rules/storage.md): Pebble and the chain store.
 - [`testing`](.agents/rules/testing.md): test style and the spectests build tag.
 - [`ci-workflows`](.agents/rules/ci-workflows.md): `.github` workflows.

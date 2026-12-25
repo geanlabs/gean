@@ -1,6 +1,6 @@
 // Package types holds what every fork shares: the spec's basic types, its preset values, and a
 // network's config with the fork it runs at each epoch. Each fork's containers are in a
-// subpackage, such as pq.
+// subpackage, such as izar.
 package types
 
 import "github.com/ethereum/go-ethereum/common/hexutil"

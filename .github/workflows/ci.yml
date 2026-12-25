@@ -55,10 +55,9 @@ jobs:
         env:
           GOFLAGS: -race
 
-  # The consensus-specs reference tests, downloaded from the consensus-specs run pins.env names, and
-  # cached per pin. The cache is saved before the tests run, so a failing run still keeps it. A
-  # pull request reads the cache its base branch saved. pq-devnet-3's genesis state is downloaded
-  # each run.
+  # The consensus-specs reference tests, downloaded from the release pins.env names, and cached per
+  # pin. The cache is saved before the tests run, so a failing run still keeps it. A pull request
+  # reads the cache its base branch saved.
   spectest:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -71,24 +70,20 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      # Keyed on the consensus-specs pins alone, so a new devnet pin keeps the cache.
       - id: pins
-        run: echo "key=spectests-$(grep '^CONSENSUS_SPECS_' pins.env | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+        run: echo "key=spectests-$(sha256sum < pins.env | cut -c1-16)" >> "$GITHUB_OUTPUT"
       - id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: spectests
           key: ${{ steps.pins.outputs.key }}
       - if: steps.cache.outputs.cache-hit != 'true'
-        run: make spec-pq
-        env:
-          GH_TOKEN: ${{ github.token }}
+        run: make spec-tests
       - if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: spectests
           key: ${{ steps.cache.outputs.cache-primary-key }}
-      - run: make devnet-pq
       - run: make spectest
         env:
           GEAN_REQUIRE_SPEC_TESTS: "1"
