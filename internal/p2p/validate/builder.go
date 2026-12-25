@@ -143,7 +143,7 @@ func (c *Checker) ProposerPreferences(signed *izar.SignedProposerPreferences, no
 	store := c.chain.ForkChoice()
 	key := preferencesKey{slot, dependent}
 	if c.preferences[key] != nil {
-		return nil, errSeen
+		return nil, ErrSeen
 	}
 	epoch := transition.ComputeEpochAtSlot(c.config, slot)
 	known := transition.ComputeShufflingLookaheadStartSlot(c.config, epoch)
@@ -180,7 +180,7 @@ func (c *Checker) ProposerPreferences(signed *izar.SignedProposerPreferences, no
 		},
 		Accept: func() error {
 			if c.preferences[key] != nil {
-				return errSeen
+				return ErrSeen
 			}
 			c.preferences[key] = preferences
 			return nil

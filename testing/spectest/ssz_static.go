@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	dynssz "github.com/pk910/dynamic-ssz"
 	"gopkg.in/yaml.v3"
 
 	"github.com/geanlabs/gean/internal/types"
@@ -65,16 +66,23 @@ func sszStatic(t *testing.T, c Case) {
 	}
 	// The names and forms are the same in both presets, and mainnet's states are slow to read.
 	if c.Preset == "minimal" {
-		checkJSON(t, container, filepath.Join(c.Dir, "value.yaml"))
+		checkJSON(t, ds, container, encoded, filepath.Join(c.Dir, "value.yaml"))
 	}
 }
 
-// checkJSON checks a container's JSON against the value in a YAML file.
-func checkJSON(t *testing.T, container any, path string) {
+// checkJSON checks a container's JSON against the value in a YAML file, and that it is read back.
+func checkJSON(t *testing.T, ds *dynssz.DynSsz, container any, encoded []byte, path string) {
 	t.Helper()
 	text, err := specjson.Marshal(container)
 	if err != nil {
 		t.Fatalf("JSON: %v", err)
+	}
+	read := reflect.New(reflect.TypeOf(container).Elem()).Interface()
+	if err := specjson.Unmarshal(text, read); err != nil {
+		t.Fatalf("read JSON: %v", err)
+	}
+	if again, err := ds.MarshalSSZ(read); err != nil || !bytes.Equal(again, encoded) {
+		t.Errorf("read from JSON, it encodes to %.200x, %v, want %.200x", again, err, encoded)
 	}
 	var got any
 	if err := json.Unmarshal(text, &got); err != nil {

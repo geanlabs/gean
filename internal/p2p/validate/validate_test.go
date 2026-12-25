@@ -66,11 +66,11 @@ func TestAcceptOnce(t *testing.T) {
 	if err := errors.Join(first.Verify(), second.Verify(), second.Accept()); err != nil {
 		t.Fatal(err)
 	}
-	if err := first.Accept(); !errors.Is(err, errSeen) || Rejected(err) {
-		t.Errorf("second vote accepted: err = %v, want %v, and not the sender's fault", err, errSeen)
+	if err := first.Accept(); !errors.Is(err, ErrSeen) || Rejected(err) {
+		t.Errorf("second vote accepted: err = %v, want %v, and not the sender's fault", err, ErrSeen)
 	}
-	if _, err := c.PayloadAttestationMessage(message, 0); !errors.Is(err, errSeen) {
-		t.Errorf("third vote: err = %v, want %v", err, errSeen)
+	if _, err := c.PayloadAttestationMessage(message, 0); !errors.Is(err, ErrSeen) {
+		t.Errorf("third vote: err = %v, want %v", err, ErrSeen)
 	}
 }
 

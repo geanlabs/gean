@@ -23,7 +23,7 @@ func (c *Checker) BeaconBlock(signed *izar.SignedBeaconBlock, nowMs uint64) (*Pe
 	key := proposal{block.Slot, block.ProposerIndex}
 	switch {
 	case c.blocks[key]:
-		return nil, errSeen
+		return nil, ErrSeen
 	case !c.hasStarted(block.Slot, nowMs):
 		return nil, fmt.Errorf("block of future slot %d", block.Slot)
 	case block.Slot <= transition.ComputeStartSlotAtEpoch(c.config, store.Finalized().Epoch):
@@ -110,7 +110,7 @@ func (c *Checker) ExecutionPayloadEnvelope(signed *izar.SignedExecutionPayloadEn
 	payload, root := &envelope.Payload, envelope.BeaconBlockRoot
 	// A block's bid names one builder, so the envelopes of a block need no key by builder.
 	if c.envelopes[root] {
-		return nil, errSeen
+		return nil, ErrSeen
 	}
 	s, err := c.block(root)
 	if err != nil {
@@ -184,7 +184,7 @@ func (c *Checker) DataColumnSidecar(sidecar *izar.DataColumnSidecar, subnet, now
 	key := blockColumn{sidecar.BeaconBlockRoot, sidecar.Index}
 	switch {
 	case c.columns[key]:
-		return nil, errSeen
+		return nil, ErrSeen
 	case da.SubnetForColumn(c.config, sidecar.Index) != subnet:
 		return nil, reject("column %d on subnet %d", sidecar.Index, subnet)
 	case !c.hasStarted(sidecar.Slot, nowMs):

@@ -14,7 +14,7 @@ import (
 func (c *Checker) ProposerSlashing(slashing *izar.ProposerSlashing) (*Pending, error) {
 	proposer := slashing.SignedHeader1.Message.ProposerIndex
 	if c.slashedProposers[proposer] {
-		return nil, errSeen
+		return nil, ErrSeen
 	}
 	s, err := c.head()
 	if err != nil {
@@ -53,7 +53,7 @@ func (c *Checker) AttesterSlashing(slashing *izar.AttesterSlashing) (*Pending, e
 		return !slices.ContainsFunc(both, func(index types.ValidatorIndex) bool { return !c.slashedAttesters[index] })
 	}
 	if allSeen() {
-		return nil, errSeen
+		return nil, ErrSeen
 	}
 	s, err := c.head()
 	if err != nil {
@@ -68,7 +68,7 @@ func (c *Checker) AttesterSlashing(slashing *izar.AttesterSlashing) (*Pending, e
 		},
 		Accept: func() error {
 			if allSeen() {
-				return errSeen
+				return ErrSeen
 			}
 			for _, index := range both {
 				c.slashedAttesters[index] = true

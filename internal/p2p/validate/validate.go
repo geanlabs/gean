@@ -55,7 +55,8 @@ func (m *Missing) Error() string {
 	return fmt.Sprintf("block %x is not known", m.Block)
 }
 
-var errSeen = errors.New("not the first of its kind")
+// ErrSeen is of a message after the first of its kind, which may be the same one or conflict with it.
+var ErrSeen = errors.New("not the first of its kind")
 
 type (
 	proposal struct {
@@ -166,7 +167,7 @@ func (c *Checker) Prune() {
 // mark records key in a set of what was seen, unless it is there.
 func mark[K comparable](seen map[K]bool, key K) error {
 	if seen[key] {
-		return errSeen
+		return ErrSeen
 	}
 	seen[key] = true
 	return nil

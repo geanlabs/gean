@@ -6,7 +6,9 @@ package api
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -14,13 +16,17 @@ import (
 	"github.com/geanlabs/gean/internal/core/httpapi"
 	"github.com/geanlabs/gean/internal/core/logger"
 	"github.com/geanlabs/gean/internal/core/p2p/host"
+	"github.com/geanlabs/gean/internal/p2p"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/izar"
 )
 
 // Options is what the API is of.
 type Options struct {
 	Chain *chain.Chain
 	Host  *host.Host
+	// Gossip is where the messages of validators go.
+	Gossip *p2p.Gossip
 	// Behind reports whether the node is catching up with its peers.
 	Behind func() bool
 	// Version names the client and its build.
@@ -56,6 +62,13 @@ func Handler(o Options) http.Handler {
 		"GET /eth/v2/beacon/blocks/{block_id}/attestations":         a.blockAttestations,
 		"GET /eth/v1/beacon/execution_payload_envelopes/{block_id}": a.envelope,
 
+		"POST /eth/v2/beacon/blocks":                      a.synced(a.publishBlock),
+		"POST /eth/v1/beacon/execution_payload_envelopes": a.synced(a.publishEnvelope),
+		"POST /eth/v2/beacon/pool/attestations":           a.synced(submitAll[izar.SingleAttestation](a)),
+		"POST /eth/v1/beacon/pool/payload_attestations":   a.synced(submitAll[izar.PayloadAttestationMessage](a)),
+		"POST /eth/v1/beacon/pool/proposer_slashings":     a.submitOne(new(izar.ProposerSlashing)),
+		"POST /eth/v2/beacon/pool/attester_slashings":     a.submitOne(new(izar.AttesterSlashing)),
+
 		"GET /eth/v2/debug/beacon/states/{state_id}":                  a.state,
 		"GET /eth/v2/debug/beacon/heads":                              a.heads,
 		"GET /eth/v1/beacon/states/{state_id}/root":                   a.stateRoot,
@@ -68,12 +81,15 @@ func Handler(o Options) http.Handler {
 		"POST /eth/v1/beacon/states/{state_id}/validator_balances":    a.validatorBalances,
 		"GET /eth/v1/beacon/states/{state_id}/committees":             a.committees,
 
-		"GET /eth/v1/validator/duties/proposer/{epoch}":                         a.synced(a.proposerDuties),
-		"GET /eth/v2/validator/duties/proposer/{epoch}":                         a.synced(a.proposerDuties),
-		"POST /eth/v1/validator/duties/attester/{epoch}":                        a.synced(a.attesterDuties),
-		"POST /eth/v1/validator/duties/ptc/{epoch}":                             a.synced(a.ptcDuties),
-		"GET /eth/v1/validator/attestation_data":                                a.synced(a.attestationData),
-		"GET /eth/v1/validator/payload_attestation_data":                        a.synced(a.payloadAttestationData),
+		"GET /eth/v1/validator/duties/proposer/{epoch}":  a.synced(a.proposerDuties),
+		"GET /eth/v2/validator/duties/proposer/{epoch}":  a.synced(a.proposerDuties),
+		"POST /eth/v1/validator/duties/attester/{epoch}": a.synced(a.attesterDuties),
+		"POST /eth/v1/validator/duties/ptc/{epoch}":      a.synced(a.ptcDuties),
+		"GET /eth/v1/validator/attestation_data":         a.synced(a.attestationData),
+		"GET /eth/v1/validator/payload_attestation_data": a.synced(a.payloadAttestationData),
+		"POST /eth/v1/validator/proposer_preferences":    submitAll[izar.SignedProposerPreferences](a),
+		// All attestations are on one subnet, which the node is always on.
+		"POST /eth/v1/validator/beacon_committee_subscriptions":                 func(*http.Request) (*answer, error) { return &answer{}, nil },
 		"POST /eth/v1/validator/prepare_beacon_proposer":                        a.prepareProposers,
 		"POST /eth/v4/validator/blocks/{slot}":                                  a.synced(a.produceBlock),
 		"GET /eth/v1/validator/execution_payload_envelopes/{slot}/{block_root}": a.madeEnvelope,
@@ -106,6 +122,11 @@ type httpError struct {
 	message string
 }
 
+// listError is an error for a client that sent a list, with what is wrong by the place in it.
+type listError map[int]error
+
+func (e listError) Error() string { return fmt.Sprintf("%d of the messages were refused", len(e)) }
+
 func (e httpError) Error() string { return e.message }
 
 func badRequest(format string, args ...any) error {
@@ -118,8 +139,8 @@ func notFound(format string, args ...any) error {
 
 func respond(handle func(*http.Request) (*answer, error)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// The largest body is a list of validators.
-		r.Body = http.MaxBytesReader(w, r.Body, 16<<20)
+		// The largest body is a payload with its blobs in JSON.
+		r.Body = http.MaxBytesReader(w, r.Body, 64<<20)
 		a, err := handle(r)
 		if err != nil {
 			fail(w, err)
@@ -161,7 +182,15 @@ func respond(handle func(*http.Request) (*answer, error)) http.Handler {
 
 func fail(w http.ResponseWriter, err error) {
 	var known httpError
+	var refused listError
 	switch {
+	case errors.As(err, &refused):
+		failures := []any{}
+		for _, i := range slices.Sorted(maps.Keys(refused)) {
+			failures = append(failures, map[string]any{"index": i, "message": refused[i].Error()})
+		}
+		httpapi.WriteJSON(w, http.StatusBadRequest, map[string]any{"code": http.StatusBadRequest, "message": err.Error(), "failures": failures})
+		return
 	case errors.As(err, &known):
 	case errors.Is(err, chain.ErrNoState):
 		known = httpError{http.StatusNotFound, err.Error()}
