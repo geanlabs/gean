@@ -14,6 +14,7 @@ import (
 	"github.com/geanlabs/gean/internal/importer"
 	"github.com/geanlabs/gean/internal/p2p/validate"
 	"github.com/geanlabs/gean/internal/state"
+	"github.com/geanlabs/gean/internal/telemetry"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
@@ -93,6 +94,7 @@ type proposal struct {
 	// parent's payload applied too.
 	before, state *izar.BeaconState
 	operations    *transition.Operations
+	selected      time.Time
 	forkchoice    execution.ForkchoiceState
 	attributes    execution.PayloadAttributes
 }
@@ -122,7 +124,7 @@ func (c *Chain) propose(ctx context.Context, slot types.Slot) (*proposal, error)
 		if store.ShouldBuildOnFull(parent, slot) {
 			p.requests = c.Importer.ExecutionRequests(parent.Root)
 		}
-		p.operations = c.pool.Operations()
+		p.operations, p.selected = c.pool.Operations(), time.Now()
 		p.forkchoice = c.forkchoiceState(types.Hash32{})
 	}); err != nil || refusal != nil {
 		return nil, errors.Join(err, refusal)
@@ -216,6 +218,19 @@ func (c *Chain) Produce(ctx context.Context, slot types.Slot, reveal izar.VRFPro
 	if err != nil {
 		return nil, err
 	}
+	measured := &telemetry.Proposal{Slot: slot, Proposer: p.proposer, Parent: p.parentRoot, Selected: p.selected}
+	produced, err := c.produce(ctx, p, reveal, graffiti, measured)
+	if err != nil {
+		c.Telemetry.Proposed(measured, types.Root{}, err)
+		return nil, err
+	}
+	c.Telemetry.Proposed(measured, produced.Envelope.BeaconBlockRoot, nil)
+	c.keep(produced)
+	return produced, nil
+}
+
+// produce makes the block of a proposal, and fills in how packing it went.
+func (c *Chain) produce(ctx context.Context, p *proposal, reveal izar.VRFProof, graffiti [32]byte, measured *telemetry.Proposal) (*Produced, error) {
 	started, err := c.startBuild(ctx, p)
 	if err != nil {
 		return nil, err
@@ -232,20 +247,17 @@ func (c *Chain) Produce(ctx context.Context, slot types.Slot, reveal izar.VRFPro
 		return nil, fmt.Errorf("get the payload: %w", err)
 	}
 	body := izar.BeaconBlockBody{RandaoReveal: reveal, Graffiti: graffiti}
-	if err := transition.Pack(c.Config, p.state, &body, p.operations); err != nil {
-		return nil, err
+	measured.Started = time.Now()
+	measured.Packed, measured.PackErr = transition.Pack(c.Config, p.state, &body, p.operations)
+	measured.Finished = time.Now()
+	if measured.PackErr != nil {
+		return nil, measured.PackErr
 	}
 	produced, err := c.assemble(p, body, built)
-	if err == nil {
-		c.keep(produced)
-		return produced, nil
-	}
-	if len(body.ProposerSlashings)+len(body.AttesterSlashings)+len(body.Attestations) > 0 {
+	if err != nil && len(body.ProposerSlashings)+len(body.AttesterSlashings)+len(body.Attestations) > 0 {
 		// A block without operations is worth more than none.
-		logger.Error(logger.Chain, "a block of slot %d with its operations is invalid: %v", slot, err)
-		if produced, err = c.assemble(p, izar.BeaconBlockBody{RandaoReveal: reveal, Graffiti: graffiti}, built); err == nil {
-			c.keep(produced)
-		}
+		logger.Error(logger.Chain, "a block of slot %d with its operations is invalid: %v", p.slot, err)
+		produced, err = c.assemble(p, izar.BeaconBlockBody{RandaoReveal: reveal, Graffiti: graffiti}, built)
 	}
 	return produced, err
 }

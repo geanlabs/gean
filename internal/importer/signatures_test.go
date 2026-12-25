@@ -26,11 +26,11 @@ func TestSignatures(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if err := s.verify(verify); errors.Is(err, errSignature) != (bad < count) {
-			t.Errorf("bad signature: %s: err = %v", name, err)
+		if begun, err := s.verify(verify); errors.Is(err, errSignature) != (bad < count) || begun <= bad && bad < count || begun > count {
+			t.Errorf("bad signature: %s: err = %v after %d", name, err, begun)
 		}
 	}
-	if err := (signatures{}).verify(verify); err != nil {
+	if _, err := (signatures{}).verify(verify); err != nil {
 		t.Errorf("no signatures: %v", err)
 	}
 }

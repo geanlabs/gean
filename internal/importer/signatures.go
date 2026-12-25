@@ -24,7 +24,8 @@ func SideBySide(verify transition.SignatureVerifier, f func(transition.Signature
 	if err := f(s.add); err != nil {
 		return err
 	}
-	return s.verify(verify)
+	_, err := s.verify(verify)
+	return err
 }
 
 // add is a verifier that puts the answer off.
@@ -33,9 +34,9 @@ func (s *signatures) add(key xmss.PublicKey, message xmss.Message, sig xmss.Sign
 	return nil
 }
 
-// verify returns an error if any signature is bad. Each worker keeps a thread busy, so one is left for
+// verify returns how many signatures it looked at, and an error if any is bad. Each worker keeps a thread busy, so one is left for
 // the rest of the node.
-func (s signatures) verify(verify transition.SignatureVerifier) error {
+func (s signatures) verify(verify transition.SignatureVerifier) (int, error) {
 	var next atomic.Int64
 	var failed atomic.Pointer[error]
 	var workers sync.WaitGroup
@@ -54,7 +55,7 @@ func (s signatures) verify(verify transition.SignatureVerifier) error {
 	}
 	workers.Wait()
 	if err := failed.Load(); err != nil {
-		return *err
+		return int(min(next.Load(), int64(len(s)))), *err
 	}
-	return nil
+	return len(s), nil
 }
