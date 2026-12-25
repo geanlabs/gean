@@ -320,6 +320,58 @@ func TestNewChecksHistory(t *testing.T) {
 	}
 }
 
+// Keys that signed elsewhere sign past every leaf they may have used there, whatever their history says.
+func TestFirstUnusedLeaf(t *testing.T) {
+	a, b := newKey(t, 1, 4, 19), newKey(t, 2, 4, 19)
+	dir := t.TempDir()
+	vote := func(target types.Epoch) *izar.AttestationData {
+		return &izar.AttestationData{Slot: types.Slot(target * 8), Target: izar.Checkpoint{Epoch: target}}
+	}
+	open := func(newKeys bool, firstUnused uint64, k ...*keys.Key) (*Signer, error) {
+		return New(Options{Config: testchain.Config(t), Dir: dir, GenesisValidatorsRoot: chainRoot, Keys: k, NewKeys: newKeys, FirstUnusedLeaf: firstUnused})
+	}
+	sign := func(k *keys.Key, target types.Epoch, want uint32, newKeys bool, firstUnused uint64, all ...*keys.Key) {
+		t.Helper()
+		s, err := open(newKeys, firstUnused, all...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if leaf := mustSign(t, s, k, vote(target)); leaf != want {
+			t.Errorf("first unused leaf %d: signature at leaf %d, want %d", firstUnused, leaf, want)
+		}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sign(a, 1, 5, true, 0, a)
+	for _, leaf := range []uint64{1, 4, 20, 1 << 32} {
+		if s, err := open(true, leaf, a, b); err == nil {
+			t.Errorf("started at leaf %d", leaf)
+			_ = s.Close()
+		}
+	}
+	if s, err := open(false, 9, b); !errors.Is(err, ErrNoHistory) {
+		t.Errorf("a key without a history: %v, want %v", err, ErrNoHistory)
+		_ = s.Close()
+	}
+	sign(a, 2, 6, false, 0, a)
+	sign(b, 1, 9, true, 9, a, b)
+	// The history of a was behind, and is not once it has passed the leaf. Its votes are still known.
+	sign(a, 3, 9, false, 9, a)
+	sign(a, 4, 10, false, 9, a)
+	s, err := open(false, 19, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if s.Sign(Request{a.PublicKey, vote(4)})[0].Err == nil {
+		t.Error("voted twice for an epoch")
+	}
+	if leaf := mustSign(t, s, a, vote(5)); leaf != 19 {
+		t.Errorf("signature at leaf %d, want the last, 19", leaf)
+	}
+}
+
 // A second opener is refused by whatever path it comes, and its attempt does not let in a third.
 func TestHistoryHasOneUser(t *testing.T) {
 	k := newKey(t, 1, 0, 15)

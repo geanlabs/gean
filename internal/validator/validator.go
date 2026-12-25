@@ -39,12 +39,14 @@ type Config struct {
 	// XMSSCache and VRFCache are the network's caches of the keys, or empty.
 	XMSSCache, VRFCache string
 	Leaves, Slots       keys.Range
-	// NewKeys says that keys without a signing history have signed nothing but their registration.
-	NewKeys      bool
-	FeeRecipient types.ExecutionAddress
-	GasLimit     uint64
-	Graffiti     [32]byte
-	Bids         BidTerms
+	// NewKeys lets keys without a signing history start one.
+	NewKeys bool
+	// FirstUnusedLeaf is a leaf before which no key signs, or 0 if new keys signed nothing but their registration.
+	FirstUnusedLeaf uint64
+	FeeRecipient    types.ExecutionAddress
+	GasLimit        uint64
+	Graffiti        [32]byte
+	Bids            BidTerms
 	// MetricsAddress is where to serve metrics, or empty.
 	MetricsAddress string
 	// Telemetry is what to send to an OpenTelemetry collector, which the environment names, and Version names this program there.
@@ -164,10 +166,10 @@ func Run(ctx context.Context, cfg Config) (err error) {
 		defer c.telemetry.Close()
 	}
 	c.signer, err = signer.New(signer.Options{
-		Config: c.config, Dir: SigningDir(cfg.DataDir), GenesisValidatorsRoot: genesisRoot, Keys: loaded, NewKeys: cfg.NewKeys,
+		Config: c.config, Dir: SigningDir(cfg.DataDir), GenesisValidatorsRoot: genesisRoot, Keys: loaded, NewKeys: cfg.NewKeys, FirstUnusedLeaf: cfg.FirstUnusedLeaf,
 	})
 	if errors.Is(err, signer.ErrNoHistory) {
-		return fmt.Errorf("%w: import its history, or say that the keys are new if none of them ever signed", err)
+		return fmt.Errorf("%w: import its history, or say that the keys are new if none of them ever signed, or from which leaf on they did not", err)
 	}
 	if err != nil {
 		return err
