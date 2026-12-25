@@ -130,6 +130,72 @@ func TestGloasHasherReadsEveryField(t *testing.T) {
 	})
 }
 
+// A list with more changes than one goroutine hashes.
+func TestHasherOfManyChanges(t *testing.T) {
+	c := minimalConfig(t)
+	h := NewHasher(c)
+	s := emptyState(c)
+	s.Validators = make([]izar.Validator, 2*chunksPerTask+100)
+	for _, step := range []int{1, 3} {
+		for i := 0; i < len(s.Validators); i += step {
+			s.Validators[i].EffectiveBalance = types.Gwei(i + step)
+		}
+		want, err := c.SSZ().HashTreeRoot(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := h.Root(s); err != nil || got != want {
+			t.Errorf("every %d changed: root %x, %v, want %x", step, got, err, want)
+		}
+	}
+}
+
+// The hashers of all forks share trees, and still give the root of whatever state comes next.
+func TestHashersShareTrees(t *testing.T) {
+	c := minimalConfig(t)
+	hashers := NewHashers(c)
+	for step := range 20 {
+		s := emptyState(c)
+		s.Slot = types.Slot(step)
+		s.StateRoots[step%7][0] = byte(step)
+		s.Balances = make([]types.Gwei, 3+step%5)
+		s.Balances[2] = types.Gwei(step)
+		var got types.Root
+		var err error
+		var container any
+		switch validators := make([]heze.Validator, 3+step%5); step % 3 {
+		case 0:
+			g := &gloas.BeaconState{BlockRoots: s.BlockRoots, StateRoots: s.StateRoots, RandaoMixes: s.RandaoMixes, Slashings: s.Slashings}
+			g.Balances, g.Validators = s.Balances, validators
+			container = g
+			got, err = hashers.Gloas.Root(g)
+		case 1:
+			validators[1].EffectiveBalance = types.Gwei(step)
+			h := &heze.BeaconState{BlockRoots: s.BlockRoots, StateRoots: s.StateRoots, RandaoMixes: s.RandaoMixes, Slashings: s.Slashings}
+			h.Balances, h.Validators = s.Balances, validators
+			container = h
+			got, err = hashers.Heze.Root(h)
+		default:
+			s.Validators = make([]izar.Validator, 3+step%5)
+			container = s
+			got, err = hashers.Izar.Root(s)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want, err := c.SSZ().HashTreeRoot(container); err != nil || got != want {
+			t.Fatalf("step %d: root %x, want %x (%v)", step, got, want, err)
+		}
+	}
+	shared := &trees{differs: map[treeKey]any{}}
+	newGloasHasher(c, shared)
+	before := len(shared.differs)
+	// Heze adds the tree of its registrations only.
+	if newHezeHasher(c, shared); len(shared.differs) != before+1 {
+		t.Errorf("Heze has %d trees that Gloas lacks, want 1", len(shared.differs)-before)
+	}
+}
+
 func readsEveryField[S any](t *testing.T, c *types.Config, h *hasher[S], empty func() *S) {
 	state := reflect.TypeFor[S]()
 	for i := range state.NumField() {
