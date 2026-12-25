@@ -73,6 +73,27 @@ func TestHasherMatchesFullHash(t *testing.T) {
 	}
 }
 
+// A state with a vector of the wrong length is refused, and leaves the next root right.
+func TestHasherRefusesWrongVectorLength(t *testing.T) {
+	c := minimalConfig(t)
+	h := NewHasher(c)
+	long := emptyState(c)
+	long.Slashings = append(long.Slashings, 1)
+	for _, s := range []*izar.BeaconState{{}, long} {
+		if _, err := h.Root(s); err == nil {
+			t.Error("hashed a state with a vector of the wrong length")
+		}
+	}
+	s := emptyState(c)
+	want, err := c.SSZ().HashTreeRoot(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := h.Root(s); err != nil || got != want {
+		t.Errorf("root %x, %v, want %x", got, err, want)
+	}
+}
+
 // edit changes a few elements of a list, and sometimes its length.
 func edit[T any](rng *rand.Rand, list *[]T, lengths []int, change func(*T)) {
 	if rng.IntN(4) == 0 {

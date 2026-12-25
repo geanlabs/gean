@@ -31,10 +31,10 @@ type fieldRoot func(s *izar.BeaconState) ([32]byte, error)
 // NewHasher returns a hasher for the config's preset.
 func NewHasher(c *types.Config) *Hasher {
 	large := map[string]fieldRoot{
-		"BlockRoots":  vector(func(s *izar.BeaconState) []types.Root { return s.BlockRoots }, 1, rootChunk),
-		"StateRoots":  vector(func(s *izar.BeaconState) []types.Root { return s.StateRoots }, 1, rootChunk),
-		"RandaoMixes": vector(func(s *izar.BeaconState) [][32]byte { return s.RandaoMixes }, 1, mixChunk),
-		"Slashings":   vector(func(s *izar.BeaconState) []types.Gwei { return s.Slashings }, 4, uint64Chunk),
+		"BlockRoots":  vector(func(s *izar.BeaconState) []types.Root { return s.BlockRoots }, c.SlotsPerHistoricalRoot, 1, rootChunk),
+		"StateRoots":  vector(func(s *izar.BeaconState) []types.Root { return s.StateRoots }, c.SlotsPerHistoricalRoot, 1, rootChunk),
+		"RandaoMixes": vector(func(s *izar.BeaconState) [][32]byte { return s.RandaoMixes }, c.EpochsPerHistoricalVector, 1, mixChunk),
+		"Slashings":   vector(func(s *izar.BeaconState) []types.Gwei { return s.Slashings }, c.EpochsPerSlashingsVector, 4, uint64Chunk),
 
 		"Balances":         list(func(s *izar.BeaconState) []types.Gwei { return s.Balances }, 4, uint64Chunk),
 		"InactivityScores": list(func(s *izar.BeaconState) []uint64 { return s.InactivityScores }, 4, uint64Chunk),
@@ -167,13 +167,14 @@ func (d *differ[T]) root(elements []T, perChunk int, chunk chunkFunc[T]) ([32]by
 }
 
 // vector returns the root of a field of fixed length.
-func vector[T comparable](get func(*izar.BeaconState) []T, perChunk int, chunk chunkFunc[T]) fieldRoot {
-	var d differ[T]
+func vector[T comparable](get func(*izar.BeaconState) []T, length uint64, perChunk uint8, chunk chunkFunc[T]) fieldRoot {
+	d := differ[T]{tree: newTree(depthFor((length + uint64(perChunk) - 1) / uint64(perChunk)))}
 	return func(s *izar.BeaconState) ([32]byte, error) {
-		if d.tree == nil {
-			d.tree = newTree(depthFor((len(get(s)) + perChunk - 1) / perChunk))
+		elements := get(s)
+		if uint64(len(elements)) != length {
+			return [32]byte{}, fmt.Errorf("state vector of %d elements, want %d", len(elements), length)
 		}
-		return d.root(get(s), perChunk, chunk)
+		return d.root(elements, int(perChunk), chunk)
 	}
 }
 
