@@ -146,10 +146,13 @@ func TestTracker(t *testing.T) {
 	if tracker.Recoverable(block) {
 		t.Error("a whole block has nothing to recover")
 	}
-	if tracker.Prune(5); tracker.Held(block) == nil {
+	from := func(first types.Slot) func(types.Root, types.Slot) bool {
+		return func(_ types.Root, slot types.Slot) bool { return slot >= first }
+	}
+	if tracker.Prune(from(5)); tracker.Held(block) == nil {
 		t.Error("dropped a block of the slot kept from")
 	}
-	if tracker.Prune(6); tracker.Held(block) != nil {
+	if tracker.Prune(from(6)); tracker.Held(block) != nil {
 		t.Error("kept a block before the slot")
 	}
 }
