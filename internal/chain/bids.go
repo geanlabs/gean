@@ -5,7 +5,7 @@ import (
 
 	"github.com/geanlabs/gean/internal/execution"
 	"github.com/geanlabs/gean/internal/types"
-	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 // BidTerms is what a proposer asks of the bids of builders.
@@ -25,8 +25,8 @@ type bidParent struct {
 }
 
 // addBid keeps a bid that came by gossip, which passes only those that beat the last one.
-func (c *Chain) addBid(signed *izar.SignedExecutionPayloadBid) {
-	bid := &signed.Message
+func (c *Chain) addBid(signed *versioned.Bid) {
+	bid := signed.Message()
 	c.proposals.mu.Lock()
 	defer c.proposals.mu.Unlock()
 	for parent := range c.proposals.bids {
@@ -38,11 +38,11 @@ func (c *Chain) addBid(signed *izar.SignedExecutionPayloadBid) {
 }
 
 // bidFor returns the best bid for a proposal, or nil if there is none that pays the minimum.
-func (c *Chain) bidFor(p *proposal, terms BidTerms) *izar.SignedExecutionPayloadBid {
+func (c *Chain) bidFor(p *proposal, terms BidTerms) *versioned.Bid {
 	c.proposals.mu.Lock()
 	defer c.proposals.mu.Unlock()
 	signed := c.proposals.bids[bidParent{p.slot, p.forkchoice.Head, p.parentRoot}]
-	if signed == nil || signed.Message.Value < terms.Min {
+	if signed == nil || signed.Message().Value < terms.Min {
 		return nil
 	}
 	return signed
@@ -51,11 +51,11 @@ func (c *Chain) bidFor(p *proposal, terms BidTerms) *izar.SignedExecutionPayload
 // preferBid reports whether a block is to have the payload of a bid rather than the node's own.
 //
 // https://github.com/ethereum/beacon-APIs/blob/master/apis/validator/block.v4.yaml
-func preferBid(signed *izar.SignedExecutionPayloadBid, terms BidTerms, own *execution.BuiltPayload) bool {
+func preferBid(signed *versioned.Bid, terms BidTerms, own *execution.BuiltPayload) bool {
 	if own.OverrideBuilder {
 		return false
 	}
-	weighted := new(big.Int).Mul(inWei(signed.Message.Value), new(big.Int).SetUint64(terms.Boost))
+	weighted := new(big.Int).Mul(inWei(signed.Message().Value), new(big.Int).SetUint64(terms.Boost))
 	return weighted.Cmp(new(big.Int).Mul(own.Value, big.NewInt(100))) > 0
 }
 

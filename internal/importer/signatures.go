@@ -8,6 +8,7 @@ import (
 
 	"github.com/geanlabs/gean/internal/core/crypto/xmss"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
+	"github.com/geanlabs/gean/internal/transition/rules"
 )
 
 type signature struct {
@@ -79,11 +80,11 @@ func (i *Importer) Verify(key xmss.PublicKey, message xmss.Message, sig xmss.Sig
 // signatures collects those of a block, which may be over a thousand, to verify them side by side.
 type signatures []signature
 
-// SideBySide calls f with a verifier that takes every signature, and then verifies them all at once. Any goroutine may
-// call it.
-func (i *Importer) SideBySide(f func(transition.SignatureVerifier) error) error {
+// SideBySide calls f with a verifier that takes every XMSS signature, and then verifies them all at once. Any goroutine
+// may call it.
+func (i *Importer) SideBySide(f func(rules.Verifiers) error) error {
 	var s signatures
-	if err := f(s.add); err != nil {
+	if err := f(rules.Verifiers{BLS: i.VerifyBLS, XMSS: s.add}); err != nil {
 		return err
 	}
 	_, _, err := s.verify(i.verify)

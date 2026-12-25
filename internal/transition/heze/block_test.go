@@ -187,13 +187,14 @@ func TestPayloadAttestationBeforeGloas(t *testing.T) {
 	}
 }
 
-// A network may go from Fulu to Heze.
-func TestPTCWithoutGloas(t *testing.T) {
+// forkConfig returns a config with some forks from genesis on.
+func forkConfig(t *testing.T, forks ...string) *types.Config {
+	t.Helper()
 	data, err := os.ReadFile("../../../testing/spectest/configs/minimal.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, fork := range []string{"ALTAIR", "BELLATRIX", "CAPELLA", "DENEB", "ELECTRA", "FULU", "HEZE"} {
+	for _, fork := range append([]string{"ALTAIR", "BELLATRIX", "CAPELLA", "DENEB", "ELECTRA", "FULU"}, forks...) {
 		key := "\n" + fork + "_FORK_EPOCH: "
 		data = bytes.Replace(data, []byte(key+"18446744073709551615"), []byte(key+"0"), 1)
 	}
@@ -201,6 +202,14 @@ func TestPTCWithoutGloas(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return c
+}
+
+func gloasConfig(t *testing.T) *types.Config { return forkConfig(t, "GLOAS") }
+
+// A network may go from Fulu to Heze.
+func TestPTCWithoutGloas(t *testing.T) {
+	c := forkConfig(t, "HEZE")
 	if fork := c.ForkAt(4); fork != types.Heze || c.ForkEpoch(types.Gloas) != types.FarFutureEpoch {
 		t.Fatalf("epoch 4 is of %s", fork)
 	}

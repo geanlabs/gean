@@ -49,6 +49,7 @@ func (c *Chain) Receive(from peer.ID, message any) {
 	case *heze.SingleAttestation:
 		c.seen(m.AttesterIndex, m.Data.Slot)
 		c.votes[m.Data] = append(c.votes[m.Data], m.AttesterIndex)
+		c.blsPool.AddVote(m)
 	case *heze.SignedAggregateAndProof:
 		aggregate := &m.Message.Aggregate
 		voters, err := c.Importer.Attesters(&versioned.Attestation{BLS: aggregate})
@@ -60,16 +61,30 @@ func (c *Chain) Receive(from peer.ID, message any) {
 			c.seen(voter, aggregate.Data.Slot)
 		}
 		c.votes[aggregate.Data] = append(c.votes[aggregate.Data], voters...)
+		c.blsPool.AddAggregate(aggregate)
 	case *izar.SingleAttestation:
 		c.seen(m.AttesterIndex, m.Data.Slot)
 		c.votes[m.Data] = append(c.votes[m.Data], m.AttesterIndex)
 		c.pool.AddAttestation(m)
 	case *heze.PayloadAttestationMessage:
 		c.countPayloadVote(&versioned.PayloadAttestationMessage{BLS: m})
+		c.blsPool.AddPayloadVote(m)
+	case *heze.SyncCommitteeMessage:
+		c.blsPool.AddSyncMessage(m)
+	case *heze.SignedContributionAndProof:
+		c.blsPool.AddContribution(&m.Message.Contribution)
+	case *heze.SignedVoluntaryExit:
+		c.blsPool.AddExit(m)
+	case *heze.SignedBLSToExecutionChange:
+		c.blsPool.AddCredentialChange(m)
 	case *izar.PayloadAttestationMessage:
 		c.countPayloadVote(&versioned.PayloadAttestationMessage{Izar: m})
+	case *heze.SignedExecutionPayloadBid:
+		c.addBid(&versioned.Bid{BLS: m})
 	case *izar.SignedExecutionPayloadBid:
-		c.addBid(m)
+		c.addBid(&versioned.Bid{Izar: m})
+	case *heze.ProposerSlashing:
+		c.blsPool.AddProposerSlashing(m)
 	case *izar.ProposerSlashing:
 		c.pool.AddProposerSlashing(m)
 	case *heze.SignedProposerPreferences:
@@ -77,6 +92,7 @@ func (c *Chain) Receive(from peer.ID, message any) {
 	case *izar.SignedProposerPreferences:
 		c.prefer(from, &m.Message)
 	case *heze.AttesterSlashing:
+		c.blsPool.AddAttesterSlashing(m)
 		c.countSlashing(&versioned.AttesterSlashing{BLS: m})
 	case *izar.AttesterSlashing:
 		c.pool.AddAttesterSlashing(m)

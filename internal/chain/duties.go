@@ -18,7 +18,7 @@ var ErrNoDuty = errors.New("no duty")
 
 // DutyState returns the head, and a state of its chain that has the proposers and committees of an epoch,
 // which may be the last, the current or the next one.
-func (c *Chain) DutyState(ctx context.Context, epoch types.Epoch) (types.Root, *izar.BeaconState, error) {
+func (c *Chain) DutyState(ctx context.Context, epoch types.Epoch) (types.Root, *versioned.State, error) {
 	head := c.Summary()
 	at := transition.ComputeEpochAtSlot(c.Config, head.HeadSlot)
 	if current := transition.ComputeEpochAtSlot(c.Config, c.CurrentSlot()); epoch+1 < at || epoch > current+1 {
@@ -28,7 +28,7 @@ func (c *Chain) DutyState(ctx context.Context, epoch types.Epoch) (types.Root, *
 	if epoch > at+1 {
 		slot = transition.ComputeStartSlotAtEpoch(c.Config, epoch-1)
 	}
-	s, err := versioned.IzarState(c.stateAt(ctx, head.Head, slot))
+	s, err := c.stateAt(ctx, head.Head, slot)
 	return head.Head, s, err
 }
 
@@ -63,11 +63,11 @@ func (c *Chain) AttestationData(ctx context.Context, slot types.Slot) (*izar.Att
 		return nil, errors.Join(err, refusal)
 	}
 	// The start of an epoch may change what is justified.
-	s, err := versioned.IzarState(c.stateAt(ctx, data.BeaconBlockRoot, max(headSlot, transition.ComputeStartSlotAtEpoch(c.Config, epoch))))
+	s, err := c.stateAt(ctx, data.BeaconBlockRoot, max(headSlot, transition.ComputeStartSlotAtEpoch(c.Config, epoch)))
 	if err != nil {
 		return nil, err
 	}
-	data.Source = s.CurrentJustifiedCheckpoint
+	data.Source, _ = s.Checkpoints()
 	return data, nil
 }
 
@@ -91,13 +91,13 @@ func (c *Chain) PayloadAttestationData(ctx context.Context, slot types.Slot) (*i
 			refusal = ErrOptimistic
 			return
 		}
-		var s *izar.BeaconState
-		if s, refusal = versioned.IzarState(c.Importer.State(root)); refusal != nil {
+		var s *versioned.State
+		if s, refusal = c.Importer.State(root); refusal != nil {
 			return
 		}
 		data = &izar.PayloadAttestationData{
 			BeaconBlockRoot: root, Slot: slot, PayloadPresent: c.timely[root],
-			BlobDataAvailable: len(s.LatestExecutionPayloadBid.BlobKZGCommitments) == 0 || len(c.lacks(slot, root)) == 0,
+			BlobDataAvailable: len(s.LatestBid().BlobKZGCommitments) == 0 || len(c.lacks(slot, root)) == 0,
 		}
 	}); err != nil || refusal != nil {
 		return nil, errors.Join(err, refusal)

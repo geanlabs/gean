@@ -161,7 +161,7 @@ func TestAttestationData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := s.CurrentJustifiedCheckpoint; at(t, got, "data.source.epoch") != decimal(want.Epoch) {
+	if want := s.Izar.CurrentJustifiedCheckpoint; at(t, got, "data.source.epoch") != decimal(want.Epoch) {
 		t.Errorf("source epoch %v, want %d", at(t, got, "data.source.epoch"), want.Epoch)
 	}
 }

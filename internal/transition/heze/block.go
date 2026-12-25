@@ -83,6 +83,31 @@ func ApplyBlock(c *types.Config, h *state.HezeHasher, cache *CommitteeCache, s *
 	return nil
 }
 
+// SelfBuiltBid returns the bid of a proposer for its own payload, which nobody signs.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/validator.md#signed-execution-payload-bid
+func SelfBuiltBid(message izar.ExecutionPayloadBid) *heze.SignedExecutionPayloadBid {
+	return &heze.SignedExecutionPayloadBid{Message: message, Signature: infinitySignature}
+}
+
+// Seal applies a block that has no signature yet to its parent's post state advanced to the block's slot, and gives the
+// block its state root.
+func Seal(c *types.Config, h *state.HezeHasher, cache *CommitteeCache, s *heze.BeaconState, block *heze.BeaconBlock, verify SignatureVerifier) error {
+	body, err := c.SSZ().HashTreeRoot(&block.Body)
+	if err != nil {
+		return err
+	}
+	p, err := NewBlockProcessor(c, cache, s, verify)
+	if err != nil {
+		return err
+	}
+	if err := p.ProcessUnsigned(block, body); err != nil {
+		return err
+	}
+	block.StateRoot, err = h.Root(s)
+	return err
+}
+
 // ProcessBlock is process_block after a check of the block's signature. It takes the roots of the block and of its body,
 // as a block of Gloas has other roots than what Heze's rules see of it.
 //
@@ -95,6 +120,13 @@ func (p *BlockProcessor) ProcessBlock(block *heze.BeaconBlock, root, body types.
 	if err := p.verify([]types.BLSPubkey{p.state.Validators[block.ProposerIndex].Pubkey}, message, signature); err != nil {
 		return fmt.Errorf("block signature: %w", err)
 	}
+	return p.ProcessUnsigned(block, body)
+}
+
+// ProcessUnsigned is process_block, for a block without a signature. It takes the root of the block's body.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/heze/beacon-chain.md#modified-process_block
+func (p *BlockProcessor) ProcessUnsigned(block *heze.BeaconBlock, body types.Root) error {
 	parentSlot := p.state.LatestBlockHeader.Slot
 	if err := p.ProcessParentExecutionPayload(block); err != nil {
 		return fmt.Errorf("parent execution payload: %w", err)

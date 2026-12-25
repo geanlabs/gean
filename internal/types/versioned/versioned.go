@@ -586,3 +586,16 @@ func (e *Envelope) Fork() types.Fork {
 	}
 	return types.Izar
 }
+
+// UnsignedEnvelope returns an envelope as a fork has it, without a signature.
+func UnsignedEnvelope(fork types.Fork, message *izar.ExecutionPayloadEnvelope) (*Envelope, error) {
+	switch fork {
+	case types.Gloas:
+		return &Envelope{Gloas: &gloas.SignedExecutionPayloadEnvelope{Message: *gloas.NewExecutionPayloadEnvelope(message)}}, nil
+	case types.Heze:
+		return &Envelope{Heze: &heze.SignedExecutionPayloadEnvelope{Message: *message}}, nil
+	case types.Izar:
+		return &Envelope{Izar: &izar.SignedExecutionPayloadEnvelope{Message: *message}}, nil
+	}
+	return nil, unsupported(fork)
+}

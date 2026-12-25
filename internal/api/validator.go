@@ -16,6 +16,7 @@ import (
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 // synced refuses duties while the node catches up: it does not know the head.
@@ -55,7 +56,8 @@ func (a *api) dutyEpoch(r *http.Request, dependent func(types.Epoch) types.Slot)
 	if err != nil {
 		return 0, nil, nil, err
 	}
-	root, s, err := a.Chain.DutyState(r.Context(), epoch)
+	root, state, err := a.Chain.DutyState(r.Context(), epoch)
+	s, err := versioned.IzarState(state, err)
 	if err != nil {
 		return 0, nil, nil, err
 	}
@@ -289,7 +291,7 @@ func (a *api) produceBlock(r *http.Request) (*answer, error) {
 	if err != nil {
 		return nil, err
 	}
-	made, err := a.Chain.Produce(r.Context(), slot, reveal, graffiti, terms)
+	made, err := a.Chain.Produce(r.Context(), slot, chain.Reveal{Izar: reveal}, graffiti, terms)
 	if err != nil {
 		return nil, err
 	}
@@ -298,10 +300,10 @@ func (a *api) produceBlock(r *http.Request) (*answer, error) {
 	var out *answer
 	if withPayload {
 		out, err = a.container(&izar.BlockContents{
-			Block: made.Block, ExecutionPayloadEnvelope: made.Envelope, KZGProofs: made.Blobs.Proofs, Blobs: made.Blobs.Blobs,
+			Block: &made.Block.Izar.Message, ExecutionPayloadEnvelope: made.Envelope.Message(), KZGProofs: made.Blobs.Proofs, Blobs: made.Blobs.Blobs,
 		}, slot, nil)
 	} else {
-		out, err = a.container(made.Block, slot, nil)
+		out, err = a.container(made.Block.Message(), slot, nil)
 	}
 	if err != nil {
 		return nil, err
@@ -398,8 +400,8 @@ func (a *api) madeEnvelope(r *http.Request) (*answer, error) {
 		return nil, badRequest("invalid block root")
 	}
 	made := a.Chain.Made(root)
-	if made == nil || made.Block.Slot != slot {
+	if made == nil || made.Block.Slot() != slot {
 		return nil, notFound("this node did not make block %x of slot %d", root, slot)
 	}
-	return a.container(made.Envelope, slot, nil)
+	return a.container(made.Envelope.Message(), slot, nil)
 }

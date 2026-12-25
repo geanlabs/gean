@@ -58,17 +58,17 @@ func TestGethBuildsTheChain(t *testing.T) {
 		}
 		n.eventually("the block is the valid head", func() bool {
 			s := n.Summary()
-			return s.Head == p.Envelope.BeaconBlockRoot && !s.Optimistic
+			return s.Head == p.Root && !s.Optimistic
 		})
 		made = append(made, p)
 		n.nextSlot()
 	}
-	if got := made[9].Envelope.Payload.BlockNumber; got != 10 {
+	if got := made[9].Envelope.Message().Payload.BlockNumber; got != 10 {
 		t.Errorf("the last payload is block %d, want 10", got)
 	}
 
 	// A proposer may leave out the last payload and build on the one before.
-	last, before := &made[9].Envelope.Payload, &made[8].Envelope.Payload
+	last, before := &made[9].Envelope.Message().Payload, &made[8].Envelope.Message().Payload
 	_, id, err := client.ForkchoiceUpdated(t.Context(), execution.ForkchoiceState{Head: before.BlockHash}, &execution.PayloadAttributes{
 		Timestamp: last.Timestamp + 6, SlotNumber: types.Slot(last.SlotNumber + 1), TargetGasLimit: last.GasLimit,
 	}, nil)

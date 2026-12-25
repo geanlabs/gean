@@ -58,3 +58,22 @@ func TestParsePublicKey(t *testing.T) {
 		t.Error("x = 4 is not on the curve")
 	}
 }
+
+func TestAggregateSignatures(t *testing.T) {
+	message := [32]byte{1}
+	key1, signature1 := sign(t, 1, message)
+	key2, signature2 := sign(t, 2, message)
+	both, err := AggregateSignatures([][96]byte{[96]byte(signature1.Compress()), [96]byte(signature2.Compress())})
+	if err == nil {
+		err = Verify([]*PublicKey{key1, key2}, message, both)
+	}
+	if err != nil {
+		t.Error(err)
+	}
+	if none, err := AggregateSignatures(nil); err != nil || none != [96]byte{0xc0} {
+		t.Errorf("of none: %x, %v", none, err)
+	}
+	if _, err := AggregateSignatures([][96]byte{{}}); !errors.Is(err, ErrInvalidSignature) {
+		t.Errorf("of what is no signature: %v", err)
+	}
+}

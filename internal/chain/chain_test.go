@@ -118,22 +118,31 @@ func newNode(t *testing.T, blocks *testchain.Chain, slot types.Slot) *testNode {
 func newNodeWith(t *testing.T, blocks *testchain.Chain, slot types.Slot, engine Engine, verify transition.SignatureVerifier,
 	change ...func(*Options)) *testNode {
 	t.Helper()
-	config, genesis := blocks.Config, blocks.Genesis
-	genesisMs := genesis.State.GenesisTime * 1000
+	genesis := blocks.Genesis
+	n := newNodeOn(t, blocks.Config, &versioned.Block{Izar: genesis.Signed}, &versioned.State{Izar: genesis.State}, slot, engine, verify, change...)
+	n.blocks = blocks
+	return n
+}
+
+// newNodeOn is newNodeWith for a genesis of any fork.
+func newNodeOn(t *testing.T, config *types.Config, genesis *versioned.Block, state *versioned.State, slot types.Slot, engine Engine,
+	verify transition.SignatureVerifier, change ...func(*Options)) *testNode {
+	t.Helper()
+	genesisMs := state.GenesisTime() * 1000
 	n := &testNode{
-		t: t, blocks: blocks,
+		t:      t,
 		clock:  clock.NewFake(clock.FromUnixMilli(genesisMs + uint64(slot)*config.SlotDurationMs)),
 		wanted: make(chan validate.Missing, 100),
 	}
 	st := store.New(config, storage.NewInMemoryBackend())
-	i, err := importer.New(config, st, &versioned.Block{Izar: genesis.Signed}, &versioned.State{Izar: genesis.State}, verify)
+	i, err := importer.New(config, st, genesis, state, verify)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	options := Options{
 		Config: config, Importer: i, Store: st, Engine: engine, Clock: n.clock,
-		GenesisRoot: genesis.State.GenesisValidatorsRoot, GenesisTimeMs: genesisMs, Sampled: []types.ColumnIndex{0, 1, 2, 3},
+		GenesisRoot: state.GenesisValidatorsRoot(), GenesisTimeMs: genesisMs, Sampled: []types.ColumnIndex{0, 1, 2, 3},
 		Wanted: func(_ peer.ID, missing validate.Missing) { n.wanted <- missing },
 		Submit: func(_ context.Context, column any) error { return n.gossip(column) },
 	}
