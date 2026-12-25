@@ -175,3 +175,20 @@ func TestParseConfigRefuses(t *testing.T) {
 		})
 	}
 }
+
+func TestDeadlinesBeforeIzar(t *testing.T) {
+	for _, tt := range []struct {
+		set  map[string]string
+		want [3]uint64
+	}{
+		{map[string]string{"BLOB_SCHEDULE": "[]"}, [3]uint64{5000, 2500, 5000}},
+		{map[string]string{
+			"BLOB_SCHEDULE": "[]", "AGGREGATE_DUE_BPS_GLOAS": "1", "SYNC_MESSAGE_DUE_BPS_GLOAS": "2", "CONTRIBUTION_DUE_BPS_GLOAS": "3",
+		}, [3]uint64{1, 2, 3}},
+	} {
+		c := testConfig(t, tt.set)
+		if got := [3]uint64{c.AggregateDueBPSGloas, c.SyncMessageDueBPSGloas, c.ContributionDueBPSGloas}; got != tt.want {
+			t.Errorf("%v: %d, want %d", tt.set, got, tt.want)
+		}
+	}
+}

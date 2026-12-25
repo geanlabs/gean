@@ -284,9 +284,11 @@ func TestCouldBeCheckpoint(t *testing.T) {
 			t.Errorf("%s: %t, want %t", tt.name, got, tt.want)
 		}
 	}
-	s.blocks[3].slot = 17
-	if !s.CouldBeCheckpoint(izar.Checkpoint{Epoch: 2, Root: parent}) {
-		t.Error("the last block before the epoch is its checkpoint")
+	for _, slot := range []types.Slot{16, 17} {
+		s.blocks[3].slot = slot
+		if !s.CouldBeCheckpoint(izar.Checkpoint{Epoch: 2, Root: parent}) {
+			t.Errorf("the last block before the epoch cannot be its checkpoint with the next in slot %d", slot)
+		}
 	}
 }
 

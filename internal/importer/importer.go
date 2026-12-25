@@ -516,8 +516,9 @@ func (i *Importer) Attesters(attestation *versioned.Attestation) ([]types.Valida
 
 // committeeState returns a state that has the committees of an attestation's target epoch, which are
 // settled when the epoch before it starts. The attested block's own state serves unless the block is
-// older than that, or of another fork, which signs differently and may have other committees. So an attestation, whose signatures are yet to be checked, rarely has a state
-// advanced for it, and never for a block that no chain has as its checkpoint.
+// older than that, or of another fork, which signs differently and may have other committees. So an attestation, whose
+// signatures are yet to be checked, rarely has a state advanced for it, and never for a block that no chain has as its
+// checkpoint, or had until the first block of the epoch.
 func (i *Importer) committeeState(data *izar.AttestationData) (*versioned.State, error) {
 	slot, _ := i.forkChoice.Slot(data.BeaconBlockRoot)
 	epoch := transition.ComputeEpochAtSlot(i.config, slot)
