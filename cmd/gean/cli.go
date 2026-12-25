@@ -1,14 +1,31 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"flag"
 	"fmt"
 	"io"
+	"net"
+	"strconv"
+	"strings"
+
+	"github.com/geanlabs/gean/internal/node"
 )
 
-const usage = "gean has no commands yet.\n"
+const usage = `Usage: gean <command> [flags]
 
-// runCommand prints the usage and returns the process exit code.
-func runCommand(args []string, stdout, stderr io.Writer) int {
+Commands:
+  beacon    follow a beacon chain
+
+gean <command> --help lists the flags of a command.
+`
+
+// errUsage is of a command line that is wrong, once the user has been told.
+var errUsage = errors.New("usage")
+
+// runCommand runs the command that args name until ctx is done, and returns the process exit code.
+func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprint(stderr, usage)
 		return 2
@@ -17,7 +34,70 @@ func runCommand(args []string, stdout, stderr io.Writer) int {
 	case "help", "-h", "-help", "--help":
 		fmt.Fprint(stdout, usage)
 		return 0
+	case "beacon":
+		cfg, err := parseBeacon(args[1:], stderr)
+		switch {
+		case errors.Is(err, flag.ErrHelp):
+			return 0
+		case err != nil:
+			return 2
+		}
+		if err := node.Run(ctx, *cfg); err != nil {
+			fmt.Fprintln(stderr, "gean beacon:", err)
+			return 1
+		}
+		return 0
 	}
 	fmt.Fprintf(stderr, "unknown command %q\n\n%s", args[0], usage)
 	return 2
+}
+
+// parseBeacon reads the flags of gean beacon. It tells the user of what is wrong with them.
+func parseBeacon(args []string, stderr io.Writer) (*node.Config, error) {
+	cfg := &node.Config{}
+	flags := flag.NewFlagSet("gean beacon", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	flags.StringVar(&cfg.NetworkDir, "network", "", "`directory` with the network's config.yaml, genesis.ssz and, if any, bootstrap_nodes.txt or .yaml (required)")
+	flags.StringVar(&cfg.DataDir, "data-dir", "", "`directory` for the chain and the node's key (required)")
+	flags.StringVar(&cfg.ExecutionURL, "execution-endpoint", "", "`URL` of the execution client's Engine API (required)")
+	flags.StringVar(&cfg.JWTSecretFile, "execution-jwt-secret", "", "`file` with the hex secret shared with the execution client (required)")
+	flags.StringVar(&cfg.CheckpointURL, "checkpoint-sync-url", "", "`URL` of a trusted Beacon API server, whose finalized block an empty data directory starts from instead of genesis")
+	flags.IntVar(&cfg.Port, "port", 9000, "TCP and UDP port for peers")
+	flags.IntVar(&cfg.DiscoveryPort, "discovery-port", 9001, "UDP port for discovery, which cannot be the one for peers")
+	flags.Func("advertise-ip", "`IP` that peers can reach the node at (default: what they see)", func(value string) error {
+		if cfg.AdvertiseIP = net.ParseIP(value); cfg.AdvertiseIP == nil {
+			return errors.New("not an IP")
+		}
+		return nil
+	})
+	flags.Func("bootnodes", "comma-separated `list` of ENRs and multiaddrs to add to the network's", func(value string) error {
+		cfg.Bootnodes = append(cfg.Bootnodes, strings.Split(value, ",")...)
+		return nil
+	})
+	flags.Uint64Var(&cfg.CustodyGroups, "custody-group-count", 0, "how many groups of data columns to keep, if more than nodes have to")
+	metricsAddress := flags.String("metrics-address", "127.0.0.1", "`IP` to serve metrics and profiles at")
+	metricsPort := flags.Int("metrics-port", 5054, "port to serve metrics and profiles at, or 0 for none")
+	if err := flags.Parse(args); err != nil {
+		return nil, err
+	}
+
+	fail := func(format string, args ...any) (*node.Config, error) {
+		fmt.Fprintf(stderr, format+"\n", args...)
+		return nil, errUsage
+	}
+	if flags.NArg() > 0 {
+		return fail("unexpected argument %q", flags.Arg(0))
+	}
+	for _, required := range []string{"network", "data-dir", "execution-endpoint", "execution-jwt-secret"} {
+		if flags.Lookup(required).Value.String() == "" {
+			return fail("--%s is required", required)
+		}
+	}
+	if cfg.Port == cfg.DiscoveryPort && cfg.Port != 0 {
+		return fail("--port and --discovery-port are both %d", cfg.Port)
+	}
+	if *metricsPort != 0 {
+		cfg.MetricsAddress = net.JoinHostPort(*metricsAddress, strconv.Itoa(*metricsPort))
+	}
+	return cfg, nil
 }

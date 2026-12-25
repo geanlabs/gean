@@ -28,8 +28,8 @@ const (
 	genesisTime = 1_700_000_000
 )
 
-// Config returns the minimal preset's config, with Izar from genesis on.
-func Config(t testing.TB) *types.Config {
+// ConfigYAML returns the minimal preset's config.yaml, with Izar from genesis on.
+func ConfigYAML(t testing.TB) []byte {
 	t.Helper()
 	_, file, _, _ := runtime.Caller(0)
 	data, err := os.ReadFile(filepath.Join(filepath.Dir(file), "../spectest/configs/minimal.yaml"))
@@ -40,7 +40,13 @@ func Config(t testing.TB) *types.Config {
 		key := []byte("\n" + fork + "_FORK_EPOCH: ")
 		data = bytes.Replace(data, append(key, []byte("18446744073709551615")...), append(key, '0'), 1)
 	}
-	c, err := types.ParseConfig(data)
+	return data
+}
+
+// Config returns the config of ConfigYAML.
+func Config(t testing.TB) *types.Config {
+	t.Helper()
+	c, err := types.ParseConfig(ConfigYAML(t))
 	if err != nil {
 		t.Fatal(err)
 	}
