@@ -59,6 +59,12 @@ bin/gean validator --network ./network --data-dir ./validator --keys-dir ./keys 
   --fee-recipient 0x... --new-keys
 ```
 
+A key's public key depends on the range of leaves and slots it is made over, which `--xmss-leaves` and
+`--vrf-slots` give as the network chose them. The first start derives each key, about 25 seconds per key
+and core over 2^20 leaves, unless the network publishes its keys' caches as `eth2-val-tools pq-keys` writes
+them: give the `.xmss` and `.vrf` files, as paths or URLs, with `--xmss-cache-url` and
+`--vrf-state-url`, and keys start in a second.
+
 The data directory has the history of what the keys signed. A key that signs without its history can be slashed,
 and its signatures forged. So `--new-keys` is only for keys that never signed anywhere, and keys that move take
 their history along, with `gean validator export-history` and `import-history`.

@@ -2,6 +2,7 @@ package keys
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/geanlabs/gean/internal/core/crypto/xmss"
+	"github.com/geanlabs/gean/internal/core/logger"
 	"github.com/geanlabs/gean/internal/crypto/vrf"
 )
 
@@ -58,9 +60,13 @@ type Options struct {
 	CacheDir string
 	Leaves   Range
 	Slots    Range
+	// XMSSCache and VRFCache are the network's caches of the keys, each a path or a file, http or https URL,
+	// or empty. A key that they do not give a fitting cache for is derived.
+	XMSSCache, VRFCache string
 }
 
-// Load reads every key. Deriving one takes a second for every 40,000 leaves the first time.
+// Load reads every key. Deriving one takes a second for every 40,000 leaves, unless the network's cache or
+// that of an earlier start has it.
 func Load(ctx context.Context, o Options) (_ []*Key, err error) {
 	files, err := filepath.Glob(filepath.Join(o.KeysDir, "0x*", "voting-keystore.json"))
 	if err != nil {
@@ -89,7 +95,7 @@ func Load(ctx context.Context, o Options) (_ []*Key, err error) {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			key, err := o.load(file)
+			key, err := o.load(ctx, file)
 			if err != nil {
 				return fmt.Errorf("%s: %w", file, err)
 			}
@@ -110,7 +116,7 @@ func Load(ctx context.Context, o Options) (_ []*Key, err error) {
 	return keys, nil
 }
 
-func (o Options) load(file string) (*Key, error) {
+func (o Options) load(ctx context.Context, file string) (*Key, error) {
 	data, err := os.ReadFile(file)
 	if err != nil {
 		return nil, err
@@ -128,12 +134,12 @@ func (o Options) load(file string) (*Key, error) {
 	if err != nil {
 		return nil, err
 	}
-	secret, err := o.xmssKey(xmssSeed, publicKey)
+	n, ok := keystoreAccount(data)
+	secret, err := o.xmssKey(ctx, xmssSeed, publicKey, n, ok)
 	if err != nil {
 		return nil, err
 	}
-	// The whole range of slots takes much less than the leaves, so it is not kept.
-	proofs, err := vrf.KeyFromSeed(vrfSeed, o.Slots.First, o.Slots.Last)
+	proofs, err := o.vrfKey(ctx, vrfSeed, n, ok)
 	if err != nil {
 		secret.Close()
 		return nil, err
@@ -141,21 +147,33 @@ func (o Options) load(file string) (*Key, error) {
 	return &Key{PublicKey: publicKey, XMSS: secret, VRF: proofs}, nil
 }
 
-// xmssKey returns the XMSS key of a public key, from the cache if it is there.
-func (o Options) xmssKey(seed [32]byte, publicKey xmss.PublicKey) (*xmss.SecretKey, error) {
+// xmssKey returns the XMSS key of a public key, from the cache of an earlier start or else from the
+// network's cache of the account if either has it.
+func (o Options) xmssKey(ctx context.Context, seed [32]byte, publicKey xmss.PublicKey, account uint32, hasAccount bool) (*xmss.SecretKey, error) {
 	path := filepath.Join(o.CacheDir, hex.EncodeToString(publicKey[:])+".xmss")
 	cache, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
-	if err == nil {
-		// One that does not fit is made again.
-		if key, err := xmss.SecretKeyFromCache(seed, publicKey, cache); err == nil {
-			if first, last, err := key.Leaves(); err == nil && (Range{first, last}) == o.Leaves {
-				return key, nil
-			}
-			key.Close()
+	if key := o.xmssFromCache(seed, publicKey, cache); key != nil {
+		return key, nil
+	}
+	if o.XMSSCache != "" && hasAccount {
+		cache, err := record(ctx, o.XMSSCache, account, xmssRecord(o.Leaves))
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
+		if key := o.xmssFromCache(seed, publicKey, cache); key != nil {
+			if err := os.WriteFile(path, cache, 0o600); err != nil {
+				key.Close()
+				return nil, err
+			}
+			return key, nil
+		}
+		if err == nil {
+			err = fmt.Errorf("the record does not lead to %x over the leaves %d to %d", publicKey, o.Leaves.First, o.Leaves.Last)
+		}
+		logger.Warn(logger.Validator, "deriving the XMSS tree of account %d, which %s does not give: %v", account, o.XMSSCache, err)
 	}
 	key, err := xmss.SecretKeyFromSeed(seed, o.Leaves.First, o.Leaves.Last)
 	if err != nil {
@@ -176,4 +194,44 @@ func (o Options) xmssKey(seed [32]byte, publicKey xmss.PublicKey) (*xmss.SecretK
 		return nil, err
 	}
 	return key, nil
+}
+
+// xmssFromCache returns the key that a cache leads to, or nil if it does not lead to the public key over
+// the leaves.
+func (o Options) xmssFromCache(seed [32]byte, publicKey xmss.PublicKey, cache []byte) *xmss.SecretKey {
+	if cache == nil {
+		return nil
+	}
+	key, err := xmss.SecretKeyFromCache(seed, publicKey, cache)
+	if err != nil {
+		return nil
+	}
+	if first, last, err := key.Leaves(); err != nil || (Range{first, last}) != o.Leaves {
+		key.Close()
+		return nil
+	}
+	return key
+}
+
+// vrfKey returns the VRF key of a seed, from the network's cache of the account if it has it. Its root is
+// the cache's: the validator client checks that it is the registered one.
+func (o Options) vrfKey(ctx context.Context, seed [32]byte, account uint32, hasAccount bool) (*vrf.Key, error) {
+	if o.VRFCache != "" && hasAccount {
+		cache, err := record(ctx, o.VRFCache, account, vrfRecord(o.Slots))
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err == nil && (Range{binary.LittleEndian.Uint32(cache[40:]), binary.LittleEndian.Uint32(cache[44:])}) != o.Slots {
+			err = fmt.Errorf("the record is not over the slots %d to %d", o.Slots.First, o.Slots.Last)
+		}
+		if err == nil {
+			var key *vrf.Key
+			if key, err = vrf.KeyFromCache(seed, [40]byte(cache), cache[40:]); err == nil {
+				return key, nil
+			}
+		}
+		logger.Warn(logger.Validator, "deriving the VRF tree of account %d, which %s does not give: %v", account, o.VRFCache, err)
+	}
+	// Deriving takes much less than for the leaves, so it is not kept.
+	return vrf.KeyFromSeed(seed, o.Slots.First, o.Slots.Last)
 }
