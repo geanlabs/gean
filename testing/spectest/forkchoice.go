@@ -4,18 +4,23 @@ package spectest
 
 import (
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/geanlabs/gean/internal/core/crypto/xmss"
+	"github.com/geanlabs/gean/internal/core/storage"
 	"github.com/geanlabs/gean/internal/execution"
 	"github.com/geanlabs/gean/internal/forkchoice"
 	"github.com/geanlabs/gean/internal/importer"
+	"github.com/geanlabs/gean/internal/store"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
 )
@@ -65,9 +70,10 @@ type votes struct {
 func forkChoice(t *testing.T, c Case) {
 	config := caseConfig(t, c)
 	anchor := readState(t, config, filepath.Join(c.Dir, "anchor_state.ssz_snappy"))
-	var block izar.BeaconBlock
-	readSSZ(t, config, c, "anchor_block", &block)
-	i, err := importer.New(config, &block, anchor, readMeta(t, c).verifier())
+	var block izar.SignedBeaconBlock
+	readSSZ(t, config, c, "anchor_block", &block.Message)
+	st := store.New(config, storage.NewInMemoryBackend())
+	i, err := importer.New(config, st, &block, anchor, readMeta(t, c).verifier())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,6 +96,51 @@ func forkChoice(t *testing.T, c Case) {
 		err := s.run(t, config, c, i, anchor.GenesisTime)
 		if want := s.Valid == nil || *s.Valid; (err == nil) != want {
 			t.Fatalf("step %d: err = %v, want valid %t", n, err, want)
+		}
+	}
+	// The states of the mainnet preset take long to store and compare, and show nothing more.
+	if c.Preset == "minimal" {
+		restart(t, config, st, i)
+	}
+}
+
+// restart opens the store again, and checks that the blocks, payloads and states are all there.
+func restart(t *testing.T, config *types.Config, st *store.Store, before *importer.Importer) {
+	t.Helper()
+	after, err := importer.Open(config, st, func(xmss.PublicKey, xmss.Message, xmss.Signature) error {
+		return errors.New("a stored signature was verified again")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := after.OnTick(before.ForkChoice().TimeMs()); err != nil {
+		t.Fatal(err)
+	}
+	if err := after.Replay(); err != nil {
+		t.Fatal(err)
+	}
+	slot, _, err := st.Finalized()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for entry, err := range st.Chain(slot) {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !before.ForkChoice().Contains(entry.Root) || !after.ForkChoice().Contains(entry.Root) {
+			t.Errorf("block %x of slot %d is stored: %t before, %t after the restart", entry.Root, entry.Slot,
+				before.ForkChoice().Contains(entry.Root), after.ForkChoice().Contains(entry.Root))
+			continue
+		}
+		if a, b := before.ForkChoice().PayloadVerified(entry.Root), after.ForkChoice().PayloadVerified(entry.Root); a != b {
+			t.Errorf("payload of block %x is imported: %t before, %t after the restart", entry.Root, a, b)
+		}
+		want, err := before.State(entry.Root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := after.State(entry.Root); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("state of block %x after the restart: %v, or another", entry.Root, err)
 		}
 	}
 }
@@ -119,7 +170,7 @@ func (s *step) run(t *testing.T, config *types.Config, c Case, i *importer.Impor
 			return err
 		}
 		// No case has a payload that only an execution client could refuse.
-		return i.OnPayloadStatus(envelope.Message.BeaconBlockRoot, execution.PayloadStatus{Validity: execution.Valid})
+		return i.OnPayloadStatus(&envelope, execution.PayloadStatus{Validity: execution.Valid})
 	case s.PayloadAttestationMessage != "":
 		var message izar.PayloadAttestationMessage
 		readSSZ(t, config, c, s.PayloadAttestationMessage, &message)

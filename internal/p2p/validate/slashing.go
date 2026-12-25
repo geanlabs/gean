@@ -16,7 +16,10 @@ func (c *Checker) ProposerSlashing(slashing *izar.ProposerSlashing) (*Pending, e
 	if c.slashedProposers[proposer] {
 		return nil, errSeen
 	}
-	s := c.head()
+	s, err := c.head()
+	if err != nil {
+		return nil, err
+	}
 	if err := transition.CheckProposerSlashing(c.config, s, slashing); err != nil {
 		return nil, rejection{err}
 	}
@@ -52,7 +55,10 @@ func (c *Checker) AttesterSlashing(slashing *izar.AttesterSlashing) (*Pending, e
 	if allSeen() {
 		return nil, errSeen
 	}
-	s := c.head()
+	s, err := c.head()
+	if err != nil {
+		return nil, err
+	}
 	if _, err := transition.CheckAttesterSlashing(c.config, s, slashing); err != nil {
 		return nil, rejection{err}
 	}

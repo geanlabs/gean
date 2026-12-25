@@ -87,6 +87,7 @@ type Config struct {
 	MinTransactionGas                       uint64
 	MaxRequestBlocksDeneb                   uint64
 	MaxRequestPayloads                      uint64
+	MinEpochsForDataColumnSidecarsRequests  Epoch
 }
 
 type scheduledFork struct {
@@ -196,6 +197,7 @@ func ParseConfig(data []byte) (*Config, error) {
 		{"ATTESTATION_SUBNET_COUNT_IZAR", &c.AttestationSubnetCountIzar},
 		{"MIN_TRANSACTION_GAS", &c.MinTransactionGas},
 		{"MAX_REQUEST_BLOCKS_DENEB", &c.MaxRequestBlocksDeneb},
+		{"MIN_EPOCHS_FOR_DATA_COLUMN_SIDECARS_REQUESTS", &c.MinEpochsForDataColumnSidecarsRequests},
 		{"MAX_REQUEST_PAYLOADS", &c.MaxRequestPayloads},
 	} {
 		if err := raw.decode(v.name, v.out); err != nil {
@@ -261,6 +263,15 @@ func (c *Config) SSZ() *dynssz.DynSsz {
 // ForkVersion is fork's version on the network.
 func (c *Config) ForkVersion(fork Fork) Version {
 	return c.forks[fork].version
+}
+
+// MinEpochsForBlockRequests returns how many epochs back a node must serve blocks and payloads.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#modified-compute_min_epochs_for_block_requests
+func (c *Config) MinEpochsForBlockRequests() Epoch {
+	numerator := 3 * c.ChurnLimitQuotientGloas * c.ConsolidationChurnLimitQuotient
+	denominator := 2*c.ConsolidationChurnLimitQuotient + 3*c.ChurnLimitQuotientGloas
+	return Epoch(c.MinValidatorWithdrawabilityDelay + numerator/denominator/2)
 }
 
 // configValues is a config.yaml's top-level values, read only as gean asks for them.
