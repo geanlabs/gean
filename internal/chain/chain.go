@@ -169,8 +169,8 @@ func (q *queue) next() {
 
 func (c *Chain) nowMs() uint64 { return clock.UnixMilli(c.Clock) }
 
-// clockSlot returns the slot it is.
-func (c *Chain) clockSlot() types.Slot {
+// CurrentSlot returns the slot it is.
+func (c *Chain) CurrentSlot() types.Slot {
 	now := c.nowMs()
 	return types.Slot((now - min(now, c.GenesisTimeMs)) / c.Config.SlotDurationMs)
 }
