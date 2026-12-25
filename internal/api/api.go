@@ -100,6 +100,7 @@ func Handler(o Options) http.Handler {
 		// All attestations are on one subnet, which the node is always on.
 		"POST /eth/v1/validator/beacon_committee_subscriptions":                 func(*http.Request) (*answer, error) { return &answer{}, nil },
 		"POST /eth/v1/validator/prepare_beacon_proposer":                        a.prepareProposers,
+		"POST /eth/v1/validator/liveness/{epoch}":                               a.synced(a.liveness),
 		"POST /eth/v4/validator/blocks/{slot}":                                  a.synced(a.produceBlock),
 		"GET /eth/v1/validator/execution_payload_envelopes/{slot}/{block_root}": a.madeEnvelope,
 	} {
@@ -204,7 +205,7 @@ func fail(w http.ResponseWriter, err error) {
 	case errors.As(err, &known):
 	case errors.Is(err, chain.ErrNoState):
 		known = httpError{http.StatusNotFound, err.Error()}
-	case errors.Is(err, chain.ErrCannotPropose), errors.Is(err, chain.ErrNoDuty):
+	case errors.Is(err, chain.ErrCannotPropose), errors.Is(err, chain.ErrNoDuty), errors.Is(err, chain.ErrNoLiveness):
 		known = httpError{http.StatusBadRequest, err.Error()}
 	case errors.Is(err, chain.ErrOptimistic):
 		known = httpError{http.StatusServiceUnavailable, err.Error()}

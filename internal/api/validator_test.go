@@ -362,3 +362,36 @@ func TestBlockContentsSSZ(t *testing.T) {
 		t.Errorf("%d blobs, %d proofs, %v", len(decoded.Blobs), len(decoded.KZGProofs), err)
 	}
 }
+
+// It is epoch 5, and a validator that votes is live in it.
+func TestLiveness(t *testing.T) {
+	f := newFixture(t)
+	vote := f.chain.SingleVotes(f.blocks[40], 42)[0]
+	if code, got := f.get("POST", "/eth/v2/beacon/pool/attestations", "["+toJSON(t, vote)+"]"); code != 200 {
+		t.Fatalf("vote: status %d, %v", code, got)
+	}
+	other := (vote.AttesterIndex + 1) % 64
+	code, got := f.get("POST", "/eth/v1/validator/liveness/5", fmt.Sprintf(`["%d","%d"]`, other, vote.AttesterIndex))
+	if code != 200 {
+		t.Fatalf("status %d, %v", code, got)
+	}
+	entries := at(t, got, "data").([]any)
+	if len(entries) != 2 {
+		t.Fatalf("%v, want two validators", entries)
+	}
+	for _, entry := range entries {
+		if live := at(t, entry, "index") == decimal(vote.AttesterIndex); at(t, entry, "is_live") != live {
+			t.Errorf("%v, want live %t", entry, live)
+		}
+	}
+	for _, epoch := range []string{"3", "6", "x"} {
+		if code, _ := f.get("POST", "/eth/v1/validator/liveness/"+epoch, `["1"]`); code != 400 {
+			t.Errorf("epoch %s: status %d, want 400", epoch, code)
+		}
+	}
+	// A validator client may start a validator that it is told is not live.
+	f.behind = true
+	if code, _ := f.get("POST", "/eth/v1/validator/liveness/5", `["1"]`); code != 503 {
+		t.Errorf("while syncing: status %d, want 503", code)
+	}
+}

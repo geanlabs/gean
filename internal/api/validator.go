@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"maps"
 	"mime"
 	"net/http"
 	"slices"
@@ -127,6 +128,27 @@ func wantedValidators(r *http.Request) (map[types.ValidatorIndex]bool, error) {
 		wanted[index] = true
 	}
 	return wanted, nil
+}
+
+func (a *api) liveness(r *http.Request) (*answer, error) {
+	epoch, err := number[types.Epoch]("epoch", r.PathValue("epoch"))
+	if err != nil {
+		return nil, err
+	}
+	wanted, err := wantedValidators(r)
+	if err != nil {
+		return nil, err
+	}
+	validators := slices.Sorted(maps.Keys(wanted))
+	live, err := a.Chain.Live(r.Context(), epoch, validators)
+	if err != nil {
+		return nil, err
+	}
+	list := []any{}
+	for i, validator := range validators {
+		list = append(list, map[string]any{"index": decimal(validator), "is_live": live[i]})
+	}
+	return &answer{data: list}, nil
 }
 
 func (a *api) attesterDuties(r *http.Request) (*answer, error) {

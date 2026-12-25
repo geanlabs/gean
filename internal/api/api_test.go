@@ -36,6 +36,8 @@ type fixture struct {
 	engine  *testchain.Engine
 	clock   *clock.Fake
 	handler http.Handler
+	// behind has the node say that it is syncing.
+	behind bool
 }
 
 // newFixture has blocks at slots 1 to 40 and 42, and is at slot 43.
@@ -91,8 +93,9 @@ func newFixture(t *testing.T) *fixture {
 	}
 	t.Cleanup(h.Close)
 	g := p2p.NewGossip(c, h, genesis.State.GenesisValidatorsRoot, n, now, nil)
-	handler := Handler(Options{Chain: n, Host: h, Gossip: g, Behind: func() bool { return false }, Version: "gean/test"})
-	return &fixture{t, c, blocks, list, n, engine, now, handler}
+	f := &fixture{t: t, config: c, chain: blocks, blocks: list, node: n, engine: engine, clock: now}
+	f.handler = Handler(Options{Chain: n, Host: h, Gossip: g, Behind: func() bool { return f.behind }, Version: "gean/test"})
+	return f
 }
 
 func (f *fixture) do(method, path, accept, body string) *httptest.ResponseRecorder {

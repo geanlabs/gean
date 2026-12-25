@@ -162,6 +162,12 @@ func TestProduceWithBid(t *testing.T) {
 			PrevRandao: mix, GasLimit: 60_000_000, Slot: 34, Value: value,
 		}}
 	}
+	start := n.clock.Now()
+	produce := func(terms BidTerms) (*Produced, error) {
+		// Each takes some of the slot, and more of it on a busy machine.
+		n.clock.Set(start)
+		return n.produceWith(34, terms)
+	}
 	forged, other := bid(5), bid(5)
 	forged.Signature[0] = 1
 	other.Message.ParentBlockRoot = types.Root{1}
@@ -194,7 +200,7 @@ func TestProduceWithBid(t *testing.T) {
 		engine.SetValue(tt.own)
 		engine.set(func() { engine.down = tt.down })
 		n.proposals.last = nil
-		p, err := n.produceWith(34, tt.terms)
+		p, err := produce(tt.terms)
 		if err != nil {
 			t.Errorf("%s: %v", tt.name, err)
 			continue
@@ -223,12 +229,12 @@ func TestProduceWithBid(t *testing.T) {
 
 	engine.set(func() { engine.down, engine.corrupt = false, true })
 	n.proposals.last = nil
-	if made, err := n.produceWith(34, BidTerms{}); err != nil || made.Envelope != nil {
+	if made, err := produce(BidTerms{}); err != nil || made.Envelope != nil {
 		t.Errorf("made %+v, %v, want a block with the bid as the node's own payload is invalid", made, err)
 	}
 
 	engine.set(func() { engine.corrupt = false })
-	made, err := n.produceWith(34, BidTerms{Boost: 100})
+	made, err := produce(BidTerms{Boost: 100})
 	if err != nil || made.Envelope != nil {
 		t.Fatalf("made %+v, %v, want a block with the bid", made, err)
 	}

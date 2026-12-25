@@ -26,6 +26,7 @@ import (
 func (c *Chain) Receive(from peer.ID, message any) {
 	switch m := message.(type) {
 	case *izar.SignedBeaconBlock:
+		c.seen(m.Message.ProposerIndex, m.Message.Slot)
 		c.importBlock(m, func(err error) {
 			if err != nil {
 				logger.Warn(logger.Chain, "block of slot %d from %s: %v", m.Message.Slot, from, err)
@@ -40,9 +41,11 @@ func (c *Chain) Receive(from peer.ID, message any) {
 	case *izar.DataColumnSidecar:
 		c.addColumns(m)
 	case *izar.SingleAttestation:
+		c.seen(m.AttesterIndex, m.Data.Slot)
 		c.votes[m.Data] = append(c.votes[m.Data], m.AttesterIndex)
 		c.pool.AddAttestation(m)
 	case *izar.PayloadAttestationMessage:
+		c.seen(m.ValidatorIndex, m.Data.Slot)
 		if err := c.Importer.OnPayloadVote(m); err != nil {
 			logger.Warn(logger.Chain, "payload vote for block %x: %v", m.Data.BeaconBlockRoot, err)
 		}
@@ -62,6 +65,23 @@ func (c *Chain) Receive(from peer.ID, message any) {
 			logger.Warn(logger.Chain, "attester slashing: %v", err)
 		}
 	}
+}
+
+// seen records that a validator sent a message of a slot.
+func (c *Chain) seen(validator types.ValidatorIndex, slot types.Slot) {
+	epoch, current := transition.ComputeEpochAtSlot(c.Config, slot), transition.ComputeEpochAtSlot(c.Config, c.CurrentSlot())
+	for old := range c.live {
+		if old+1 < current {
+			delete(c.live, old)
+		}
+	}
+	if epoch+1 < current || epoch > current {
+		return
+	}
+	if c.live[epoch] == nil {
+		c.live[epoch] = map[types.ValidatorIndex]bool{}
+	}
+	c.live[epoch][validator] = true
 }
 
 // Missing keeps a gossip message until what it lacks is there, and then has it checked again.
