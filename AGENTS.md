@@ -31,6 +31,7 @@ internal/telemetry/    measurements for an OpenTelemetry collector, in the event
 internal/validator/    the validator client, which talks to a node by the Beacon API only
 internal/node/         wires the node together; only cmd/gean imports it
 testing/spectest/      consensus-spec reference tests
+testing/commithook/    tests the hook that wants a change prepared before a commit
 testing/speclinks/     checks the links into the consensus specs
 testing/testchain/     makes valid chains for tests
 testing/testcollector/ takes telemetry for tests
