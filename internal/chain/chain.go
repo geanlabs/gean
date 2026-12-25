@@ -5,6 +5,7 @@ package chain
 import (
 	"context"
 	"errors"
+	"maps"
 	"runtime"
 	"sync/atomic"
 	"time"
@@ -73,6 +74,8 @@ type Chain struct {
 	// blocks and payloads are being imported.
 	blocks   map[types.Root]*blockImport
 	payloads map[types.Root]*payloadImport
+	// timely has the blocks whose payload came in time.
+	timely map[types.Root]bool
 	// transitions and engine each do one thing at a time, in order.
 	transitions, engine queue
 	// verifying has a place for each parked message whose signatures are being verified.
@@ -98,11 +101,13 @@ func New(ctx context.Context, o Options) (*Chain, error) {
 		pool:      pool.New(o.Config),
 		blocks:    map[types.Root]*blockImport{},
 		payloads:  map[types.Root]*payloadImport{},
+		timely:    map[types.Root]bool{},
 		verifying: make(chan struct{}, runtime.GOMAXPROCS(0)),
 	}
 	c.transitions.chain, c.engine.chain = c, c
 	c.states.hasher = state.NewHasher(o.Config)
 	c.proposals.preferences = map[types.ValidatorIndex]PayloadPreference{}
+	c.proposals.made = map[types.Root]*Produced{}
 	return c, c.updateView()
 }
 
@@ -203,6 +208,7 @@ func (c *Chain) onSlot() {
 		return of+types.Slot(2*c.Config.SlotsPerEpoch) >= slot || store.Contains(block) && !store.PayloadVerified(block)
 	})
 	c.parked.prune(slot)
+	maps.DeleteFunc(c.timely, func(block types.Root, _ bool) bool { return !store.Contains(block) })
 	if uint64(slot)%c.Config.SlotsPerEpoch == 0 {
 		if finalized, err := c.Importer.State(store.Finalized().Root); err != nil {
 			logger.Error(logger.Chain, "read the finalized state: %v", err)
