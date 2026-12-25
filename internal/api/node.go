@@ -1,6 +1,7 @@
 package api
 
 import (
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -95,7 +96,26 @@ func (a *api) peerCount(*http.Request) (*answer, error) {
 	}}, nil
 }
 
-func (a *api) spec(*http.Request) (*answer, error) { return &answer{data: a.config.Spec()}, nil }
+// constants are those of the spec that the Beacon API's spec has besides the preset and the config, and
+// that clients read: the domain types of the forks up to Izar, and Gloas's builder payment threshold.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#constants
+var constants = map[string]any{
+	"DOMAIN_BEACON_PROPOSER": "0x00000000", "DOMAIN_BEACON_ATTESTER": "0x01000000", "DOMAIN_RANDAO": "0x02000000",
+	"DOMAIN_DEPOSIT": "0x03000000", "DOMAIN_VOLUNTARY_EXIT": "0x04000000", "DOMAIN_SELECTION_PROOF": "0x05000000",
+	"DOMAIN_AGGREGATE_AND_PROOF": "0x06000000", "DOMAIN_APPLICATION_MASK": "0x00000001",
+	"DOMAIN_SYNC_COMMITTEE": "0x07000000", "DOMAIN_SYNC_COMMITTEE_SELECTION_PROOF": "0x08000000",
+	"DOMAIN_CONTRIBUTION_AND_PROOF": "0x09000000", "DOMAIN_BLS_TO_EXECUTION_CHANGE": "0x0a000000",
+	"DOMAIN_BEACON_BUILDER": "0x0b000000", "DOMAIN_PTC_ATTESTER": "0x0c000000", "DOMAIN_PROPOSER_PREFERENCES": "0x0d000000",
+	"DOMAIN_BUILDER_DEPOSIT": "0x0e000000", "DOMAIN_ORBIT": "0x12000000",
+	"BUILDER_PAYMENT_THRESHOLD_NUMERATOR": "6", "BUILDER_PAYMENT_THRESHOLD_DENOMINATOR": "10",
+}
+
+func (a *api) spec(*http.Request) (*answer, error) {
+	spec := maps.Clone(a.config.Spec())
+	maps.Copy(spec, constants)
+	return &answer{data: spec}, nil
+}
 
 func (a *api) forkSchedule(*http.Request) (*answer, error) {
 	list := []any{}

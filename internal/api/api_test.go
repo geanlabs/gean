@@ -21,6 +21,7 @@ import (
 	"github.com/geanlabs/gean/internal/importer"
 	"github.com/geanlabs/gean/internal/p2p"
 	"github.com/geanlabs/gean/internal/store"
+	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/testing/testchain"
 )
@@ -133,6 +134,13 @@ func TestEndpoints(t *testing.T) {
 		t.Fatal("the chain has not finalized")
 	}
 	zero := "0x" + strings.Repeat("00", 32)
+	ptc := func(slot types.Slot) []types.ValidatorIndex {
+		committee, ok := transition.PTC(f.config, head.State, slot)
+		if !ok {
+			t.Fatalf("no payload timeliness committee of slot %d", slot)
+		}
+		return committee
+	}
 
 	tests := []struct {
 		path   string
@@ -150,7 +158,7 @@ func TestEndpoints(t *testing.T) {
 		{"node/peer_count", 200, map[string]any{"data.connected": "0"}},
 		{"config/spec", 200, map[string]any{
 			"data.SLOTS_PER_EPOCH": "8", "data.PRESET_BASE": "minimal", "data.IZAR_FORK_EPOCH": "0",
-			"data.DEPOSIT_CONTRACT_ADDRESS": "0x1234567890123456789012345678901234567890",
+			"data.DEPOSIT_CONTRACT_ADDRESS": "0x1234567890123456789012345678901234567890", "data.DOMAIN_ORBIT": "0x12000000",
 		}},
 		{"config/fork_schedule", 200, map[string]any{"data.0.epoch": "0", "data.9.current_version": "0x09000001"}},
 		{"config/deposit_contract", 200, map[string]any{"data.chain_id": "5"}},
@@ -171,6 +179,16 @@ func TestEndpoints(t *testing.T) {
 
 		{"beacon/states/head/fork", 200, map[string]any{"data.current_version": "0x09000001"}},
 		{"beacon/states/head/finality_checkpoints", 200, map[string]any{"data.finalized.epoch": decimal(finalized)}},
+		{"beacon/states/head/randao", 200, map[string]any{"data.randao": fmt.Sprintf("0x%x", head.State.RandaoMixes[5]), "finalized": false}},
+		{"beacon/states/head/randao?epoch=0", 200, map[string]any{"data.randao": fmt.Sprintf("0x%x", head.State.RandaoMixes[0])}},
+		{"beacon/states/head/randao?epoch=6", 400, nil},
+		{"beacon/states/head/randao?epoch=x", 400, nil},
+		{"beacon/states/head/pending_deposits", 200, map[string]any{"version": "izar", "finalized": false}},
+		{"beacon/states/head/proposer_lookahead", 200, map[string]any{"data.8": decimal(head.State.ProposerLookahead[8])}},
+		{"beacon/states/head/ptc", 200, map[string]any{"data.slot": "42", "data.validators.0": decimal(ptc(42)[0])}},
+		{"beacon/states/head/ptc?slot=55", 200, map[string]any{"data.slot": "55", "data.validators.1": decimal(ptc(55)[1])}},
+		{"beacon/states/head/ptc?slot=56", 400, nil},
+		{"beacon/states/head/ptc?slot=x", 400, nil},
 		{"beacon/states/42/root", 200, map[string]any{"data.root": fmt.Sprintf("0x%x", head.Signed.Message.StateRoot)}},
 		{fmt.Sprintf("beacon/states/0x%x/root", head.Signed.Message.StateRoot), 200, map[string]any{"finalized": false}},
 		{"beacon/states/43/root", 200, nil},
@@ -214,9 +232,17 @@ func TestEndpoints(t *testing.T) {
 // Blocks and states come in SSZ for those who prefer it.
 func TestSSZ(t *testing.T) {
 	f := newFixture(t)
+	committee, _ := transition.PTC(f.config, f.blocks[40].State, 42)
 	for path, want := range map[string]any{
-		"/eth/v2/beacon/blocks/42":       f.blocks[40].Signed,
-		"/eth/v2/debug/beacon/states/42": f.blocks[40].State,
+		"/eth/v1/beacon/states/42/ptc":                         &ptcCommittee{42, committee},
+		"/eth/v2/beacon/blocks/42":                             f.blocks[40].Signed,
+		"/eth/v2/debug/beacon/states/42":                       f.blocks[40].State,
+		"/eth/v1/beacon/states/42/pending_deposits":            f.blocks[40].State.PendingDeposits,
+		"/eth/v1/beacon/states/42/pending_partial_withdrawals": f.blocks[40].State.PendingPartialWithdrawals,
+		"/eth/v1/beacon/states/42/pending_consolidations":      f.blocks[40].State.PendingConsolidations,
+		"/eth/v1/beacon/states/42/proposer_lookahead":          f.blocks[40].State.ProposerLookahead,
+		"/eth/v1/beacon/states/42/builder_pending_withdrawals": f.blocks[40].State.BuilderPendingWithdrawals,
+		"/eth/v1/beacon/states/42/builder_pending_payments":    f.blocks[40].State.BuilderPendingPayments,
 	} {
 		encoded, err := f.config.SSZ().MarshalSSZ(want)
 		if err != nil {
