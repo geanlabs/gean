@@ -56,6 +56,7 @@ func (c *client) withoutWatched(d *epochDuties) *epochDuties {
 			free.payload[slot] = list
 		}
 	}
+	free.sync = slices.DeleteFunc(slices.Clone(d.sync), func(d syncDuty) bool { return c.watched[d.Validator] != nil })
 	return free
 }
 

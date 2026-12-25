@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/bits"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -30,7 +31,9 @@ import (
 	"github.com/geanlabs/gean/internal/signer"
 	"github.com/geanlabs/gean/internal/store"
 	"github.com/geanlabs/gean/internal/telemetry"
+	"github.com/geanlabs/gean/internal/transition"
 	"github.com/geanlabs/gean/internal/types"
+	hezetypes "github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
 	"github.com/geanlabs/gean/internal/types/versioned"
 	"github.com/geanlabs/gean/testing/testchain"
@@ -48,6 +51,41 @@ type fastClock struct {
 func (c fastClock) Now() time.Time { return c.start.Add(time.Since(c.began) * c.speed) }
 func (c fastClock) NewTimer(d time.Duration) clock.Timer {
 	return c.Real.NewTimer(d / c.speed)
+}
+
+// startNode returns the node of a chain that verifies signatures, and its API. Run has to be called.
+func startNode(ctx context.Context, t *testing.T, c *types.Config, block *versioned.Block, state *versioned.State, engine *testchain.Engine,
+	at clock.Clock, recorder *telemetry.Recorder,
+) (*chain.Chain, *store.Store, *p2p.Gossip, http.Handler) {
+	t.Helper()
+	st := store.New(c, storage.NewInMemoryBackend())
+	i, err := importer.New(c, st, block, state, xmss.Verify)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := chain.New(ctx, chain.Options{
+		Telemetry: recorder,
+		Config:    c, Importer: i, Store: st, Engine: engine, Clock: at,
+		GenesisRoot: state.GenesisValidatorsRoot(), GenesisTimeMs: state.GenesisTime() * 1000,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	network := memnet.New()
+	t.Cleanup(func() { _ = network.Close() })
+	key := filepath.Join(t.TempDir(), "node.key")
+	if err := os.WriteFile(key, []byte(strings.Repeat("01", 32)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h, err := host.New(ctx, host.Config{NodeKeyPath: key, Network: network, SeenTTL: time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { h.Close() })
+	gossip := p2p.NewGossip(c, h, state.GenesisValidatorsRoot(), n, at, nil)
+	return n, st, gossip, api.Handler(api.Options{
+		Chain: n, Host: h, Gossip: gossip, Behind: func() bool { return false },
+	})
 }
 
 // The validators of a network, all with one client and node, finalize the chain with real signatures.
@@ -79,11 +117,6 @@ func TestValidatorsFinalize(t *testing.T) {
 	// Slots take 750 ms, as a signature takes some 50 ms of a core.
 	cfg.Clock = fastClock{start: clock.FromUnixMilli(genesisMs - 4*c.SlotDurationMs), began: time.Now(), speed: time.Duration(c.SlotDurationMs / 750)}
 
-	st := store.New(c, storage.NewInMemoryBackend())
-	i, err := importer.New(c, st, &versioned.Block{Izar: genesis.Signed}, &versioned.State{Izar: genesis.State}, xmss.Verify)
-	if err != nil {
-		t.Fatal(err)
-	}
 	ctx, cancel := context.WithCancel(t.Context())
 	engine := testchain.NewEngine(c)
 	engine.SetBlobs(1)
@@ -95,31 +128,10 @@ func TestValidatorsFinalize(t *testing.T) {
 		t.Fatal(err)
 	}
 	go recorder.Run()
-	n, err := chain.New(ctx, chain.Options{
-		Telemetry: recorder,
-		Config:    c, Importer: i, Store: st, Engine: engine, Clock: cfg.Clock,
-		GenesisRoot: genesis.State.GenesisValidatorsRoot, GenesisTimeMs: genesisMs,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	n, st, _, handler := startNode(ctx, t, c, &versioned.Block{Izar: genesis.Signed}, &versioned.State{Izar: genesis.State}, engine, cfg.Clock, recorder)
 	stopped := make(chan struct{})
 	go func() { defer close(stopped); n.Run() }()
 	defer func() { cancel(); <-stopped }()
-	network := memnet.New()
-	defer network.Close() //nolint:errcheck // Nothing is left to do about it.
-	key := filepath.Join(dir, "node.key")
-	if err := os.WriteFile(key, []byte(strings.Repeat("01", 32)), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	h, err := host.New(ctx, host.Config{NodeKeyPath: key, Network: network, SeenTTL: time.Minute})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer h.Close()
-	handler := api.Handler(api.Options{
-		Chain: n, Host: h, Gossip: p2p.NewGossip(c, h, genesis.State.GenesisValidatorsRoot, n, cfg.Clock, nil), Behind: func() bool { return false },
-	})
 	// Other nodes do not hand out a payload apart from its block, and some answer in JSON only.
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/eth/v1/validator/execution_payload_envelopes/") {
@@ -217,6 +229,135 @@ func TestValidatorsFinalize(t *testing.T) {
 	}
 }
 
+// The validators of a chain that starts with Gloas sign with their BLS keys, and go on with their XMSS keys from the
+// first slot of Izar on. The chain finalizes before and after.
+func TestValidatorsAcrossForks(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs for most of a minute")
+	}
+	const hezeEpoch, izarEpoch = 1, 5
+	dir := t.TempDir()
+	cfg := Config{
+		NetworkDir: dir, DataDir: filepath.Join(dir, "data"), KeysDir: filepath.Join(dir, "keys"), SecretsDir: filepath.Join(dir, "secrets"),
+		BLSKeysDir: filepath.Join(dir, "bls-keys"), BLSSecretsDir: filepath.Join(dir, "bls-secrets"),
+		Leaves: keys.Range{Last: 255}, Slots: keys.Range{Last: 255}, NewKeys: true, FeeRecipient: types.ExecutionAddress{5}, GasLimit: 50_000_000,
+		MetricsAddress: "127.0.0.1:38065",
+	}
+	blocks := testchain.NewBLSWith(t, hezeEpoch, izarEpoch, func(index int) (izar.XMSSPubkey, izar.VRFRoot) {
+		return testkeys.Write(t, cfg.KeysDir, cfg.SecretsDir, [32]byte{byte(index)}, cfg.Leaves.Last, cfg.Slots.Last)
+	})
+	for i := range testchain.Validators {
+		testkeys.WriteBLS(t, cfg.BLSKeysDir, cfg.BLSSecretsDir, blocks.Secret(i))
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), testchain.BLSConfigYAML(t, hezeEpoch, izarEpoch), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := da.LoadSetup(); err != nil {
+		t.Fatal(err)
+	}
+	c := blocks.Config
+	perEpoch := types.Slot(c.SlotsPerEpoch)
+	start := clock.FromUnixMilli(blocks.State.GenesisTime()*1000 - 4*c.SlotDurationMs)
+	cfg.Clock = fastClock{start: start, began: time.Now(), speed: time.Duration(c.SlotDurationMs / 750)}
+	ctx, cancel := context.WithCancel(t.Context())
+	engine := testchain.NewEngine(c)
+	engine.SetBlobs(1)
+	n, st, gossip, handler := startNode(ctx, t, c, blocks.Genesis, blocks.State, engine, cfg.Clock, nil)
+	stopped := make(chan struct{})
+	go func() { defer close(stopped); n.Run() }()
+	defer func() { cancel(); <-stopped }()
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	cfg.BeaconNode = server.URL
+	events, unsubscribe := n.Subscribe()
+	defer unsubscribe()
+	client, stopClient := context.WithCancel(ctx)
+	defer stopClient()
+	done := make(chan error, 1)
+	go func() { done <- Run(client, cfg) }()
+
+	timeout := time.After(150 * time.Second)
+	imported, finalizedBefore, registered := map[types.Slot]*versioned.Block{}, false, false
+	for finalized := types.Epoch(0); finalized <= izarEpoch; {
+		select {
+		case err := <-done:
+			t.Fatalf("the client ended: %v", err)
+		case <-timeout:
+			t.Fatalf("no finality after epoch %d: chain %+v", finalized, n.Summary())
+		case event := <-events:
+			switch e := event.(type) {
+			case chain.BlockEvent:
+				block, err := st.Block(e.Root)
+				if err != nil || block == nil {
+					t.Fatalf("block of slot %d: %v", e.Slot, err)
+				}
+				imported[e.Slot] = block
+				if err := gossip.Update(types.Epoch(e.Slot/perEpoch), nil); err != nil {
+					t.Fatal(err)
+				}
+				// The engine has requests in one payload only, whose slot may be missed.
+				if block.Heze != nil && len(block.Heze.Message.Body.ParentExecutionRequests.ValidatorPQRegistrations) > 0 {
+					registered = true
+				}
+				if e.Slot >= hezeEpoch*perEpoch && !registered {
+					engine.SetRequests(izar.ExecutionRequests{ValidatorPQRegistrations: blocks.Registrations()})
+				}
+			case chain.FinalizedEvent:
+				finalized = e.Epoch
+				finalizedBefore = finalizedBefore || finalized > 0 && finalized < izarEpoch
+			}
+		}
+	}
+	if !finalizedBefore {
+		t.Error("nothing was finalized before Izar")
+	}
+	signers, voters, slots := 0, 0, 0
+	for slot := types.Slot(2); slot < izarEpoch*perEpoch; slot++ {
+		block := imported[slot]
+		if block == nil {
+			continue
+		}
+		slots++
+		var sync *hezetypes.SyncAggregate
+		if block.Gloas != nil {
+			sync = &block.Gloas.Message.Body.SyncAggregate
+		} else {
+			sync = &block.Heze.Message.Body.SyncAggregate
+		}
+		for _, b := range sync.SyncCommitteeBits {
+			signers += bits.OnesCount8(b)
+		}
+		for _, a := range block.Attestations() {
+			voters += transition.BitlistCount(a.BLS.AggregationBits)
+		}
+	}
+	// A slow machine may miss some.
+	if slots < int(izarEpoch*perEpoch-2)*3/4 || signers < slots*int(c.SyncCommitteeSize)*3/4 || voters < slots*testchain.Validators/int(perEpoch)*3/4 {
+		t.Errorf("%d blocks before Izar with %d signatures of sync committees and %d votes", slots, signers, voters)
+	}
+	if first := imported[izarEpoch*perEpoch]; first == nil || first.Izar == nil {
+		t.Error("the first slot of Izar has no block: its proposer did not know")
+	}
+	response, err := http.Get("http://" + cfg.MetricsAddress + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close() //nolint:errcheck // It is only read.
+	text, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"block", "payload", "attestation", "payload_attestation", "sync_message", "aggregate", "contribution"} {
+		if !strings.Contains(string(text), `gean_validator_signed_total{message="`+kind+`"} `) {
+			t.Errorf("no %s was signed", kind)
+		}
+	}
+	stopClient()
+	if err := <-done; err != nil {
+		t.Errorf("the client ended: %v", err)
+	}
+}
+
 // checkOrbit checks what a validator client and its node said of the blocks that were imported.
 func checkOrbit(t *testing.T, collected *testcollector.Collector, imported int) {
 	t.Helper()
@@ -289,7 +430,7 @@ func TestChecksTheNode(t *testing.T) {
 	name := hexString(key.PublicKey[:])
 	cl := &client{
 		Config: Config{Clock: clock.Real{}}, metrics: newMetrics(), config: c, node: node, keys: map[string]*keys.Key{name: key},
-		byIndex: map[types.ValidatorIndex]*keys.Key{}, cannotPropose: map[types.ValidatorIndex]bool{},
+		byIndex: map[types.ValidatorIndex]account{}, found: map[string]bool{}, cannotPropose: map[types.ValidatorIndex]bool{},
 	}
 
 	answers["/eth/v1/beacon/genesis"] = `{"data":{"genesis_time":"1","genesis_validators_root":"0x` + strings.Repeat("11", 32) + `","genesis_fork_version":"0x01020304"}}`
@@ -303,7 +444,7 @@ func TestChecksTheNode(t *testing.T) {
 		t.Error("took a validator that was not asked for")
 	}
 	answers[validators] = `{"data":[{"index":"7","validator":{"pubkey":"` + name + `","vrf_root":"0x` + strings.Repeat("22", 40) + `"}}]}`
-	if err := cl.findValidators(t.Context(), 0); err != nil || cl.key(7) != key {
+	if err := cl.findValidators(t.Context(), 0); err != nil || cl.account(7).pq != key {
 		t.Fatalf("validator 7 is not found: %v", err)
 	}
 	cl.known = map[types.Epoch]*epochDuties{0: {proposers: map[types.Slot]types.ValidatorIndex{3: 7}}}
@@ -341,7 +482,7 @@ func TestRefused(t *testing.T) {
 			ends = time.Now().Add(20 * time.Millisecond)
 		}
 		ctx, cancel := cl.until(t.Context(), ends)
-		err := node.publish(ctx, "/blocks", map[string]string{}, &izar.SignedBeaconBlock{})
+		err := node.publish(ctx, "/blocks", types.Izar, map[string]string{}, &izar.SignedBeaconBlock{})
 		cancel()
 		if err == nil || refused(err) != tt.refused || errors.Is(err, context.DeadlineExceeded) != tt.ended {
 			t.Errorf("status %d: %v, want refused %t, over %t", tt.status, err, tt.refused, tt.ended)

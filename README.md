@@ -59,6 +59,9 @@ bin/gean validator --network ./network --data-dir ./validator --keys-dir ./keys 
   --fee-recipient 0x... --new-keys
 ```
 
+On a network that gets to Izar later, validators sign with BLS keys until then. Give the client both kinds, the
+BLS keys with `--bls-keys-dir` and `--bls-secrets-dir`, and it changes over at the fork by itself.
+
 A key's public key depends on the range of leaves and slots it is made over, which `--xmss-leaves` and
 `--vrf-slots` give as the network chose them. The first start derives each key, about 25 seconds per key
 and core over 2^20 leaves, unless the network publishes its keys' caches as `eth2-val-tools pq-keys` writes

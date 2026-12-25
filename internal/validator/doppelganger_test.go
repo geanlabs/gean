@@ -170,7 +170,7 @@ func TestWatchedDuties(t *testing.T) {
 	c := newWatcher(t, &liveNode{})
 	d := &epochDuties{
 		proposers: map[types.Slot]types.ValidatorIndex{1: 7, 2: 8}, attesters: map[types.Slot][]duty{1: {{Validator: 7}}, 2: {{Validator: 8}, {Validator: 7}}},
-		payload: map[types.Slot][]types.ValidatorIndex{1: {7, 8, 7}, 3: {7}}, dependentRoot: types.Root{1},
+		payload: map[types.Slot][]types.ValidatorIndex{1: {7, 8, 7}, 3: {7}}, sync: []syncDuty{{Validator: 7}, {Validator: 8}}, dependentRoot: types.Root{1},
 	}
 	c.known = map[types.Epoch]*epochDuties{0: d}
 	c.watchNew(7, 0)
@@ -179,10 +179,10 @@ func TestWatchedDuties(t *testing.T) {
 	}
 	c.watchNew(7, 1)
 	got := c.duties(0)
-	if fmt.Sprint(got.proposers, got.attesters, got.payload) != "map[2:8] map[2:[{8 0 0}]] map[1:[8]]" || got.dependentRoot != d.dependentRoot {
+	if fmt.Sprintf("%v %+v %v %v", got.proposers, got.attesters[2][0].Validator, got.payload, got.sync) != "map[2:8] 8 map[1:[8]] [{8 []}]" || len(got.attesters) != 1 || len(got.attesters[2]) != 1 || got.dependentRoot != d.dependentRoot {
 		t.Errorf("duties %+v", got)
 	}
-	if len(d.payload[1]) != 3 || len(d.attesters[2]) != 2 || len(d.proposers) != 2 {
+	if len(d.payload[1]) != 3 || len(d.attesters[2]) != 2 || len(d.proposers) != 2 || len(d.sync) != 2 {
 		t.Errorf("changed what is known: %+v", d)
 	}
 	c.Doppelganger = false

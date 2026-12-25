@@ -24,6 +24,7 @@ import (
 	"github.com/geanlabs/gean/internal/telemetry"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
 )
 
@@ -36,6 +37,8 @@ type Config struct {
 	// BeaconNode is the URL of the Beacon API to use.
 	BeaconNode          string
 	KeysDir, SecretsDir string
+	// BLSKeysDir and BLSSecretsDir have the keys that sign before Izar, or are empty.
+	BLSKeysDir, BLSSecretsDir string
 	// XMSSCache and VRFCache are the network's caches of the keys, or empty.
 	XMSSCache, VRFCache string
 	Leaves, Slots       keys.Range
@@ -85,17 +88,21 @@ type client struct {
 	metrics   *metrics
 	telemetry *telemetry.Recorder
 	genesisMs uint64
-	// keys is by public key in hex.
-	keys map[string]*keys.Key
+	// keys and blsKeys are by public key in hex.
+	keys    map[string]*keys.Key
+	blsKeys map[string]*keys.BLSKey
 
-	mu sync.Mutex
-	// byIndex has the keys that are of a validator.
-	byIndex map[types.ValidatorIndex]*keys.Key
+	mu      sync.Mutex
+	byIndex map[types.ValidatorIndex]account
+	// found has the public keys that the node said are of a validator.
+	found map[string]bool
 	// searched is the last epoch in which the node was asked for validators.
 	searched *types.Epoch
 	// cannotPropose has the validators whose VRF key is not the registered one.
 	cannotPropose map[types.ValidatorIndex]bool
 	known         map[types.Epoch]*epochDuties
+	// proofs are what selects attesters to aggregate, or not.
+	proofs map[duty]types.BLSSignature
 	// watched has the validators that may not sign yet.
 	watched map[types.ValidatorIndex]*watch
 	// looked is the last slot in which the node was asked for them.
@@ -118,7 +125,8 @@ func Run(ctx context.Context, cfg Config) (err error) {
 		return err
 	}
 	c := &client{
-		Config: cfg, keys: map[string]*keys.Key{}, byIndex: map[types.ValidatorIndex]*keys.Key{}, cannotPropose: map[types.ValidatorIndex]bool{},
+		Config: cfg, keys: map[string]*keys.Key{}, blsKeys: map[string]*keys.BLSKey{}, byIndex: map[types.ValidatorIndex]account{},
+		found: map[string]bool{}, cannotPropose: map[types.ValidatorIndex]bool{},
 		changed: make(chan struct{}), seen: map[string]types.Slot{}, watched: map[types.ValidatorIndex]*watch{},
 	}
 	if c.config, err = types.ParseConfig(text); err != nil {
@@ -154,6 +162,15 @@ func Run(ctx context.Context, cfg Config) (err error) {
 	for _, key := range loaded {
 		c.keys[hexString(key.PublicKey[:])] = key
 	}
+	var loadedBLS []*keys.BLSKey
+	if cfg.BLSKeysDir != "" {
+		if loadedBLS, err = keys.LoadBLS(ctx, cfg.BLSKeysDir, cfg.BLSSecretsDir); err != nil {
+			return err
+		}
+	}
+	for _, key := range loadedBLS {
+		c.blsKeys[hexString(key.PublicKey[:])] = key
+	}
 
 	genesisRoot, err := c.waitForGenesis(ctx)
 	if err != nil {
@@ -172,7 +189,8 @@ func Run(ctx context.Context, cfg Config) (err error) {
 		defer c.telemetry.Close()
 	}
 	c.signer, err = signer.New(signer.Options{
-		Config: c.config, Dir: SigningDir(cfg.DataDir), GenesisValidatorsRoot: genesisRoot, Keys: loaded, NewKeys: cfg.NewKeys, FirstUnusedLeaf: cfg.FirstUnusedLeaf,
+		Config: c.config, Dir: SigningDir(cfg.DataDir), GenesisValidatorsRoot: genesisRoot, Keys: loaded, BLSKeys: loadedBLS,
+		NewKeys: cfg.NewKeys, FirstUnusedLeaf: cfg.FirstUnusedLeaf,
 	})
 	if errors.Is(err, signer.ErrNoHistory) {
 		return fmt.Errorf("%w: import its history, or say that the keys are new if none of them ever signed, or from which leaf on they did not", err)
@@ -181,8 +199,11 @@ func Run(ctx context.Context, cfg Config) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, c.signer.Close()) }()
-	c.metrics.serveKeys(c.signer, len(loaded))
-	logger.Info(logger.Validator, "%d keys are ready", len(loaded))
+	c.metrics.serveKeys(c.signer, len(loaded)+len(loadedBLS))
+	logger.Info(logger.Validator, "%d keys are ready, and %d BLS keys", len(loaded), len(loadedBLS))
+	if len(loadedBLS) == 0 && c.config.ForkAt(c.epoch(c.currentSlot())) != types.Izar {
+		logger.Warn(logger.Validator, "there are no BLS keys, so nothing is signed before Izar, in epoch %d", c.config.ForkEpoch(types.Izar))
+	}
 	return c.run(ctx)
 }
 
@@ -259,7 +280,7 @@ func (c *client) run(ctx context.Context) error {
 			continue // The genesis block is there already.
 		}
 		for name, duty := range map[string]func(context.Context, types.Slot) error{
-			"propose": c.propose, "attest": c.attest, "attest_payload": c.votePayload,
+			"propose": c.propose, "attest": c.attest, "attest_payload": c.votePayload, "sync_committee": c.signHead,
 		} {
 			group.Go(func() {
 				limited, cancel := c.until(ctx, c.startOf(slot+1))
@@ -292,83 +313,90 @@ func (c *client) propose(ctx context.Context, slot types.Slot) error {
 	c.mu.Lock()
 	refused := c.cannotPropose[proposer]
 	c.mu.Unlock()
-	if refused {
+	if refused && c.config.ForkAt(c.epoch(slot)) == types.Izar {
 		err := fmt.Errorf("the VRF key of validator %d is not the registered one", proposer)
 		c.telemetry.ProposalEnded(slot, types.Root{}, telemetry.Construction, err)
 		return err
 	}
-	contents, root, step, err := c.publishBlock(ctx, slot, proposer)
+	made, root, step, err := c.publishBlock(ctx, slot, proposer)
 	c.telemetry.ProposalEnded(slot, root, step, err)
 	if err != nil {
 		return err
 	}
 	c.metrics.signed.WithLabelValues("block").Inc()
 	logger.Info(logger.Validator, "validator %d proposed block %x of slot %d", proposer, root, slot)
-	if contents.Block.Body.SignedExecutionPayloadBid.Message.BuilderIndex != transition.BuilderIndexSelfBuild {
+	if made.block.Bid().BuilderIndex != transition.BuilderIndexSelfBuild {
 		return nil // The builder reveals the payload.
 	}
-	return c.revealPayload(ctx, contents, root)
+	return c.revealPayload(ctx, made, root)
 }
 
 // publishBlock has the node make a block, signs it and publishes it. It returns the root of the block if it is signed,
 // and the last step that it took.
-func (c *client) publishBlock(ctx context.Context, slot types.Slot, proposer types.ValidatorIndex) (
-	*izar.BlockContents, types.Root, telemetry.Step, error,
-) {
+func (c *client) publishBlock(ctx context.Context, slot types.Slot, proposer types.ValidatorIndex) (*contents, types.Root, telemetry.Step, error) {
 	var none types.Root
-	reveal, err := c.key(proposer).VRF.Proof(uint32(slot)) //nolint:gosec // The deadline is centuries before the last slot.
+	fork := c.config.ForkAt(c.epoch(slot))
+	reveal, err := c.reveal(slot, proposer)
 	if err != nil {
 		return nil, none, telemetry.Construction, err
 	}
-	contents, err := c.node.produceBlock(ctx, slot, (*izar.VRFProof)(&reveal), c.Graffiti, c.Bids)
+	made, err := c.node.produceBlock(ctx, fork, slot, reveal, c.Graffiti, c.Bids)
 	if err != nil {
 		return nil, none, telemetry.Construction, err
 	}
-	block := contents.Block
-	if block.Slot != slot || block.ProposerIndex != proposer || block.Body.RandaoReveal != izar.VRFProof(reveal) {
-		return nil, none, telemetry.Construction, fmt.Errorf("the node made a block of slot %d for validator %d, or with another reveal", block.Slot, block.ProposerIndex)
+	if header := made.block.Header(); header.Slot != slot || header.ProposerIndex != proposer || made.reveal() != reveal {
+		return nil, none, telemetry.Construction, fmt.Errorf("the node made a block of slot %d for validator %d, or with another reveal", header.Slot, header.ProposerIndex)
 	}
-	root, err := c.config.SSZ().HashTreeRoot(block)
+	root, err := c.config.SSZ().HashTreeRoot(made.block.Message())
 	if err != nil {
 		return nil, none, telemetry.Construction, err
 	}
-	signature, err := c.sign(proposer, block)
-	if err != nil {
-		return nil, none, telemetry.Signing, err
+	signed := c.sign(fork, request{proposer, made.block.Message()})[0]
+	if signed.err != nil {
+		return nil, none, telemetry.Signing, signed.err
 	}
-	err = c.node.publish(ctx, "/eth/v2/beacon/blocks", map[string]string{}, &izar.SignedBeaconBlock{Message: *block, Signature: signature})
+	err = c.node.publish(ctx, "/eth/v2/beacon/blocks", fork, map[string]string{}, made.signed(signed))
 	if err != nil && !refused(err) {
-		return contents, root, telemetry.Unconfirmed, err
+		return made, root, telemetry.Unconfirmed, err
 	}
-	return contents, root, telemetry.Publishing, err
+	return made, root, telemetry.Publishing, err
+}
+
+// reveal returns the randao reveal of a proposer in hex.
+func (c *client) reveal(slot types.Slot, proposer types.ValidatorIndex) (string, error) {
+	epoch := c.epoch(slot)
+	fork := c.config.ForkAt(epoch)
+	if fork != types.Izar {
+		signed := c.sign(fork, request{proposer, epoch})[0]
+		return hexString(signed.bls[:]), signed.err
+	}
+	proof, err := c.account(proposer).pq.VRF.Proof(uint32(slot)) //nolint:gosec // The deadline is centuries before the last slot.
+	return proofString((*izar.VRFProof)(&proof)), err
 }
 
 // revealPayload publishes the payload that the node made for a block.
-func (c *client) revealPayload(ctx context.Context, contents *izar.BlockContents, root types.Root) error {
-	if contents.ExecutionPayloadEnvelope == nil {
+func (c *client) revealPayload(ctx context.Context, made *contents, root types.Root) error {
+	if made.envelope == nil {
 		return errors.New("the node made a block without its payload")
 	}
-	block := contents.Block
-	message, bid := contents.ExecutionPayloadEnvelope, &block.Body.SignedExecutionPayloadBid.Message
-	if message.BeaconBlockRoot != root || message.Payload.BlockHash != bid.BlockHash || message.Payload.SlotNumber != uint64(block.Slot) {
+	header, message := made.block.Header(), made.envelope.Message()
+	if message.BeaconBlockRoot != root || message.Payload.BlockHash != made.block.Bid().BlockHash || made.envelope.Slot() != header.Slot {
 		return errors.New("the node has another block's payload")
 	}
-	signature, err := c.sign(block.ProposerIndex, message)
-	if err != nil {
-		return err
+	fork := made.block.Fork()
+	signed := c.sign(fork, request{header.ProposerIndex, made.envelope.Unsigned()})[0]
+	if signed.err != nil {
+		return signed.err
 	}
-	signed := &izar.SignedExecutionPayloadEnvelopeContents{
-		SignedExecutionPayloadEnvelope: &izar.SignedExecutionPayloadEnvelope{Message: *message, Signature: signature},
-		KZGProofs:                      contents.KZGProofs, Blobs: contents.Blobs,
-	}
-	if err := c.node.publish(ctx, "/eth/v1/beacon/execution_payload_envelopes", map[string]string{"Eth-Blob-Data-Included": "true"}, signed); err != nil {
+	headers := map[string]string{"Eth-Blob-Data-Included": "true"}
+	if err := c.node.publish(ctx, "/eth/v1/beacon/execution_payload_envelopes", fork, headers, made.signedPayload(signed)); err != nil {
 		return err
 	}
 	c.metrics.signed.WithLabelValues("payload").Inc()
 	return nil
 }
 
-// attest votes for the head with the attesters of a slot, once the slot's block is there or late.
+// attest votes for the head with the attesters of a slot, once the slot's block is there or late, and then aggregates.
 func (c *client) attest(ctx context.Context, slot types.Slot) error {
 	epoch := c.epoch(slot)
 	duties := c.duties(epoch)
@@ -384,30 +412,31 @@ func (c *client) attest(ctx context.Context, slot types.Slot) error {
 		return fmt.Errorf("the node wants a vote of slot %d with target epoch %d", data.Slot, data.Target.Epoch)
 	}
 	attesters := duties.attesters[slot]
-	requests := make([]signer.Request, len(attesters))
+	requests := make([]request, len(attesters))
 	for i, one := range attesters {
-		requests[i] = signer.Request{Key: c.key(one.Validator).PublicKey, Object: data}
+		requests[i] = request{one.Validator, data}
 	}
-	var votes []*izar.SingleAttestation
+	fork := c.config.ForkAt(epoch)
+	var votes []any
 	var errs []error
-	for i, result := range c.signer.Sign(requests...) {
-		if result.Err != nil {
-			errs = append(errs, fmt.Errorf("validator %d: %w", attesters[i].Validator, result.Err))
+	for i, result := range c.sign(fork, requests...) {
+		one := attesters[i]
+		if result.err != nil {
+			errs = append(errs, fmt.Errorf("validator %d: %w", one.Validator, result.err))
 			continue
 		}
-		votes = append(votes, &izar.SingleAttestation{
-			CommitteeIndex: attesters[i].Committee, AttesterIndex: attesters[i].Validator, Data: *data, Signature: result.Signature,
-		})
-	}
-	if len(votes) > 0 {
-		if err := submit(ctx, c.node, "/eth/v2/beacon/pool/attestations", votes); err != nil {
-			errs = append(errs, err)
+		if fork == types.Izar {
+			votes = append(votes, &izar.SingleAttestation{CommitteeIndex: one.Committee, AttesterIndex: one.Validator, Data: *data, Signature: result.pq})
 		} else {
-			c.metrics.signed.WithLabelValues("attestation").Add(float64(len(votes)))
-			logger.Info(logger.Validator, "%d validators attested to %x in slot %d", len(votes), data.BeaconBlockRoot, slot)
+			votes = append(votes, &heze.SingleAttestation{CommitteeIndex: one.Committee, AttesterIndex: one.Validator, Data: *data, Signature: result.bls})
 		}
 	}
-	return errors.Join(errs...)
+	if err := c.send(ctx, "attestation", "/eth/v2/beacon/pool/attestations", fork, votes); err != nil {
+		errs = append(errs, err)
+	} else if len(votes) > 0 {
+		logger.Info(logger.Validator, "%d validators attested to %x in slot %d", len(votes), data.BeaconBlockRoot, slot)
+	}
+	return errors.Join(append(errs, c.aggregate(ctx, slot, data, attesters))...)
 }
 
 // votePayload votes on whether the payload of the slot's block came, once it did or is late.
@@ -435,32 +464,62 @@ func (c *client) votePayload(ctx context.Context, slot types.Slot) error {
 	if data.Slot != slot {
 		return fmt.Errorf("the node wants a payload vote of slot %d", data.Slot)
 	}
-	var votes []*izar.PayloadAttestationMessage
+	fork := c.config.ForkAt(c.epoch(slot))
+	var votes []any
 	var errs []error
-	requests := make([]signer.Request, len(duties.payload[slot]))
+	requests := make([]request, len(duties.payload[slot]))
 	for i, validator := range duties.payload[slot] {
-		requests[i] = signer.Request{Key: c.key(validator).PublicKey, Object: data}
+		requests[i] = request{validator, data}
 	}
-	for i, result := range c.signer.Sign(requests...) {
-		if result.Err != nil {
-			errs = append(errs, fmt.Errorf("validator %d: %w", duties.payload[slot][i], result.Err))
+	for i, result := range c.sign(fork, requests...) {
+		validator := duties.payload[slot][i]
+		if result.err != nil {
+			errs = append(errs, fmt.Errorf("validator %d: %w", validator, result.err))
 			continue
 		}
-		votes = append(votes, &izar.PayloadAttestationMessage{ValidatorIndex: duties.payload[slot][i], Data: *data, Signature: result.Signature})
-	}
-	if len(votes) > 0 {
-		err := submit(ctx, c.node, "/eth/v1/beacon/pool/payload_attestations", votes)
-		if err == nil {
-			c.metrics.signed.WithLabelValues("payload_attestation").Add(float64(len(votes)))
+		if fork == types.Izar {
+			votes = append(votes, &izar.PayloadAttestationMessage{ValidatorIndex: validator, Data: *data, Signature: result.pq})
+		} else {
+			votes = append(votes, &heze.PayloadAttestationMessage{ValidatorIndex: validator, Data: *data, Signature: result.bls})
 		}
-		errs = append(errs, err)
 	}
-	return errors.Join(errs...)
+	return errors.Join(append(errs, c.send(ctx, "payload_attestation", "/eth/v1/beacon/pool/payload_attestations", fork, votes))...)
 }
 
-func (c *client) sign(validator types.ValidatorIndex, object any) (xmss.Signature, error) {
-	result := c.signer.Sign(signer.Request{Key: c.key(validator).PublicKey, Object: object})[0]
-	return result.Signature, result.Err
+// request asks for a validator's signature of an object, in the form that the signer takes.
+type request struct {
+	validator types.ValidatorIndex
+	object    any
+}
+
+// signature has the signature of one of the schemes, or the error.
+type signature struct {
+	bls types.BLSSignature
+	pq  xmss.Signature
+	err error
+}
+
+// sign answers requests, in their order, with the keys of a fork. The validators have to have them.
+func (c *client) sign(fork types.Fork, requests ...request) []signature {
+	signed := make([]signature, len(requests))
+	if fork == types.Izar {
+		list := make([]signer.Request, len(requests))
+		for i, r := range requests {
+			list[i] = signer.Request{Key: c.account(r.validator).pq.PublicKey, Object: r.object}
+		}
+		for i, result := range c.signer.Sign(list...) {
+			signed[i].pq, signed[i].err = result.Signature, result.Err
+		}
+		return signed
+	}
+	list := make([]signer.BLSRequest, len(requests))
+	for i, r := range requests {
+		list[i] = signer.BLSRequest{Key: c.account(r.validator).bls.PublicKey, Object: r.object}
+	}
+	for i, result := range c.signer.SignBLS(list...) {
+		signed[i].bls, signed[i].err = result.Signature, result.Err
+	}
+	return signed
 }
 
 // follow notes the node's events. Without them the duties are done at their deadlines.
