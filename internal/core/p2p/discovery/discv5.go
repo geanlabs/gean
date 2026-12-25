@@ -10,7 +10,7 @@ import (
 	"github.com/ethereum/go-ethereum/p2p/discover"
 	"github.com/ethereum/go-ethereum/p2p/enode"
 	"github.com/ethereum/go-ethereum/p2p/enr"
-	"github.com/multiformats/go-multiaddr"
+	"github.com/libp2p/go-libp2p/core/peer"
 
 	"github.com/geanlabs/gean/internal/core/logger"
 )
@@ -35,8 +35,9 @@ type Config struct {
 	// AdvertiseIP is the IP put in this node's ENR. Nil leaves it to discv5,
 	// which learns it from what its peers see.
 	AdvertiseIP net.IP
-	// QUICPort is the libp2p QUIC port advertised in the ENR's quic entry.
+	// QUICPort and TCPPort are the libp2p ports advertised in the ENR.
 	QUICPort  uint16
+	TCPPort   uint16
 	Bootnodes []*enode.Node
 	// Entries are the chain's own ENR entries, such as its subnets.
 	Entries []enr.Entry
@@ -57,6 +58,7 @@ func Start(cfg Config) (*Service, error) {
 	}
 	local := enode.NewLocalNode(db, cfg.PrivateKey)
 	local.Set(enr.QUIC(cfg.QUICPort))
+	local.Set(enr.TCP(cfg.TCPPort))
 	for _, entry := range cfg.Entries {
 		local.Set(entry)
 	}
@@ -105,10 +107,10 @@ func (s *Service) Close() {
 	s.db.Close()
 }
 
-// Dial walks the network and dials each peer it finds with a QUIC address and,
+// Dial walks the network and dials each peer it finds with a libp2p address and,
 // when admit is set, that admit accepts, while connected reports fewer than
 // TargetPeers, until ctx ends or the service closes.
-func (s *Service) Dial(ctx context.Context, admit func(*enode.Node) bool, connected func() int, dial func(context.Context, multiaddr.Multiaddr) error) {
+func (s *Service) Dial(ctx context.Context, admit func(*enode.Node) bool, connected func() int, dial func(context.Context, peer.AddrInfo) error) {
 	it := s.udp.RandomNodes()
 	if admit != nil {
 		it = enode.Filter(it, admit)
@@ -130,43 +132,15 @@ func (s *Service) Dial(ctx context.Context, admit func(*enode.Node) bool, connec
 		if last, ok := dialed[node.ID()]; ok && time.Since(last) < redialAfter {
 			continue
 		}
-		addr, err := QUICAddr(node)
+		info, err := AddrInfo(node)
 		if err != nil {
 			continue
 		}
 		dialed[node.ID()] = time.Now()
-		if err := dial(ctx, addr); err != nil {
-			logger.Info(logger.Network, "dial discovered peer %s failed: %v", addr, err)
+		if err := dial(ctx, info); err != nil {
+			logger.Info(logger.Network, "dial discovered peer %s failed: %v", info.ID, err)
 			continue
 		}
-		logger.Info(logger.Network, "connected to discovered peer %s", addr)
+		logger.Info(logger.Network, "connected to discovered peer %s", info.ID)
 	}
-}
-
-// QUICAddr returns the libp2p QUIC address a node's record advertises: its ip
-// and quic entries, or ip6 and quic6, with the peer id of its secp256k1 key.
-func QUICAddr(node *enode.Node) (multiaddr.Multiaddr, error) {
-	var ip4 enr.IPv4
-	var quic enr.QUIC
-	var ip6 enr.IPv6
-	var quic6 enr.QUIC6
-	var transport string
-	switch {
-	case node.Load(&ip4) == nil && node.Load(&quic) == nil:
-		transport = fmt.Sprintf("/ip4/%s/udp/%d/quic-v1", net.IP(ip4), quic)
-	case node.Load(&ip6) == nil && node.Load(&quic6) == nil:
-		transport = fmt.Sprintf("/ip6/%s/udp/%d/quic-v1", net.IP(ip6), quic6)
-	default:
-		return nil, fmt.Errorf("record of %s has no ip and quic entries", node.ID())
-	}
-
-	pub := node.Pubkey()
-	if pub == nil {
-		return nil, fmt.Errorf("record of %s has no secp256k1 key", node.ID())
-	}
-	id, err := peerIDFromPubkey(pub)
-	if err != nil {
-		return nil, fmt.Errorf("peer id of %s: %w", node.ID(), err)
-	}
-	return multiaddr.NewMultiaddr(fmt.Sprintf("%s/p2p/%s", transport, id))
 }

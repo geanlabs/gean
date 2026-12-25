@@ -2,42 +2,51 @@ package discovery
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 
 	"github.com/ethereum/go-ethereum/p2p/enode"
-	"github.com/multiformats/go-multiaddr"
+	"github.com/libp2p/go-libp2p/core/peer"
 )
 
 // LoadBootnodes reads a bootnode file: one ENR or multiaddr per line or YAML
-// list entry, with # comments.
-func LoadBootnodes(path string) ([]multiaddr.Multiaddr, error) {
+// list entry, with # comments. An ENR without a libp2p address is skipped: it
+// is of a node that only runs discv5.
+func LoadBootnodes(path string) ([]peer.AddrInfo, error) {
 	entries, err := readBootnodeEntries(path)
 	if err != nil {
 		return nil, err
 	}
-	var addrs []multiaddr.Multiaddr
+	var peers []peer.AddrInfo
 	for _, e := range entries {
 		if strings.HasPrefix(e.text, "enr:") {
-			ma, err := ParseENR(e.text)
+			node, err := enode.Parse(enode.ValidSchemes, e.text)
 			if err != nil {
-				return nil, fmt.Errorf("parse ENR bootnode: %w", err)
+				return nil, fmt.Errorf("parse ENR bootnode on line %d: %w", e.line, err)
 			}
-			addrs = append(addrs, ma)
+			info, err := AddrInfo(node)
+			if errors.Is(err, errNoAddress) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			peers = append(peers, info)
 			continue
 		}
 		if strings.HasPrefix(e.text, "/") {
-			ma, err := multiaddr.NewMultiaddr(e.text)
+			info, err := peer.AddrInfoFromString(e.text)
 			if err != nil {
 				return nil, fmt.Errorf("parse bootnode multiaddr %q: %w", e.text, err)
 			}
-			addrs = append(addrs, ma)
+			peers = append(peers, *info)
 			continue
 		}
 		return nil, fmt.Errorf("invalid bootnode line %d: %q", e.line, e.text)
 	}
-	return addrs, nil
+	return peers, nil
 }
 
 // LoadENRs returns the ENR entries of a bootnode file, for discv5 to start

@@ -1,5 +1,5 @@
-// Package host is a libp2p node for consensus networks: its identity, QUIC
-// transport and gossipsub instance, the topics it joins, the peers it tracks,
+// Package host is a libp2p node for consensus networks: its identity,
+// transports and gossipsub instance, the topics it joins, the peers it tracks,
 // and the goroutines run on it, which Close joins. The chain's topics,
 // protocols and message handling are its users'.
 package host
@@ -72,7 +72,7 @@ type Network interface {
 type Config struct {
 	// NodeKeyPath is the hex secp256k1 key file holding the node's identity.
 	NodeKeyPath string
-	// ListenPort is the UDP port QUIC listens on.
+	// ListenPort is the UDP port for QUIC and the TCP port for its fallback.
 	ListenPort int
 	// Network, when set, builds the host on it instead of on QUIC.
 	Network Network
@@ -86,8 +86,8 @@ type Config struct {
 	Hooks Hooks
 }
 
-// New starts a host with the identity in cfg.NodeKeyPath, listening for QUIC
-// on cfg.ListenPort or joining cfg.Network.
+// New starts a host with the identity in cfg.NodeKeyPath, listening on
+// cfg.ListenPort or joining cfg.Network.
 func New(ctx context.Context, cfg Config) (*Host, error) {
 	// pubsub would accept zero and drop each id at its next minutely sweep,
 	// letting duplicates through.

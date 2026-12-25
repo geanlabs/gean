@@ -2,34 +2,27 @@ package host
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
-	"github.com/multiformats/go-multiaddr"
 
 	"github.com/geanlabs/gean/internal/core/logger"
 )
 
 const BootnodeRedialSecs = 12
 
-func (h *Host) ConnectBootnodes(ctx context.Context, addrs []multiaddr.Multiaddr) {
-	for _, addr := range addrs {
-		peerInfo, err := peer.AddrInfoFromP2pAddr(addr)
-		if err != nil {
-			logger.Warn(logger.Network, "invalid bootnode addr %s: %v", addr, err)
+func (h *Host) ConnectBootnodes(ctx context.Context, bootnodes []peer.AddrInfo) {
+	for _, bootnode := range bootnodes {
+		if err := h.host.Connect(ctx, bootnode); err != nil {
+			logger.Warn(logger.Network, "bootnode connect failed %s: %v", bootnode, err)
 			continue
 		}
-		if err := h.host.Connect(ctx, *peerInfo); err != nil {
-			logger.Warn(logger.Network, "bootnode connect failed %s: %v", addr, err)
-			continue
-		}
-		logger.Info(logger.Network, "connected to bootnode %s", peerInfo.ID.ShortString())
+		logger.Info(logger.Network, "connected to bootnode %s", bootnode.ID.ShortString())
 	}
 }
 
-func (h *Host) StartBootnodeRedial(ctx context.Context, addrs []multiaddr.Multiaddr) {
+func (h *Host) StartBootnodeRedial(ctx context.Context, bootnodes []peer.AddrInfo) {
 	h.tasks.Go(func() {
 		ticker := time.NewTicker(BootnodeRedialSecs * time.Second)
 		defer ticker.Stop()
@@ -38,31 +31,23 @@ func (h *Host) StartBootnodeRedial(ctx context.Context, addrs []multiaddr.Multia
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				h.redialBootnodes(ctx, addrs)
+				h.redialBootnodes(ctx, bootnodes)
 			}
 		}
 	})
 }
 
-func (h *Host) redialBootnodes(ctx context.Context, addrs []multiaddr.Multiaddr) {
-	for _, addr := range addrs {
-		peerInfo, err := peer.AddrInfoFromP2pAddr(addr)
-		if err != nil {
+func (h *Host) redialBootnodes(ctx context.Context, bootnodes []peer.AddrInfo) {
+	for _, bootnode := range bootnodes {
+		if h.host.Network().Connectedness(bootnode.ID) == network.Connected {
 			continue
 		}
-		if h.host.Network().Connectedness(peerInfo.ID) == network.Connected {
-			continue
-		}
-		if err := h.host.Connect(ctx, *peerInfo); err == nil {
-			logger.Info(logger.Network, "reconnected to bootnode %s", peerInfo.ID.ShortString())
+		if err := h.host.Connect(ctx, bootnode); err == nil {
+			logger.Info(logger.Network, "reconnected to bootnode %s", bootnode.ID.ShortString())
 		}
 	}
 }
 
-func (h *Host) ConnectPeer(ctx context.Context, addr multiaddr.Multiaddr) error {
-	peerInfo, err := peer.AddrInfoFromP2pAddr(addr)
-	if err != nil {
-		return fmt.Errorf("parse peer addr: %w", err)
-	}
-	return h.host.Connect(ctx, *peerInfo)
+func (h *Host) ConnectPeer(ctx context.Context, info peer.AddrInfo) error {
+	return h.host.Connect(ctx, info)
 }
