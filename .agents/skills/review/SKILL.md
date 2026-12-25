@@ -21,7 +21,7 @@ Skip what prep-commit already enforces: formatting and anything `make lint` repo
 Check each file against the `AGENTS.md` rules and the `.agents/rules/` file for each area the diff
 touches. Consensus bugs hide in a few places; read changes there hardest:
 
-- Fork choice: `core/protoarray`.
+- Fork choice: `forkchoice`.
 - XMSS signing and verification: `core/crypto/xmss`.
 - Wire decoding of peer input: `core/p2p`.
 
@@ -47,7 +47,7 @@ Order findings by severity. Each one names the file and line, what is wrong, why
 ## Review: <title>
 
 ### Critical
-- `internal/core/protoarray/protoarray.go:88` — <what is wrong>. <the failure it causes>. Fix: <fix>.
+- `internal/forkchoice/forkchoice.go:88` — <what is wrong>. <the failure it causes>. Fix: <fix>.
 
 ### Major
 ### Minor

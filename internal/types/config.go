@@ -65,6 +65,14 @@ type Config struct {
 	ShardCommitteePeriod                    uint64
 	MinBuilderWithdrawabilityDelay          uint64
 	ConsolidationChurnLimitQuotient         uint64
+	SlotDurationMs                          uint64
+	AttestationDueBPSGloas                  uint64
+	PayloadAttestationDueBPS                uint64
+	ProposerReorgCutoffBPS                  uint64
+	ProposerScoreBoost                      uint64
+	ReorgHeadWeightThreshold                uint64
+	ReorgParentWeightThreshold              uint64
+	ReorgMaxEpochsSinceFinalization         uint64
 	CoreSize                                uint64
 	OrbitSize                               uint64
 }
@@ -156,6 +164,14 @@ func ParseConfig(data []byte) (*Config, error) {
 		{"SHARD_COMMITTEE_PERIOD", &c.ShardCommitteePeriod},
 		{"MIN_BUILDER_WITHDRAWABILITY_DELAY", &c.MinBuilderWithdrawabilityDelay},
 		{"CONSOLIDATION_CHURN_LIMIT_QUOTIENT", &c.ConsolidationChurnLimitQuotient},
+		{"SLOT_DURATION_MS", &c.SlotDurationMs},
+		{"ATTESTATION_DUE_BPS_GLOAS", &c.AttestationDueBPSGloas},
+		{"PAYLOAD_ATTESTATION_DUE_BPS", &c.PayloadAttestationDueBPS},
+		{"PROPOSER_REORG_CUTOFF_BPS", &c.ProposerReorgCutoffBPS},
+		{"PROPOSER_SCORE_BOOST", &c.ProposerScoreBoost},
+		{"REORG_HEAD_WEIGHT_THRESHOLD", &c.ReorgHeadWeightThreshold},
+		{"REORG_PARENT_WEIGHT_THRESHOLD", &c.ReorgParentWeightThreshold},
+		{"REORG_MAX_EPOCHS_SINCE_FINALIZATION", &c.ReorgMaxEpochsSinceFinalization},
 		{"CORE_SIZE", &c.CoreSize},
 		{"ORBIT_SIZE", &c.OrbitSize},
 	} {

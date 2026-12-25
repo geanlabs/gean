@@ -12,7 +12,7 @@ Gean is pre-production devnet software with no bug bounty program yet. We still 
 
 The areas where bugs are most likely to be consensus- or security-critical:
 
-- Fork choice (`internal/core/protoarray/`)
+- Fork choice (`internal/forkchoice/`)
 - XMSS signatures and the leanVM bindings (`internal/core/crypto/xmss/`)
 - Attestation proofs (`internal/crypto/stark/`)
 - Networking and wire decoding (`internal/core/p2p/`)

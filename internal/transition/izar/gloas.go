@@ -41,7 +41,7 @@ func computeExitEpochAndUpdateChurn(c *types.Config, s *izar.BeaconState, exitBa
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-compute_proposer_indices
 func computeProposerIndices(c *types.Config, s *izar.BeaconState, epoch types.Epoch, seed [32]byte,
 	indices []types.ValidatorIndex) ([]types.ValidatorIndex, error) {
-	startSlot := uint64(computeStartSlotAtEpoch(c, epoch))
+	startSlot := uint64(ComputeStartSlotAtEpoch(c, epoch))
 	var input [32 + 8]byte
 	copy(input[:32], seed[:])
 	proposers := make([]types.ValidatorIndex, c.SlotsPerEpoch)
@@ -371,7 +371,7 @@ func getAttestationParticipationFlagIndices(c *types.Config, s *izar.BeaconState
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-process_ptc_window
 func ProcessPTCWindow(c *types.Config, s *izar.BeaconState) error {
 	lastEpoch := s.PTCWindow[copy(s.PTCWindow, s.PTCWindow[c.SlotsPerEpoch:]):]
-	startSlot := computeStartSlotAtEpoch(c, getCurrentEpoch(c, s)+types.Epoch(c.MinSeedLookahead)+1)
+	startSlot := ComputeStartSlotAtEpoch(c, getCurrentEpoch(c, s)+types.Epoch(c.MinSeedLookahead)+1)
 	for i := range c.SlotsPerEpoch {
 		ptc, err := computePTC(c, s, startSlot+types.Slot(i))
 		if err != nil {

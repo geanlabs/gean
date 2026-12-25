@@ -32,12 +32,12 @@ func integerSquareroot(n uint64) uint64 {
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#compute_epoch_at_slot
-func computeEpochAtSlot(c *types.Config, slot types.Slot) types.Epoch {
+func ComputeEpochAtSlot(c *types.Config, slot types.Slot) types.Epoch {
 	return types.Epoch(uint64(slot) / c.SlotsPerEpoch)
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#compute_start_slot_at_epoch
-func computeStartSlotAtEpoch(c *types.Config, epoch types.Epoch) types.Slot {
+func ComputeStartSlotAtEpoch(c *types.Config, epoch types.Epoch) types.Slot {
 	return types.Slot(uint64(epoch) * c.SlotsPerEpoch)
 }
 
@@ -48,7 +48,7 @@ func computeActivationExitEpoch(c *types.Config, epoch types.Epoch) types.Epoch 
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#get_current_epoch
 func getCurrentEpoch(c *types.Config, s *izar.BeaconState) types.Epoch {
-	return computeEpochAtSlot(c, s.Slot)
+	return ComputeEpochAtSlot(c, s.Slot)
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#get_previous_epoch
@@ -62,7 +62,7 @@ func getPreviousEpoch(c *types.Config, s *izar.BeaconState) types.Epoch {
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#get_block_root
 func getBlockRoot(c *types.Config, s *izar.BeaconState, epoch types.Epoch) (types.Root, error) {
-	return getBlockRootAtSlot(c, s, computeStartSlotAtEpoch(c, epoch))
+	return getBlockRootAtSlot(c, s, ComputeStartSlotAtEpoch(c, epoch))
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#get_block_root_at_slot
@@ -98,7 +98,7 @@ func getTotalBalance(c *types.Config, s *izar.BeaconState, indices []types.Valid
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#get_total_active_balance
 func getTotalActiveBalance(c *types.Config, s *izar.BeaconState) (types.Gwei, error) {
-	set, err := getAttestingSet(s, getCurrentEpoch(c, s))
+	set, err := GetAttestingSet(s, getCurrentEpoch(c, s))
 	if err != nil {
 		return 0, err
 	}
@@ -113,12 +113,12 @@ func getCommitteeCountPerSlot(c *types.Config, active uint64) uint64 {
 	return max(1, min(c.MaxCommitteesPerSlot, active/c.SlotsPerEpoch/c.TargetCommitteeSize))
 }
 
-// getBeaconCommittees returns get_beacon_committee for each committee of slot, in order, so the
+// GetBeaconCommittees returns get_beacon_committee for each committee of slot, in order, so the
 // epoch's attesting set and seed are read once.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#get_beacon_committee
-func getBeaconCommittees(c *types.Config, s *izar.BeaconState, slot types.Slot) ([][]types.ValidatorIndex, error) {
-	epoch := computeEpochAtSlot(c, slot)
+func GetBeaconCommittees(c *types.Config, s *izar.BeaconState, slot types.Slot) ([][]types.ValidatorIndex, error) {
+	epoch := ComputeEpochAtSlot(c, slot)
 	indices, err := getActiveValidatorIndices(s, epoch)
 	if err != nil {
 		return nil, err
@@ -391,7 +391,7 @@ func isSlashableValidator(v *izar.Validator, epoch types.Epoch) bool {
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#is_slashable_attestation_data
-func isSlashableAttestationData(data1, data2 *izar.AttestationData) bool {
+func IsSlashableAttestationData(data1, data2 *izar.AttestationData) bool {
 	doubleVote := *data1 != *data2 && data1.Target.Epoch == data2.Target.Epoch
 	surroundVote := data1.Source.Epoch < data2.Source.Epoch && data2.Target.Epoch < data1.Target.Epoch
 	return doubleVote || surroundVote
@@ -400,11 +400,11 @@ func isSlashableAttestationData(data1, data2 *izar.AttestationData) bool {
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#attester-slashings
 func ProcessAttesterSlashing(c *types.Config, s *izar.BeaconState, slashing *izar.AttesterSlashing, verify SignatureVerifier) error {
 	attestation1, attestation2 := &slashing.Attestation1, &slashing.Attestation2
-	if !isSlashableAttestationData(&attestation1.Data, &attestation2.Data) {
+	if !IsSlashableAttestationData(&attestation1.Data, &attestation2.Data) {
 		return errors.New("attester slashing's votes do not conflict")
 	}
 	for _, attestation := range []*izar.IndexedAttestation{attestation1, attestation2} {
-		if err := checkIndexedAttestation(s, attestation); err != nil {
+		if err := CheckIndexedAttestation(s, attestation); err != nil {
 			return err
 		}
 	}
@@ -421,7 +421,7 @@ func ProcessAttesterSlashing(c *types.Config, s *izar.BeaconState, slashing *iza
 	}
 	// The signatures cost the most, so they come last.
 	for _, attestation := range []*izar.IndexedAttestation{attestation1, attestation2} {
-		if err := verifyAttestationSignatures(c, s, attestation, verify); err != nil {
+		if err := VerifyAttestationSignatures(c, s, attestation, verify); err != nil {
 			return err
 		}
 	}
@@ -431,4 +431,13 @@ func ProcessAttesterSlashing(c *types.Config, s *izar.BeaconState, slashing *iza
 		}
 	}
 	return nil
+}
+
+// ComputeShufflingDependentSlot returns the slot whose block fixes the shuffling of epoch: the last
+// one before the seed's lookahead.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fork-choice.md#compute_shuffling_dependent_slot
+func ComputeShufflingDependentSlot(c *types.Config, epoch types.Epoch) types.Slot {
+	start := ComputeStartSlotAtEpoch(c, epoch-min(epoch, types.Epoch(c.MinSeedLookahead)))
+	return start - min(start, 1)
 }

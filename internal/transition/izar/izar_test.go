@@ -67,7 +67,7 @@ func TestProcessAttestationBuilderPaymentWeight(t *testing.T) {
 			if tc.emptySlot {
 				s.BlockRoots[1] = s.BlockRoots[0]
 			}
-			committees, err := getBeaconCommittees(c, s, 1)
+			committees, err := GetBeaconCommittees(c, s, 1)
 			if err != nil {
 				t.Fatal(err)
 			}

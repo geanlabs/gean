@@ -48,6 +48,7 @@ var supported = registry{
 		"operations/builder_exit_request":              operation("builder_exit_request.ssz_snappy", transition.ProcessBuilderExitRequest),
 		"sanity/blocks":                                blocks,
 		"sanity/slots":                                 slots,
+		"fork_choice":                                  forkChoice,
 		"finality":                                     blocks,
 		"random":                                       blocks,
 		"rewards":                                      rewards,
