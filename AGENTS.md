@@ -9,7 +9,7 @@ gean is an Ethereum consensus client in Go, becoming a client for the post-quant
 
 ```
 cmd/gean/              CLI: subcommands and flags
-internal/core/         chain-agnostic: clock, crypto/xmss (leanVM bindings), httpapi, lifecycle,
+internal/core/         chain-agnostic: clock, crypto/xmss (leanVM bindings), crypto/bls, httpapi, lifecycle,
                        logger, p2p, pending, storage
 internal/crypto/       vrf, keys, kzg
 internal/types/        config, presets, the fork table, containers and their JSON
