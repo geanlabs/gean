@@ -55,6 +55,34 @@ jobs:
         env:
           GOFLAGS: -race
 
+  # The Engine API client against a released Geth. Its development genesis has every fork active and
+  # the contracts they call deployed.
+  geth:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      GETH_IMAGE: ethereum/client-go:v1.17.12@sha256:0574f31f1fa9b8327b59eea5ec347c4d3e9ea9ec63e958c8ed0c7a2c9d0a31e2
+      GETH_JWT: /tmp/jwt.hex
+      GETH_URL: http://127.0.0.1:8551
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: |
+          openssl rand -hex 32 > "$GETH_JWT"
+          docker run --detach --name geth --publish 127.0.0.1:8551:8551 --volume "$GETH_JWT:/jwt.hex:ro" \
+            --entrypoint sh "$GETH_IMAGE" -c 'geth --dev dumpgenesis > /genesis.json &&
+              geth init /genesis.json &&
+              exec geth --networkid 1337 --nodiscover --authrpc.addr 0.0.0.0 --authrpc.vhosts "*" --authrpc.jwtsecret /jwt.hex'
+      - run: go test -tags geth ./internal/execution -run TestGeth -count=1 -v
+      - if: failure()
+        run: docker logs geth
+
   # The consensus-specs reference tests, downloaded from the release pins.env names, and cached per
   # pin. The cache is saved before the tests run, so a failing run still keeps it. A pull request
   # reads the cache its base branch saved.
@@ -128,7 +156,7 @@ jobs:
   # The one check branch protection requires, so adding a job doesn't mean updating the rule.
   success:
     if: always()
-    needs: [lint, test, docker, spectest]
+    needs: [lint, test, geth, docker, spectest]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
