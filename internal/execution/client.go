@@ -15,6 +15,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -29,6 +30,7 @@ const (
 	newPayloadTimeout        = 6 * time.Second
 	forkchoiceUpdatedTimeout = 8 * time.Second
 	getPayloadTimeout        = time.Second
+	getBlobsTimeout          = time.Second
 )
 
 // maxResponseBytes bounds what is read of a response. The largest, a built payload, carries its
@@ -87,6 +89,8 @@ type Error struct {
 
 func (e *Error) Error() string { return fmt.Sprintf("execution client: %s (%d)", e.Message, e.Code) }
 
+var errNoResult = errors.New("no result")
+
 // call sends one request and decodes its result.
 func (c *Client) call(ctx context.Context, timeout time.Duration, method string, result any, params ...any) error {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
@@ -123,7 +127,7 @@ func (c *Client) call(ctx context.Context, timeout time.Duration, method string,
 		return fmt.Errorf("%s: %w", method, answer.Error)
 	}
 	if len(answer.Result) == 0 || string(answer.Result) == "null" {
-		return fmt.Errorf("%s: no result", method)
+		return fmt.Errorf("%s: %w", method, errNoResult)
 	}
 	if err := json.Unmarshal(answer.Result, result); err != nil {
 		return fmt.Errorf("%s: %w", method, err)
@@ -324,6 +328,64 @@ func (c *Client) GetPayload(ctx context.Context, id PayloadID) (*BuiltPayload, e
 		return nil, fmt.Errorf("%d blobs with %d commitments", len(built.Blobs.Blobs), len(built.Blobs.Commitments))
 	}
 	return built, nil
+}
+
+// ColumnMask returns a set of columns as the Engine API has it.
+func ColumnMask(columns []types.ColumnIndex) *[16]byte {
+	var mask [16]byte
+	for _, column := range columns {
+		mask[column/8] |= 1 << (column % 8)
+	}
+	return &mask
+}
+
+// GetColumns returns those of the asked columns of a block's blobs that the execution client has every cell of, from
+// transactions that it knew before the payload. They lack their slot and block. The client holds only the cells of the
+// custody columns that it was given, so it could not return the blobs.
+//
+// https://github.com/ethereum/execution-apis/blob/main/src/engine/amsterdam.md#engine_getblobsv4
+func (c *Client) GetColumns(ctx context.Context, blobs []types.VersionedHash, columns []types.ColumnIndex) ([]*izar.DataColumnSidecar, error) {
+	hashes := make([]hash, len(blobs))
+	for i, blob := range blobs {
+		hashes[i] = hash(blob)
+	}
+	var rows []*struct {
+		Cells  []*data `json:"blob_cells"`
+		Proofs []*data `json:"proofs"`
+	}
+	if err := c.call(ctx, getBlobsTimeout, "engine_getBlobsV4", &rows, hashes, data(ColumnMask(columns)[:])); errors.Is(err, errNoResult) {
+		return nil, nil // It is syncing.
+	} else if err != nil {
+		return nil, err
+	}
+	if len(rows) != len(blobs) {
+		return nil, fmt.Errorf("%d answers for %d blobs", len(rows), len(blobs))
+	}
+	var complete []*izar.DataColumnSidecar
+	for i, column := range slices.Sorted(slices.Values(columns)) {
+		sidecar := &izar.DataColumnSidecar{Index: column}
+		for _, row := range rows {
+			if row == nil {
+				return nil, nil
+			}
+			if len(row.Cells) != len(columns) || len(row.Proofs) != len(columns) {
+				return nil, fmt.Errorf("%d cells and %d proofs for %d columns", len(row.Cells), len(row.Proofs), len(columns))
+			}
+			cell, proof := row.Cells[i], row.Proofs[i]
+			if cell == nil || proof == nil {
+				break
+			}
+			if len(*cell) != len(izar.Cell{}) || len(*proof) != len(types.KZGProof{}) {
+				return nil, fmt.Errorf("cell of %d bytes with a proof of %d", len(*cell), len(*proof))
+			}
+			sidecar.Column = append(sidecar.Column, izar.Cell(*cell))
+			sidecar.KZGProofs = append(sidecar.KZGProofs, types.KZGProof(*proof))
+		}
+		if len(sidecar.Column) == len(blobs) {
+			complete = append(complete, sidecar)
+		}
+	}
+	return complete, nil
 }
 
 // VersionedHash returns the hash by which the execution chain names a blob commitment.

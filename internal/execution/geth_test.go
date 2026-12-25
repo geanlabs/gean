@@ -38,6 +38,10 @@ func TestGeth(t *testing.T) {
 		}
 	}
 
+	if columns, err := client.GetColumns(ctx, []types.VersionedHash{{1, 2}, {1, 3}}, []types.ColumnIndex{0, 127}); err != nil || columns != nil {
+		t.Errorf("columns of unknown blobs: %v, %v", columns, err)
+	}
+
 	head := types.Hash32(latest.Hash)
 	for i := range uint64(3) {
 		slot := types.Slot(uint64(latest.Number) + i + 1)
