@@ -5,16 +5,21 @@ package spectest
 import (
 	"bytes"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
+	"github.com/geanlabs/gean/internal/types/specjson"
 )
 
 // sszStatic checks one container against a case: it decodes serialized.ssz_snappy, hashes the
@@ -58,6 +63,59 @@ func sszStatic(t *testing.T, c Case) {
 	if !bytes.Equal(again, encoded) {
 		t.Errorf("encodes to %x, want %x", again, encoded)
 	}
+	// The names and forms are the same in both presets, and mainnet's states are slow to read.
+	if c.Preset == "minimal" {
+		checkJSON(t, container, filepath.Join(c.Dir, "value.yaml"))
+	}
+}
+
+// checkJSON checks a container's JSON against the value in a YAML file.
+func checkJSON(t *testing.T, container any, path string) {
+	t.Helper()
+	text, err := specjson.Marshal(container)
+	if err != nil {
+		t.Fatalf("JSON: %v", err)
+	}
+	var got any
+	if err := json.Unmarshal(text, &got); err != nil {
+		t.Fatalf("JSON: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return // A case with a list at its limit has no value, as that would be large.
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want yaml.Node
+	if err := yaml.Unmarshal(data, &want); err != nil {
+		t.Fatal(err)
+	}
+	if want := jsonForm(want.Content[0]); !reflect.DeepEqual(got, want) {
+		t.Errorf("JSON %.2000v, want %.2000v", got, want)
+	}
+}
+
+// jsonForm returns a YAML value as it decodes from the spec's JSON, which has numbers in strings.
+func jsonForm(n *yaml.Node) any {
+	switch n.Kind {
+	case yaml.MappingNode:
+		object := map[string]any{}
+		for i := 0; i < len(n.Content); i += 2 {
+			object[n.Content[i].Value] = jsonForm(n.Content[i+1])
+		}
+		return object
+	case yaml.SequenceNode:
+		list := []any{}
+		for _, item := range n.Content {
+			list = append(list, jsonForm(item))
+		}
+		return list
+	}
+	if n.Tag == "!!bool" {
+		return n.Value == "true"
+	}
+	return n.Value
 }
 
 // readRoot reads roots.yaml, which holds root: '0x...'.

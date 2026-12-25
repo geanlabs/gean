@@ -45,7 +45,8 @@ bin/gean beacon --network ./network --data-dir ./data \
   --execution-endpoint http://127.0.0.1:8551 --execution-jwt-secret ./jwt.hex
 ```
 
-`gean beacon --help` lists the other flags, among them `--checkpoint-sync-url`.
+It serves the [Beacon API](https://github.com/ethereum/beacon-APIs) on port 5052 and metrics on 5054, both
+to the local machine only. `gean beacon --help` lists the flags, among them `--checkpoint-sync-url`.
 
 ## Contact
 
