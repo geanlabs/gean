@@ -2,103 +2,93 @@ package host
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	pubsub "github.com/libp2p/go-libp2p-pubsub"
-
-	"github.com/geanlabs/gean/internal/core/logger"
+	"github.com/libp2p/go-libp2p/core/peer"
 )
 
-// Deliver receives a gossip message from another peer that passed its topic's
-// validator.
-type Deliver func(topic string, msg *pubsub.Message)
+// joinedTopic is a topic the host is in, or, when leave is nil, one it only
+// publishes to.
+type joinedTopic struct {
+	topic *pubsub.Topic
+	leave pubsub.RelayCancelFunc
+}
 
-// JoinTopic joins and subscribes to topic, with validate judging each message
-// before pubsub relays it.
-func (h *Host) JoinTopic(topic string, validate pubsub.ValidatorEx) error {
-	if err := h.pubsub.RegisterTopicValidator(topic, validate); err != nil {
-		return fmt.Errorf("register validator for %s: %w", topic, err)
-	}
-	t, err := h.pubsub.Join(topic)
+// JoinTopic joins topic, with validate judging each message before pubsub
+// passes it on. Messages have no other receiver than validate. It runs as one
+// of the host's tasks, so Close waits for it.
+func (h *Host) JoinTopic(name string, validate pubsub.ValidatorEx) error {
+	h.topicsMu.Lock()
+	defer h.topicsMu.Unlock()
+	t, err := h.topic(name)
 	if err != nil {
-		_ = h.pubsub.UnregisterTopicValidator(topic)
-		return fmt.Errorf("join topic %s: %w", topic, err)
+		return err
 	}
-	sub, err := t.Subscribe()
-	if err != nil {
-		_ = h.pubsub.UnregisterTopicValidator(topic)
-		return fmt.Errorf("subscribe to %s: %w", topic, err)
+	if t.leave != nil {
+		return fmt.Errorf("topic %s is joined already", name)
 	}
-	h.topics[topic] = t
-	h.subs[topic] = sub
+	if err := h.pubsub.RegisterTopicValidator(name, h.trackedValidator(validate)); err != nil {
+		return fmt.Errorf("register validator for %s: %w", name, err)
+	}
+	if t.leave, err = t.topic.Relay(); err != nil {
+		_ = h.pubsub.UnregisterTopicValidator(name)
+		return fmt.Errorf("join topic %s: %w", name, err)
+	}
 	return nil
 }
 
-// Topics returns the topics the host has joined.
-func (h *Host) Topics() []string {
-	topics := make([]string, 0, len(h.topics))
-	for topic := range h.topics {
-		topics = append(topics, topic)
+// LeaveTopic is the inverse of JoinTopic.
+func (h *Host) LeaveTopic(name string) error {
+	h.topicsMu.Lock()
+	defer h.topicsMu.Unlock()
+	t := h.topics[name]
+	if t == nil || t.leave == nil {
+		return fmt.Errorf("topic %s is not joined", name)
 	}
-	return topics
+	delete(h.topics, name)
+	t.leave()
+	if err := h.pubsub.UnregisterTopicValidator(name); err != nil {
+		return fmt.Errorf("unregister validator of %s: %w", name, err)
+	}
+	return t.topic.Close()
 }
 
-// Publish gossips data on a joined topic.
-func (h *Host) Publish(ctx context.Context, topic string, data []byte) error {
-	t, ok := h.topics[topic]
-	if !ok {
-		return fmt.Errorf("not subscribed to topic: %s", topic)
+// Publish gossips data on a topic, which the host need not have joined.
+func (h *Host) Publish(ctx context.Context, name string, data []byte) error {
+	h.topicsMu.Lock()
+	t, err := h.topic(name)
+	h.topicsMu.Unlock()
+	if err != nil {
+		return err
 	}
-	return t.Publish(ctx, data)
+	return t.topic.Publish(ctx, data)
 }
 
-// StartListeners hands every message received on the joined topics to deliver.
-func (h *Host) StartListeners(deliver Deliver) {
-	h.deliver.Store(&deliver)
-	for topic, sub := range h.subs {
-		h.tasks.Go(func() { h.listenTopic(h.ctx, topic, sub, deliver) })
+// topic returns the topic of a name, with topicsMu held.
+func (h *Host) topic(name string) (*joinedTopic, error) {
+	if t := h.topics[name]; t != nil {
+		return t, nil
 	}
+	topic, err := h.pubsub.Join(name)
+	if err != nil {
+		return nil, fmt.Errorf("topic %s: %w", name, err)
+	}
+	t := &joinedTopic{topic: topic}
+	h.topics[name] = t
+	return t, nil
 }
 
-func (h *Host) listenTopic(ctx context.Context, topic string, sub *pubsub.Subscription, deliver Deliver) {
-	for {
-		msg, err := sub.Next(ctx)
-		if err != nil {
-			if ctx.Err() != nil || errors.Is(err, pubsub.ErrSubscriptionCancelled) {
-				return
-			}
-			logger.Error(logger.Gossip, "recv error on %s: %v", topic, err)
-			return
+func (h *Host) trackedValidator(validate pubsub.ValidatorEx) pubsub.ValidatorEx {
+	return func(ctx context.Context, from peer.ID, msg *pubsub.Message) pubsub.ValidationResult {
+		// pubsub validates what the host itself publishes too.
+		if from == h.host.ID() {
+			return pubsub.ValidationAccept
 		}
-
-		if msg.ReceivedFrom == h.host.ID() {
-			continue
+		if !h.tasks.Enter() {
+			return pubsub.ValidationIgnore
 		}
-		deliver(topic, msg)
+		defer h.tasks.Leave()
+		return validate(ctx, from, msg)
 	}
-}
-
-// ReannounceSubscriptions renews every subscription, so peers hear them again.
-// It writes the subscriptions Close reads, so it must have returned before Close.
-func (h *Host) ReannounceSubscriptions() error {
-	deliver := h.deliver.Load()
-	if deliver == nil {
-		return fmt.Errorf("reannounce: gossip listeners not started yet")
-	}
-	for topic, oldSub := range h.subs {
-		oldSub.Cancel()
-		t, ok := h.topics[topic]
-		if !ok {
-			return fmt.Errorf("reannounce: topic %s missing", topic)
-		}
-		newSub, err := t.Subscribe()
-		if err != nil {
-			return fmt.Errorf("reannounce: subscribe %s: %w", topic, err)
-		}
-		h.subs[topic] = newSub
-		h.tasks.Go(func() { h.listenTopic(h.ctx, topic, newSub, *deliver) })
-		logger.Info(logger.Network, "re-announced subscription topic=%s", topic)
-	}
-	return nil
 }

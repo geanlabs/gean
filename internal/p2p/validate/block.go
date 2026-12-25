@@ -1,7 +1,6 @@
 package validate
 
 import (
-	"errors"
 	"fmt"
 	"math/bits"
 	"slices"
@@ -52,7 +51,7 @@ func (c *Checker) BeaconBlock(signed *izar.SignedBeaconBlock, nowMs uint64) (*Pe
 	case !parentFull && bid.ParentBlockHash != parent.LatestBlockHash:
 		return nil, reject("bid does not build on a payload of the parent's chain")
 	case parentFull && !store.PayloadVerified(block.ParentRoot):
-		return nil, errors.New("parent's payload is not verified")
+		return nil, &Missing{Block: block.ParentRoot, Payload: true}
 	}
 	return &Pending{
 		Verify: func() error {
