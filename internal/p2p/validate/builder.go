@@ -36,9 +36,13 @@ func (c *Checker) ExecutionPayloadBid(signed *izar.SignedExecutionPayloadBid, no
 	case uint64(len(bid.BlobKZGCommitments)) > c.config.GetBlobParameters(epoch).MaxBlobsPerBlock:
 		return nil, reject("bid has %d blobs, over the limit", len(bid.BlobKZGCommitments))
 	}
-	parent := c.chain.State(bid.ParentBlockRoot)
-	if parent == nil {
-		return nil, &Missing{Block: bid.ParentBlockRoot}
+	// Unlike for other messages, an invalid block is no reason to reject.
+	if c.chain.Invalid(bid.ParentBlockRoot) {
+		return nil, fmt.Errorf("bid's parent %x is invalid", bid.ParentBlockRoot)
+	}
+	parent, err := c.block(bid.ParentBlockRoot)
+	if err != nil {
+		return nil, err
 	}
 	parentEpoch := transition.ComputeEpochAtSlot(c.config, parent.Slot)
 	if slot, _ := store.Slot(bid.ParentBlockRoot); bid.Slot <= slot {

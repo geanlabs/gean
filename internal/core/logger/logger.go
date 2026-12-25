@@ -14,6 +14,7 @@ var (
 )
 
 const (
+	Chain   = "chain"
 	Gossip  = "gossip"
 	Network = "network"
 )

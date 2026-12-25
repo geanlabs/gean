@@ -6,7 +6,9 @@ import (
 	"testing"
 
 	"github.com/geanlabs/gean/internal/core/crypto/xmss"
+	"github.com/geanlabs/gean/internal/core/storage"
 	"github.com/geanlabs/gean/internal/importer"
+	"github.com/geanlabs/gean/internal/store"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
 )
@@ -32,16 +34,16 @@ func newChecker(t *testing.T) (*Checker, types.Root) {
 		Validators: make([]izar.Validator, 3), RandaoMixes: make([][32]byte, c.EpochsPerHistoricalVector),
 		AttestingSets: []izar.AttestingSet{{Core: []types.ValidatorIndex{0, 1}}}, PTCWindow: window,
 	}
-	block := &izar.BeaconBlock{}
-	if block.StateRoot, err = c.SSZ().HashTreeRoot(anchor); err != nil {
+	block := &izar.SignedBeaconBlock{}
+	if block.Message.StateRoot, err = c.SSZ().HashTreeRoot(anchor); err != nil {
 		t.Fatal(err)
 	}
-	root, err := c.SSZ().HashTreeRoot(block)
+	root, err := c.SSZ().HashTreeRoot(&block.Message)
 	if err != nil {
 		t.Fatal(err)
 	}
 	anySignature := func(xmss.PublicKey, xmss.Message, xmss.Signature) error { return nil }
-	chain, err := importer.New(c, block, anchor, anySignature)
+	chain, err := importer.New(c, store.New(c, storage.NewInMemoryBackend()), block, anchor, anySignature)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +80,7 @@ func TestPruneKeepsWhatStillCounts(t *testing.T) {
 	if err := c.chain.OnTick(uint64(slot) * c.config.SlotDurationMs); err != nil {
 		t.Fatal(err)
 	}
-	last := c.chain.State(c.chain.ForkChoice().Finalized().Root).LatestExecutionPayloadBid.ParentBlockHash
+	last := c.chain.RecentState(c.chain.ForkChoice().Finalized().Root).LatestExecutionPayloadBid.ParentBlockHash
 	c.payloads[last] = knownPayload{}
 	for _, s := range []types.Slot{slot, slot - 1, slot - 20} {
 		c.payloadAttestations[slotVote{slot: s}] = true
