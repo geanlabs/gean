@@ -14,9 +14,10 @@ import (
 
 // supported is what gean runs. A case with no handler here skips as not implemented.
 var supported = registry{
-	forks: []string{"izar"},
+	forks: []string{"heze", "izar"},
 	handlers: map[string]func(*testing.T, Case){
 		"ssz_static": sszStatic,
+		"fork":       upgrade,
 		"epoch_processing/justification_and_finalization": processing(
 			transition.ProcessJustificationAndFinalization),
 		"epoch_processing/inactivity_updates":    processing(transition.ProcessInactivityUpdates),
@@ -85,8 +86,7 @@ var supported = registry{
 		"rewards":  rewards,
 	},
 	excluded: map[string]string{
-		"fork":       "gean starts at Izar and does not run the upgrade from Heze",
-		"transition": "gean starts at Izar and does not run the upgrade from Heze",
+		"transition": "gean does not run Heze's state transition yet",
 		"networking/gossip_partial_data_column_sidecar": "gean does not take part in the partial column extension",
 	},
 }

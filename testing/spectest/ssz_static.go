@@ -19,6 +19,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
 	"github.com/geanlabs/gean/internal/types/specjson"
 )
@@ -27,7 +28,7 @@ import (
 // container to roots.yaml's root, and encodes it back to the same bytes. A case without a root, such
 // as a list over its limit, must not decode.
 func sszStatic(t *testing.T, c Case) {
-	newContainer, ok := izarContainers[c.Handler]
+	newContainer, ok := containers[c.Fork][c.Handler]
 	if !ok {
 		t.Skipf("no container %s", c.Handler)
 	}
@@ -147,7 +148,30 @@ func readRoot(path string) ([32]byte, error) {
 
 func zero[T any]() any { return new(T) }
 
-// izarContainers makes a zero value of each Izar container, by the spec's name for it.
+// containers makes a zero value of each container of a fork, by the spec's name for it.
+var containers = map[string]map[string]func() any{"heze": hezeContainers, "izar": izarContainers}
+
+// hezeContainers has those of the state.
+var hezeContainers = map[string]func() any{
+	"BeaconBlockHeader":        zero[izar.BeaconBlockHeader],
+	"BuilderPendingPayment":    zero[izar.BuilderPendingPayment],
+	"BuilderPendingWithdrawal": zero[izar.BuilderPendingWithdrawal],
+	"Checkpoint":               zero[izar.Checkpoint],
+	"ExecutionPayloadBid":      zero[izar.ExecutionPayloadBid],
+	"Fork":                     zero[izar.Fork],
+	"HistoricalSummary":        zero[izar.HistoricalSummary],
+	"PendingConsolidation":     zero[izar.PendingConsolidation],
+	"PendingDeposit":           zero[izar.PendingDeposit],
+	"PendingPartialWithdrawal": zero[izar.PendingPartialWithdrawal],
+	"Withdrawal":               zero[izar.Withdrawal],
+	"BeaconState":              zero[heze.BeaconState],
+	"Builder":                  zero[heze.Builder],
+	"BuilderPQRegistration":    zero[heze.BuilderPQRegistration],
+	"SyncCommittee":            zero[heze.SyncCommittee],
+	"Validator":                zero[heze.Validator],
+	"ValidatorPQRegistration":  zero[heze.ValidatorPQRegistration],
+}
+
 var izarContainers = map[string]func() any{
 	"Attestation":                    zero[izar.Attestation],
 	"AttestationData":                zero[izar.AttestationData],

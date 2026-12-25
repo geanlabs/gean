@@ -23,76 +23,79 @@ type Config struct {
 	ssz *dynssz.DynSsz
 
 	// The preset and config values the state transition reads, named as the spec names them.
-	SlotsPerEpoch                           uint64
-	SlotsPerHistoricalRoot                  uint64
-	EffectiveBalanceIncrement               Gwei
-	MinEpochsToInactivityPenalty            uint64
-	BaseRewardFactor                        uint64
-	InactivityPenaltyQuotientBellatrix      uint64
-	InactivityScoreBias                     uint64
-	InactivityScoreRecoveryRate             uint64
-	MaxSeedLookahead                        uint64
-	MinActivationBalance                    Gwei
-	MaxEffectiveBalanceIzar                 Gwei
-	ProportionalSlashingMultiplierBellatrix uint64
-	EpochsPerSlashingsVector                uint64
-	HysteresisQuotient                      uint64
-	HysteresisDownwardMultiplier            uint64
-	HysteresisUpwardMultiplier              uint64
-	EjectionBalance                         Gwei
-	MinValidatorWithdrawabilityDelay        uint64
-	MinPerEpochChurnLimitElectra            Gwei
-	ChurnLimitQuotientGloas                 uint64
-	EpochsPerHistoricalVector               uint64
-	MinSeedLookahead                        uint64
-	ShuffleRoundCount                       uint64
-	MaxWithdrawalsPerPayload                uint64
-	MaxValidatorsPerWithdrawalsSweep        uint64
-	MaxPendingPartialsPerWithdrawalsSweep   uint64
-	MaxBuildersPerWithdrawalsSweep          uint64
-	TargetCommitteeSize                     uint64
-	MaxCommitteesPerSlot                    uint64
-	MinAttestationInclusionDelay            uint64
-	MaxPendingDepositsPerEpoch              uint64
-	MaxPerEpochActivationChurnLimitGloas    Gwei
-	PTCSizeIzar                             uint64
-	MinDepositAmount                        Gwei
-	MinSlashingPenaltyQuotientElectra       uint64
-	WhistleblowerRewardQuotientElectra      uint64
-	PendingPartialWithdrawalsLimit          uint64
-	PendingConsolidationsLimit              uint64
-	MaxAttestationSignaturesPerBlock        uint64
-	MaxAttesterSlashingSignaturesPerBlock   uint64
-	MaxOrbitAttestationSignaturesPerBlock   uint64
-	MaxAttestationsIzar                     uint64
-	MaxAttesterSlashingsIzar                uint64
-	MaxProposerSlashings                    uint64
-	ShardCommitteePeriod                    uint64
-	MinBuilderWithdrawabilityDelay          uint64
-	ConsolidationChurnLimitQuotient         uint64
-	SlotDurationMs                          uint64
-	AttestationDueBPSGloas                  uint64
-	PayloadDueBPS                           uint64
-	PayloadAttestationDueBPS                uint64
-	ProposerReorgCutoffBPS                  uint64
-	ProposerScoreBoost                      uint64
-	ReorgHeadWeightThreshold                uint64
-	ReorgParentWeightThreshold              uint64
-	ReorgMaxEpochsSinceFinalization         uint64
-	CoreSize                                uint64
-	OrbitSize                               uint64
-	NumberOfCustodyGroups                   uint64
-	DataColumnSidecarSubnetCount            uint64
-	SamplesPerSlot                          uint64
-	CustodyRequirement                      uint64
-	ValidatorCustodyRequirement             uint64
-	BalancePerAdditionalCustodyGroup        Gwei
-	MaximumGossipClockDisparity             uint64
-	AttestationSubnetCountIzar              uint64
-	MinTransactionGas                       uint64
-	MaxRequestBlocksDeneb                   uint64
-	MaxRequestPayloads                      uint64
-	MinEpochsForDataColumnSidecarsRequests  Epoch
+	SlotsPerEpoch                             uint64
+	SlotsPerHistoricalRoot                    uint64
+	EffectiveBalanceIncrement                 Gwei
+	MinEpochsToInactivityPenalty              uint64
+	BaseRewardFactor                          uint64
+	InactivityPenaltyQuotientBellatrix        uint64
+	InactivityScoreBias                       uint64
+	InactivityScoreRecoveryRate               uint64
+	MaxSeedLookahead                          uint64
+	MinActivationBalance                      Gwei
+	MaxEffectiveBalanceElectra                Gwei
+	MaxEffectiveBalanceIzar                   Gwei
+	ProportionalSlashingMultiplierBellatrix   uint64
+	EpochsPerSlashingsVector                  uint64
+	HysteresisQuotient                        uint64
+	HysteresisDownwardMultiplier              uint64
+	HysteresisUpwardMultiplier                uint64
+	EjectionBalance                           Gwei
+	MinValidatorWithdrawabilityDelay          uint64
+	UnregisteredValidatorWithdrawabilityDelay uint64
+	MinPerEpochChurnLimitElectra              Gwei
+	ChurnLimitQuotientGloas                   uint64
+	EpochsPerHistoricalVector                 uint64
+	MinSeedLookahead                          uint64
+	ShuffleRoundCount                         uint64
+	MaxWithdrawalsPerPayload                  uint64
+	MaxValidatorsPerWithdrawalsSweep          uint64
+	MaxPendingPartialsPerWithdrawalsSweep     uint64
+	MaxBuildersPerWithdrawalsSweep            uint64
+	TargetCommitteeSize                       uint64
+	MaxCommitteesPerSlot                      uint64
+	MinAttestationInclusionDelay              uint64
+	MaxPendingDepositsPerEpoch                uint64
+	MaxPerEpochActivationChurnLimitGloas      Gwei
+	PTCSizeIzar                               uint64
+	MinDepositAmount                          Gwei
+	MinSlashingPenaltyQuotientElectra         uint64
+	WhistleblowerRewardQuotientElectra        uint64
+	PendingPartialWithdrawalsLimit            uint64
+	PendingConsolidationsLimit                uint64
+	MaxAttestationSignaturesPerBlock          uint64
+	MaxAttesterSlashingSignaturesPerBlock     uint64
+	MaxOrbitAttestationSignaturesPerBlock     uint64
+	MaxAttestationsIzar                       uint64
+	MaxAttesterSlashingsIzar                  uint64
+	MaxProposerSlashings                      uint64
+	ShardCommitteePeriod                      uint64
+	MinBuilderWithdrawabilityDelay            uint64
+	ConsolidationChurnLimitQuotient           uint64
+	SlotDurationMs                            uint64
+	AttestationDueBPSGloas                    uint64
+	PayloadDueBPS                             uint64
+	PayloadAttestationDueBPS                  uint64
+	ProposerReorgCutoffBPS                    uint64
+	ProposerScoreBoost                        uint64
+	ReorgHeadWeightThreshold                  uint64
+	ReorgParentWeightThreshold                uint64
+	ReorgMaxEpochsSinceFinalization           uint64
+	CoreSize                                  uint64
+	OrbitSize                                 uint64
+	AttestingSetEpochs                        uint64
+	NumberOfCustodyGroups                     uint64
+	DataColumnSidecarSubnetCount              uint64
+	SamplesPerSlot                            uint64
+	CustodyRequirement                        uint64
+	ValidatorCustodyRequirement               uint64
+	BalancePerAdditionalCustodyGroup          Gwei
+	MaximumGossipClockDisparity               uint64
+	AttestationSubnetCountIzar                uint64
+	MinTransactionGas                         uint64
+	MaxRequestBlocksDeneb                     uint64
+	MaxRequestPayloads                        uint64
+	MinEpochsForDataColumnSidecarsRequests    Epoch
 }
 
 type scheduledFork struct {
@@ -141,6 +144,7 @@ func ParseConfig(data []byte) (*Config, error) {
 		{"INACTIVITY_PENALTY_QUOTIENT_BELLATRIX", &c.InactivityPenaltyQuotientBellatrix},
 		{"MAX_SEED_LOOKAHEAD", &c.MaxSeedLookahead},
 		{"MIN_ACTIVATION_BALANCE", (*uint64)(&c.MinActivationBalance)},
+		{"MAX_EFFECTIVE_BALANCE_ELECTRA", (*uint64)(&c.MaxEffectiveBalanceElectra)},
 		{"MAX_EFFECTIVE_BALANCE_IZAR", (*uint64)(&c.MaxEffectiveBalanceIzar)},
 		{"PROPORTIONAL_SLASHING_MULTIPLIER_BELLATRIX", &c.ProportionalSlashingMultiplierBellatrix},
 		{"EPOCHS_PER_SLASHINGS_VECTOR", &c.EpochsPerSlashingsVector},
@@ -159,6 +163,7 @@ func ParseConfig(data []byte) (*Config, error) {
 		{"MIN_ATTESTATION_INCLUSION_DELAY", &c.MinAttestationInclusionDelay},
 		{"MAX_PENDING_DEPOSITS_PER_EPOCH", &c.MaxPendingDepositsPerEpoch},
 		{"PTC_SIZE_IZAR", &c.PTCSizeIzar},
+		{"ATTESTING_SET_EPOCHS", &c.AttestingSetEpochs},
 		{"MIN_DEPOSIT_AMOUNT", (*uint64)(&c.MinDepositAmount)},
 		{"MIN_SLASHING_PENALTY_QUOTIENT_ELECTRA", &c.MinSlashingPenaltyQuotientElectra},
 		{"WHISTLEBLOWER_REWARD_QUOTIENT_ELECTRA", &c.WhistleblowerRewardQuotientElectra},
@@ -185,6 +190,7 @@ func ParseConfig(data []byte) (*Config, error) {
 		{"INACTIVITY_SCORE_RECOVERY_RATE", &c.InactivityScoreRecoveryRate},
 		{"EJECTION_BALANCE", &c.EjectionBalance},
 		{"MIN_VALIDATOR_WITHDRAWABILITY_DELAY", &c.MinValidatorWithdrawabilityDelay},
+		{"UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY", &c.UnregisteredValidatorWithdrawabilityDelay},
 		{"MIN_PER_EPOCH_CHURN_LIMIT_ELECTRA", &c.MinPerEpochChurnLimitElectra},
 		{"CHURN_LIMIT_QUOTIENT_GLOAS", &c.ChurnLimitQuotientGloas},
 		{"MAX_PER_EPOCH_ACTIVATION_CHURN_LIMIT_GLOAS", &c.MaxPerEpochActivationChurnLimitGloas},

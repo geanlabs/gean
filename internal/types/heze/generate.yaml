@@ -1,0 +1,9 @@
+package: github.com/geanlabs/gean/internal/types/heze
+output: state_ssz.go
+types:
+  - Validator
+  - Builder
+  - SyncCommittee
+  - ValidatorPQRegistration
+  - BuilderPQRegistration
+  - BeaconState
