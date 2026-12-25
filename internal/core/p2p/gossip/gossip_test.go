@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
+	"maps"
 	"runtime"
 	"testing"
+
+	"github.com/libp2p/go-libp2p/core/peer"
 
 	"github.com/geanlabs/gean/internal/core/p2p/reqresp"
 )
@@ -120,4 +123,25 @@ func FuzzDecompress(f *testing.F) {
 	f.Fuzz(func(t *testing.T, raw []byte) {
 		_, _ = Decompress(raw)
 	})
+}
+
+func TestMesh(t *testing.T) {
+	m := new(Mesh)
+	m.Graft("a", "left before")
+	m.Join("blocks")
+	m.Join("votes")
+	for _, p := range []peer.ID{"a", "b", "c"} {
+		m.Graft(p, "blocks")
+		m.Graft(p, "votes")
+	}
+	m.Prune("a", "blocks")
+	m.OnClosedOutboundStream("b")
+	if got, want := m.Sizes(), map[string]int{"blocks": 1, "votes": 2}; !maps.Equal(got, want) {
+		t.Errorf("sizes %v, want %v", got, want)
+	}
+	m.Leave("votes")
+	m.Prune("a", "votes")
+	if got, want := m.Sizes(), map[string]int{"blocks": 1}; !maps.Equal(got, want) {
+		t.Errorf("sizes %v after leaving, want %v", got, want)
+	}
 }

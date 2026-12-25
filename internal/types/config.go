@@ -256,10 +256,17 @@ func ParseConfig(data []byte) (*Config, error) {
 	slices.SortFunc(c.blobSchedule, func(a, b BlobParameters) int {
 		return cmp.Compare(a.Epoch, b.Epoch)
 	})
-	// The spec forbids both. With an epoch twice, which entry get_blob_parameters returns would
+	most, ok := p.values["MAX_BLOB_COMMITMENTS_PER_BLOCK"].(uint64)
+	if !ok {
+		return nil, fmt.Errorf("config: preset %s has no MAX_BLOB_COMMITMENTS_PER_BLOCK", presetBase)
+	}
+	// The spec forbids all three. With an epoch twice, which entry get_blob_parameters returns would
 	// depend on sort order; an entry before Fulu would make NextForkEpoch report a digest change
 	// that compute_fork_digest does not make.
 	for i, entry := range c.blobSchedule {
+		if entry.MaxBlobsPerBlock > most {
+			return nil, fmt.Errorf("config: BLOB_SCHEDULE has %d blobs per block, more than %d", entry.MaxBlobsPerBlock, most)
+		}
 		if entry.Epoch < c.forks[Fulu].epoch {
 			return nil, fmt.Errorf("config: BLOB_SCHEDULE has epoch %d, before Fulu", entry.Epoch)
 		}

@@ -75,7 +75,7 @@ SPECS_URL := https://raw.githubusercontent.com/ethereum/consensus-specs/$(CONSEN
 # A reference test without its own config.yaml runs with its preset's default config.
 presets: ## Copy the pinned consensus-specs presets and default configs into the repo
 	@rm -rf internal/types/presets testing/spectest/configs
-	@curl --parallel --fail --silent --show-error --location --create-dirs \
+	@curl --parallel --fail --silent --show-error --location --retry 3 --create-dirs \
 		$(foreach preset,minimal mainnet,$(foreach fork,$(PRESET_FORKS), \
 			--output internal/types/presets/$(preset)/$(fork).yaml $(SPECS_URL)/presets/$(preset)/$(fork).yaml) \
 			--output testing/spectest/configs/$(preset).yaml $(SPECS_URL)/configs/$(preset).yaml)

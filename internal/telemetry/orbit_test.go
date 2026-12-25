@@ -26,6 +26,7 @@ func TestProposals(t *testing.T) {
 		Eligible: transition.SignatureCounts{Core: 5, Orbit: 3}, Selected: transition.SignatureCounts{Core: 4, Orbit: 2}, Slashings: 2, Limit: 6,
 	}
 	r.Proposed(&Proposal{Slot: 1, Selected: at, Started: at, Finished: at, Packed: packed}, types.Root{1}, nil)
+	packed.Cut = true
 	r.Proposed(&Proposal{Slot: 2, Selected: at, Started: at, Finished: at, Packed: packed}, types.Root{}, errTest)
 	r.Proposed(&Proposal{Slot: 3, Selected: at, Started: at, Finished: at, PackErr: errTest}, types.Root{}, errTest)
 	r.Proposed(&Proposal{Slot: 4, Selected: at}, types.Root{}, context.Canceled)
@@ -45,6 +46,9 @@ func TestProposals(t *testing.T) {
 		if records[i].At("data.outcome") != want.outcome || records[i].At("data.packing.outcome") != want.packing || core != want.core {
 			t.Errorf("record %v, want %+v", records[i], want)
 		}
+	}
+	if all, cut := records[0].At("data.packing.eligible.scope"), records[1].At("data.packing.eligible.scope"); all != "snapshot" || cut != "examined" {
+		t.Errorf("eligible votes are of %v and %v, want snapshot and examined", all, cut)
 	}
 	if len(c.Records(eventOrbitContext)) != 1 {
 		t.Errorf("%d contexts, want one for the fork", len(c.Records(eventOrbitContext)))
@@ -92,7 +96,8 @@ func TestDuties(t *testing.T) {
 	r.ProposalEnded(1, types.Root{1}, Publishing, nil)
 	r.ProposalEnded(2, types.Root{}, Construction, context.DeadlineExceeded)
 	r.ProposalEnded(3, types.Root{}, Signing, errTest)
-	r.ProposalEnded(4, types.Root{4}, Publishing, context.DeadlineExceeded)
+	r.ProposalEnded(4, types.Root{4}, Unconfirmed, context.DeadlineExceeded)
+	r.ProposalEnded(5, types.Root{5}, Publishing, errTest)
 	r.ProposalEnded(7, types.Root{}, Construction, errTest) // It is not a duty any more.
 	r.Scheduled(8, 1, nil)
 	r.Scheduled(8, 1, proposers{9: 1})
@@ -105,8 +110,8 @@ func TestDuties(t *testing.T) {
 	}
 	want := map[[2]any][2]any{
 		{int64(1), int64(1)}: {"published", "none"}, {int64(2), int64(2)}: {"missed_deadline", "deadline"},
-		{int64(3), int64(3)}: {"failed", "signing"}, {int64(4), int64(4)}: {"failed", "publication"},
-		{int64(5), int64(5)}: {"unknown", "none"}, {int64(6), int64(6)}: {"cancelled", "reorg"},
+		{int64(3), int64(3)}: {"failed", "signing"}, {int64(4), int64(4)}: {"unknown", "none"},
+		{int64(5), int64(5)}: {"failed", "publication"}, {int64(6), int64(6)}: {"cancelled", "reorg"},
 		{int64(6), int64(60)}: {"cancelled", "shutdown"}, {int64(7), int64(7)}: {"cancelled", "reorg"}, {int64(9), int64(1)}: {"cancelled", "shutdown"},
 	}
 	for key, value := range want {

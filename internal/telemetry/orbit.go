@@ -55,7 +55,7 @@ func (r *Recorder) emitOrbit(event string, slot types.Slot, at time.Time, data f
 		now := time.Now()
 		hooks := orbitHooks{
 			Duty: hook{"not_applicable", "The validator client has the duties."},
-			Packing: available("transition.Pack, called by chain.Produce for each block that the API is asked for, once its parent and proposer are known. Votes that are valid on the parent and earn a reward count as eligible, all of the snapshot. " +
+			Packing: available("transition.Pack, called by chain.Produce for each block that the API is asked for, once its parent and proposer are known. Votes that are valid on the parent and earn a reward count as eligible: all of the snapshot, or those examined before the block was full. " +
 				"The snapshot is copied before the parent's state is prepared and the payload is waited for. The space for attester slashings is what those chosen take. If the block with its operations turns out invalid, one without is built, which the counts do not show."),
 			Verification: available("importer.PendingBlock.Transition, for each block that is imported from any source and has passed the checks before it. The attestations' signatures are verified after all else but the import, in parallel on threads of their own. The cache has the good signatures of gossip, of the blocks that this node made and of those that it imported, by the hash of key, message and signature. Its lookups are part of the interval. A failure stops the rest."),
 		}
@@ -166,9 +166,13 @@ func (r *Recorder) Proposed(p *Proposal, root types.Root, err error) {
 			eligibleCounts{"not_exposed", signatureCounts{notExposed, notExposed}}, none, slashingBudget{notExposed, notExposed}, notExposed,
 		}
 	default:
+		scope := "snapshot"
+		if pack.Cut {
+			scope = "examined"
+		}
 		record.Packing = packingRecord{
 			r.point(p.Selected), r.point(p.Started), r.point(p.Finished), "completed",
-			eligibleCounts{"snapshot", signatureCounts{pack.Eligible.Core, pack.Eligible.Orbit}},
+			eligibleCounts{scope, signatureCounts{pack.Eligible.Core, pack.Eligible.Orbit}},
 			signatureCounts{pack.Selected.Core, pack.Selected.Orbit}, slashingBudget{pack.Slashings, pack.Slashings}, pack.Limit,
 		}
 	}
@@ -324,6 +328,8 @@ const (
 	Construction Step = "construction"
 	Signing      Step = "signing"
 	Publishing   Step = "publication"
+	// Unconfirmed is of a block that was sent to the node, which did not say what became of it.
+	Unconfirmed Step = "unconfirmed"
 )
 
 // ProposalEnded records what became of the proposal of a slot: without an error the block was published, and otherwise
@@ -340,14 +346,16 @@ func (r *Recorder) ProposalEnded(slot types.Slot, root types.Root, step Step, er
 		switch {
 		case err == nil:
 			record.Published = notExposed
+		case step == Unconfirmed:
+			record.Outcome, record.Reason = "unknown", "none"
 		case errors.Is(err, context.Canceled):
 			record.Outcome, record.Reason = "cancelled", "shutdown"
-		case errors.Is(err, context.DeadlineExceeded) && step != Publishing:
+		case errors.Is(err, context.DeadlineExceeded):
 			record.Outcome, record.Reason, record.Deadline = "missed_deadline", "deadline", r.startOf(slot+1)
 		default:
 			record.Outcome, record.Reason = "failed", string(step)
 		}
-		if step == Publishing {
+		if step == Publishing || step == Unconfirmed {
 			// The node may have got it.
 			record.Published, record.Publication = notExposed, notExposed
 		}

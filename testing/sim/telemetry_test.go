@@ -33,7 +33,13 @@ func TestTelemetry(t *testing.T) {
 	waitForMetric(t, a.MetricsAddress, "beacon_head_slot 0")
 	stopB := start(t, b)
 	waitForMetric(t, a.MetricsAddress, "libp2p_peers 1")
-	time.Sleep(3 * time.Second) // For gossipsub's mesh.
+	topics := []string{"beacon_block", "execution_payload"}
+	for subnet := range chain.Config.AttestationSubnetCountIzar {
+		topics = append(topics, fmt.Sprintf("beacon_attestation_%d", subnet))
+	}
+	for _, topic := range topics {
+		waitForMetric(t, a.MetricsAddress, fmt.Sprintf("gean_gossip_mesh_peers{topic=%q} 1", topic))
+	}
 
 	post := func(path string, headers map[string]string, container any) {
 		t.Helper()
@@ -83,7 +89,12 @@ func TestTelemetry(t *testing.T) {
 	if len(contexts) != 4 || contexts[0]["process_id"] == contexts[3]["process_id"] {
 		t.Fatalf("contexts %v", contexts)
 	}
-	sender := contexts[0]["process_id"]
+	var sender any
+	for _, record := range c.Records("eth.cl.object_publication") {
+		if record.At("data.role") == "api_submission" {
+			sender = record["process_id"]
+		}
+	}
 	// The records of a process about the object of a kind and slot.
 	of := func(event, kind string, slot int, ours bool) (found []testcollector.Record) {
 		for _, record := range c.Records(event) {
@@ -98,7 +109,7 @@ func TestTelemetry(t *testing.T) {
 		t.Errorf("%d votes were sent and %d came, want %d", len(sentVotes), len(gotVotes), len(votes))
 	}
 	// Each node is in the subnets of the digest of today, which is that of the next epoch too.
-	if changes := c.Records("eth.cl.attestation_subscription"); len(changes) != 2*(1+int(chain.Config.AttestationSubnetCountIzar)) { //nolint:gosec // It is small.
+	if changes := c.Records("eth.cl.attestation_subscription"); len(changes) != 2*int(chain.Config.AttestationSubnetCountIzar) { //nolint:gosec // It is small.
 		t.Errorf("%d records of subscriptions", len(changes))
 	}
 	receipts := map[any]testcollector.Record{}

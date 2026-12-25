@@ -86,12 +86,15 @@ func isEligibleForActivation(s *izar.BeaconState, v *izar.Validator) bool {
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#get_total_balance
-func getTotalBalance(c *types.Config, s *izar.BeaconState, indices []types.ValidatorIndex) types.Gwei {
+func getTotalBalance(c *types.Config, s *izar.BeaconState, indices []types.ValidatorIndex) (types.Gwei, error) {
 	var total types.Gwei
 	for _, index := range indices {
-		total += s.Validators[index].EffectiveBalance
+		var err error
+		if total, err = checkedAdd(total, s.Validators[index].EffectiveBalance, "total balance"); err != nil {
+			return 0, err
+		}
 	}
-	return max(c.EffectiveBalanceIncrement, total)
+	return max(c.EffectiveBalanceIncrement, total), nil
 }
 
 // getTotalActiveBalance is the balance of the current epoch's attesting set, which is what Izar's
@@ -104,7 +107,7 @@ func getTotalActiveBalance(c *types.Config, s *izar.BeaconState) (types.Gwei, er
 		return 0, err
 	}
 	// A sum needs no order. Every exit asks for this one, so it skips sorting the set.
-	return getTotalBalance(c, s, slices.Concat(set.Core, set.Orbit)), nil
+	return getTotalBalance(c, s, slices.Concat(set.Core, set.Orbit))
 }
 
 // getCommitteeCountPerSlot takes the size of the epoch's attesting set.
