@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/geanlabs/gean/internal/transition"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
 )
@@ -42,7 +43,7 @@ func TestGetSeedMixEpoch(t *testing.T) {
 	var input [4 + 8 + 32]byte
 	binary.LittleEndian.PutUint64(input[4:12], 1)
 	input[12] = 7 // epoch 1 reads the mix of epoch -1, entry 7
-	if got, want := getSeed(c, s, 1, domainBeaconProposer), sha256.Sum256(input[:]); got != want {
+	if got, want := transition.GetSeed(c, s.RandaoMixes, 1, domainBeaconProposer), sha256.Sum256(input[:]); got != want {
 		t.Errorf("seed %x, want %x", got, want)
 	}
 }

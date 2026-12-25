@@ -14,7 +14,7 @@ internal/core/         chain-agnostic: clock, crypto/xmss (leanVM bindings), cry
 internal/crypto/       vrf, keys, kzg
 internal/types/        config, presets, the fork table, containers and their JSON
 internal/state/        the beacon state
-internal/transition/   slot, epoch and block processing
+internal/transition/   slot, epoch and block processing: a package for each fork, and what they share
 internal/forkchoice/   fork choice
 internal/store/        the chain's tables on core/storage
 internal/execution/    the Engine API client

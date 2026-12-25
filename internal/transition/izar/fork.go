@@ -3,6 +3,7 @@ package izar
 import (
 	"slices"
 
+	"github.com/geanlabs/gean/internal/transition"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
@@ -173,7 +174,7 @@ func consolidateAtUpgrade(c *types.Config, pre *heze.BeaconState, post *izar.Bea
 	locked := map[types.ValidatorIndex]types.Gwei{}
 	for _, withdrawal := range pre.PendingPartialWithdrawals {
 		var err error
-		if locked[withdrawal.ValidatorIndex], err = checkedAdd(locked[withdrawal.ValidatorIndex], withdrawal.Amount, "balance to withdraw"); err != nil {
+		if locked[withdrawal.ValidatorIndex], err = transition.CheckedAdd(locked[withdrawal.ValidatorIndex], withdrawal.Amount, "balance to withdraw"); err != nil {
 			return err
 		}
 	}
@@ -289,7 +290,7 @@ func upgradeBuilderPayments(c *types.Config, pre *heze.BeaconState) ([]izar.Buil
 	for i := range pre.Validators {
 		if v := &pre.Validators[i]; v.ActivationEpoch <= epoch && epoch < v.ExitEpoch {
 			var err error
-			if active, err = checkedAdd(active, v.EffectiveBalance, "total active balance"); err != nil {
+			if active, err = transition.CheckedAdd(active, v.EffectiveBalance, "total active balance"); err != nil {
 				return nil, nil, err
 			}
 		}

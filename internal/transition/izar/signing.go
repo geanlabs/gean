@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/geanlabs/gean/internal/core/crypto/xmss"
+	"github.com/geanlabs/gean/internal/transition"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
 )
@@ -33,5 +34,5 @@ func SigningRoot(c *types.Config, genesisValidatorsRoot types.Root, object any) 
 	if err != nil {
 		return xmss.Message{}, err
 	}
-	return computeSigningRoot(root, computeDomain(domainType, c.ComputeForkVersion(epoch), genesisValidatorsRoot)), nil
+	return computeSigningRoot(root, transition.ComputeDomain(domainType, c.ComputeForkVersion(epoch), genesisValidatorsRoot)), nil
 }

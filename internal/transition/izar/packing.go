@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"slices"
 
+	"github.com/geanlabs/gean/internal/transition"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
 )
@@ -173,7 +174,7 @@ func packAttestations(c *types.Config, s *izar.BeaconState, all map[izar.Attesta
 		}
 		switch {
 		case delay == 1:
-		case delay <= integerSquareroot(c.SlotsPerEpoch):
+		case delay <= transition.IntegerSquareroot(c.SlotsPerEpoch):
 			g.tier = 1
 		case epoch == previous:
 			g.tier = 2
@@ -233,7 +234,7 @@ func computeAttestationFromGroup(c *types.Config, g *voteGroup, votes []*izar.Si
 	attests := map[types.ValidatorIndex]bool{}
 	for _, vote := range votes {
 		attests[vote.AttesterIndex] = true
-		setBit(attestation.CommitteeBits, uint64(vote.CommitteeIndex), true)
+		transition.SetBit(attestation.CommitteeBits, uint64(vote.CommitteeIndex), true)
 		attestation.Signature = append(attestation.Signature, vote.Signature)
 	}
 	var bits []bool
@@ -245,7 +246,7 @@ func computeAttestationFromGroup(c *types.Config, g *voteGroup, votes []*izar.Si
 	bits = append(bits, true) // This marks the end.
 	attestation.AggregationBits = make([]byte, (len(bits)+7)/8)
 	for i, set := range bits {
-		setBit(attestation.AggregationBits, uint64(i), set) //nolint:gosec // It is an index.
+		transition.SetBit(attestation.AggregationBits, uint64(i), set) //nolint:gosec // It is an index.
 	}
 	return attestation
 }

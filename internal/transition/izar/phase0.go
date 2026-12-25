@@ -4,33 +4,17 @@
 package izar
 
 import (
-	"crypto/sha256"
-	"encoding/binary"
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 
 	"github.com/geanlabs/gean/internal/state"
+	"github.com/geanlabs/gean/internal/transition"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
 )
 
 const genesisEpoch types.Epoch = 0
-
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#integer_squareroot
-func integerSquareroot(n uint64) uint64 {
-	if n == math.MaxUint64 {
-		return math.MaxUint32
-	}
-	x := n
-	y := (x + 1) / 2
-	for y < x {
-		x = y
-		y = (x + n/x) / 2
-	}
-	return x
-}
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#compute_epoch_at_slot
 func ComputeEpochAtSlot(c *types.Config, slot types.Slot) types.Epoch {
@@ -90,7 +74,7 @@ func getTotalBalance(c *types.Config, s *izar.BeaconState, indices []types.Valid
 	var total types.Gwei
 	for _, index := range indices {
 		var err error
-		if total, err = checkedAdd(total, s.Validators[index].EffectiveBalance, "total balance"); err != nil {
+		if total, err = transition.CheckedAdd(total, s.Validators[index].EffectiveBalance, "total balance"); err != nil {
 			return 0, err
 		}
 	}
@@ -127,12 +111,12 @@ func GetBeaconCommittees(c *types.Config, s *izar.BeaconState, slot types.Slot) 
 	if err != nil {
 		return nil, err
 	}
-	seed := getSeed(c, s, epoch, domainBeaconAttester)
+	seed := transition.GetSeed(c, s.RandaoMixes, epoch, domainBeaconAttester)
 	perSlot := getCommitteeCountPerSlot(c, uint64(len(indices)))
-	shuffle := newShuffler(c, uint64(len(indices)), seed)
+	shuffle := transition.NewShuffler(c, uint64(len(indices)), seed)
 	committees := make([][]types.ValidatorIndex, perSlot)
 	for i := range committees {
-		committees[i] = computeCommittee(shuffle, indices,
+		committees[i] = transition.ComputeCommittee(shuffle, indices,
 			uint64(slot)%c.SlotsPerEpoch*perSlot+uint64(i), perSlot*c.SlotsPerEpoch)
 	}
 	return committees, nil
@@ -243,93 +227,6 @@ var (
 	domainBeaconAttester = [4]byte{0x01, 0x00, 0x00, 0x00}
 )
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#get_seed
-func getSeed(c *types.Config, s *izar.BeaconState, epoch types.Epoch, domain [4]byte) [32]byte {
-	// Adding EPOCHS_PER_HISTORICAL_VECTOR keeps the subtraction from underflowing near genesis.
-	mix := GetRandaoMix(c, s, epoch+types.Epoch(c.EpochsPerHistoricalVector-c.MinSeedLookahead-1))
-	var input [4 + 8 + 32]byte
-	copy(input[:4], domain[:])
-	binary.LittleEndian.PutUint64(input[4:12], uint64(epoch))
-	copy(input[12:], mix[:])
-	return sha256.Sum256(input[:])
-}
-
-// shuffler computes shuffled indices of one list, keeping the hashes that one index shares with the
-// others. An empty list has no index to shuffle.
-type shuffler struct {
-	count  uint64
-	input  [32 + 1 + 8]byte
-	rounds []shuffleRound
-}
-
-type shuffleRound struct {
-	number byte
-	pivot  uint64
-	// sources holds the hash of each bucket of 256 positions once it is needed.
-	sources []*[32]byte
-}
-
-func newShuffler(c *types.Config, count uint64, seed [32]byte) *shuffler {
-	if count == 0 {
-		return &shuffler{}
-	}
-	s := &shuffler{count: count, rounds: make([]shuffleRound, c.ShuffleRoundCount)}
-	copy(s.input[:32], seed[:])
-	for n := range c.ShuffleRoundCount {
-		s.input[32] = byte(n)
-		hash := sha256.Sum256(s.input[:33])
-		s.rounds[n] = shuffleRound{
-			number:  byte(n),
-			pivot:   binary.LittleEndian.Uint64(hash[:8]) % count,
-			sources: make([]*[32]byte, (count+255)/256),
-		}
-	}
-	return s
-}
-
-// shuffledIndex runs the swap-or-not rounds on index alone. The spec writes it as one entry
-// of compute_shuffled_permutation, which gives the same position but shuffles every index to find
-// it. Callers pass an index below the count, as the spec asserts.
-//
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#compute_shuffled_index
-func (s *shuffler) shuffledIndex(index uint64) uint64 {
-	for i := range s.rounds {
-		round := &s.rounds[i]
-		flip := (round.pivot + s.count - index) % s.count
-		position := max(index, flip)
-		source := s.source(round, position/256)
-		if source[(position%256)/8]>>(position%8)&1 == 1 {
-			index = flip
-		}
-	}
-	return index
-}
-
-func (s *shuffler) source(round *shuffleRound, bucket uint64) *[32]byte {
-	hash := &round.sources[bucket]
-	if *hash == nil {
-		s.input[32] = round.number
-		// The hash takes the bucket as 4 bytes. Positions are below VALIDATOR_REGISTRY_LIMIT,
-		// 2**40, so the bucket fits; it is written as 8 bytes and the low 4 hashed.
-		binary.LittleEndian.PutUint64(s.input[33:], bucket)
-		sum := sha256.Sum256(s.input[:37])
-		*hash = &sum
-	}
-	return *hash
-}
-
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#compute_committee
-func computeCommittee(shuffle *shuffler, indices []types.ValidatorIndex, index, count uint64) []types.ValidatorIndex {
-	n := uint64(len(indices))
-	start := n * index / count
-	end := n * (index + 1) / count
-	committee := make([]types.ValidatorIndex, 0, end-start)
-	for i := start; i < end; i++ {
-		committee = append(committee, indices[shuffle.shuffledIndex(i)])
-	}
-	return committee
-}
-
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#block-header
 func ProcessBlockHeader(c *types.Config, s *izar.BeaconState, block *izar.BeaconBlock) error {
 	if block.Slot != s.Slot {
@@ -372,16 +269,7 @@ func getDomain(s *izar.BeaconState, domainType [4]byte, epoch types.Epoch) types
 	if epoch < s.Fork.Epoch {
 		version = s.Fork.PreviousVersion
 	}
-	return computeDomain(domainType, version, s.GenesisValidatorsRoot)
-}
-
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#compute_domain
-func computeDomain(domainType [4]byte, version types.Version, genesisValidatorsRoot types.Root) types.Domain {
-	root := types.ComputeForkDataRoot(version, genesisValidatorsRoot)
-	var domain types.Domain
-	copy(domain[:4], domainType[:])
-	copy(domain[4:], root[:28])
-	return domain
+	return transition.ComputeDomain(domainType, version, s.GenesisValidatorsRoot)
 }
 
 // ProcessSlots advances the state to slot, running epoch processing at each epoch's last slot.
