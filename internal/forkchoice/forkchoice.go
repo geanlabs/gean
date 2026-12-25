@@ -1,0 +1,1003 @@
+// Package forkchoice picks the head: LMD-GHOST over blocks and their payloads, counting the votes
+// of the core. It holds the spec's Store apart from the states, which its caller keeps.
+//
+// A block is up to three nodes. Its pending node stands for the block whatever becomes of its
+// payload; under it, the empty node stands for the chain that goes on without the payload, and the
+// full node, once the payload is verified, for the chain that builds on it.
+//
+// Weights are counted afresh for each head: one pass over the core's votes and one over the blocks
+// since finality, which costs less than keeping them up to date would take to get right.
+package forkchoice
+
+import (
+	"bytes"
+	"cmp"
+	"errors"
+	"fmt"
+	"slices"
+
+	transition "github.com/geanlabs/gean/internal/transition/izar"
+	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/izar"
+)
+
+// Why a block, attestation or payload vote is not taken. A caller may keep one that is early, or
+// that names an unknown block or payload, and try it again.
+var (
+	ErrKnownBlock     = errors.New("block is already known")
+	ErrUnknownBlock   = errors.New("unknown block")
+	ErrUnknownPayload = errors.New("payload is not verified")
+	ErrEarly          = errors.New("too early")
+)
+
+// PayloadStatus is the spec's PayloadStatus.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#new-payloadstatus
+type PayloadStatus uint8
+
+const (
+	Empty PayloadStatus = iota
+	Full
+	Pending
+)
+
+// Node is a block together with what its chain makes of its payload.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-forkchoicenode
+type Node struct {
+	Root   types.Root
+	Status PayloadStatus
+}
+
+// PayloadVote is one payload timeliness committee seat's vote.
+type PayloadVote int8
+
+const (
+	NotVoted PayloadVote = iota
+	VotedYes
+	VotedNo
+)
+
+// block is what fork choice keeps of a block and its post state.
+type block struct {
+	root          types.Root
+	slot          types.Slot
+	proposer      types.ValidatorIndex
+	parent        int           // index in Store.blocks, or -1 for the oldest block
+	parentStatus  PayloadStatus // whether the block builds on its parent's payload
+	blockHash     types.Hash32
+	justified     izar.Checkpoint
+	unrealized    izar.Checkpoint        // justified, had the block's epoch ended with it
+	committee     []types.ValidatorIndex // the attesters of the block's slot
+	attestTimely  bool                   // arrived before the attestation deadline of its slot
+	ptcTimely     bool                   // arrived before the payload attestation deadline of its slot
+	payload       bool                   // its payload is verified
+	timeliness    []PayloadVote          // by payload timeliness committee seat
+	dataAvailable []PayloadVote
+}
+
+// prunedBlock is what fork choice keeps of a block off the finalized chain that is no older than the
+// finalized one: enough to tell that the proposer of a block it still holds proposed another.
+type prunedBlock struct {
+	slot      types.Slot
+	proposer  types.ValidatorIndex
+	ptcTimely bool
+}
+
+// message is a validator's latest message. A zero message is none.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-latestmessage
+type message struct {
+	voted          bool
+	payloadPresent bool
+	slot           types.Slot
+	block          int // index in Store.blocks, or -1 for a block since pruned
+}
+
+// voter is a core member of the justified state, whose votes count.
+type voter struct {
+	index   types.ValidatorIndex
+	balance types.Gwei
+	slashed bool
+}
+
+// Store is fork choice's view of the chain. It is not safe for concurrent use.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-store
+type Store struct {
+	config *types.Config
+	// checkpointState returns the state at a checkpoint, which fork choice asks for only when that
+	// checkpoint becomes the justified one.
+	checkpointState func(izar.Checkpoint) (*izar.BeaconState, error)
+
+	genesisTimeMs uint64
+	timeMs        uint64
+
+	justified           izar.Checkpoint
+	finalized           izar.Checkpoint
+	unrealizedJustified izar.Checkpoint
+	unrealizedFinalized izar.Checkpoint
+
+	voters        []voter // sorted by index
+	votersTotal   types.Gwei
+	proposerBoost types.Root
+
+	// blocks holds a block after its parent, so one pass from the last to the first adds up
+	// subtrees.
+	blocks       []block
+	indices      map[types.Root]int
+	pruned       []prunedBlock
+	messages     []message // by validator
+	equivocating map[types.ValidatorIndex]bool
+}
+
+// New returns the store that starts from an anchor block and its post state.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/fork-choice.md#modified-get_forkchoice_store
+func New(c *types.Config, anchorRoot types.Root, anchor *izar.BeaconBlock, state *izar.BeaconState,
+	checkpointState func(izar.Checkpoint) (*izar.BeaconState, error)) (*Store, error) {
+	checkpoint := izar.Checkpoint{Epoch: transition.ComputeEpochAtSlot(c, state.Slot), Root: anchorRoot}
+	committee, err := slotCommittee(c, state, anchor.Slot)
+	if err != nil {
+		return nil, err
+	}
+	s := &Store{
+		config:              c,
+		checkpointState:     checkpointState,
+		genesisTimeMs:       state.GenesisTime * 1000,
+		justified:           checkpoint,
+		finalized:           checkpoint,
+		unrealizedJustified: checkpoint,
+		unrealizedFinalized: checkpoint,
+		blocks: []block{{
+			root:          anchorRoot,
+			slot:          anchor.Slot,
+			proposer:      anchor.ProposerIndex,
+			parent:        -1,
+			blockHash:     anchor.Body.SignedExecutionPayloadBid.Message.BlockHash,
+			justified:     state.CurrentJustifiedCheckpoint,
+			unrealized:    checkpoint,
+			committee:     committee,
+			attestTimely:  true,
+			ptcTimely:     true,
+			timeliness:    make([]PayloadVote, c.PTCSizeIzar),
+			dataAvailable: make([]PayloadVote, c.PTCSizeIzar),
+		}},
+		indices:      map[types.Root]int{anchorRoot: 0},
+		equivocating: map[types.ValidatorIndex]bool{},
+	}
+	s.timeMs = s.slotStartMs(state.Slot)
+	return s, s.setVoters(state)
+}
+
+// slotCommittee returns every attester of slot, which must be in the state's epoch.
+func slotCommittee(c *types.Config, state *izar.BeaconState, slot types.Slot) ([]types.ValidatorIndex, error) {
+	committees, err := transition.GetBeaconCommittees(c, state, slot)
+	if err != nil {
+		return nil, err
+	}
+	return slices.Concat(committees...), nil
+}
+
+// setVoters takes the validators whose votes count from the justified state.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/fork-choice.md#new-get_fork_choice_indices
+func (s *Store) setVoters(state *izar.BeaconState) error {
+	set, err := transition.GetAttestingSet(state, transition.ComputeEpochAtSlot(s.config, state.Slot))
+	if err != nil {
+		return err
+	}
+	voters := make([]voter, 0, len(set.Core))
+	total := types.Gwei(0)
+	for _, index := range set.Core {
+		v := &state.Validators[index]
+		voters = append(voters, voter{index: index, balance: v.EffectiveBalance, slashed: v.Slashed})
+		if !v.Slashed {
+			total += v.EffectiveBalance
+		}
+	}
+	slices.SortFunc(voters, func(a, b voter) int { return cmp.Compare(a.index, b.index) })
+	s.voters, s.votersTotal = voters, max(total, s.config.EffectiveBalanceIncrement)
+	return nil
+}
+
+// Justified returns the justified checkpoint.
+func (s *Store) Justified() izar.Checkpoint { return s.justified }
+
+// Finalized returns the finalized checkpoint.
+func (s *Store) Finalized() izar.Checkpoint { return s.finalized }
+
+// ProposerBoostRoot returns the block that holds the proposer boost, or the zero root.
+func (s *Store) ProposerBoostRoot() types.Root { return s.proposerBoost }
+
+// TimeMs returns the Unix time of the last tick in milliseconds.
+func (s *Store) TimeMs() uint64 { return s.timeMs }
+
+// Contains reports whether fork choice holds the block.
+func (s *Store) Contains(root types.Root) bool {
+	_, ok := s.indices[root]
+	return ok
+}
+
+// Slot returns the slot of a block that fork choice holds.
+func (s *Store) Slot(root types.Root) (types.Slot, bool) {
+	i, ok := s.indices[root]
+	if !ok {
+		return 0, false
+	}
+	return s.blocks[i].slot, true
+}
+
+// PayloadVerified reports whether the block's payload is verified.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#new-is_payload_verified
+func (s *Store) PayloadVerified(root types.Root) bool {
+	i, ok := s.indices[root]
+	return ok && s.blocks[i].payload
+}
+
+// PayloadVotes returns the block's payload timeliness and data availability votes by seat.
+func (s *Store) PayloadVotes(root types.Root) (timeliness, dataAvailable []PayloadVote) {
+	i, ok := s.indices[root]
+	if !ok {
+		return nil, nil
+	}
+	return slices.Clone(s.blocks[i].timeliness), slices.Clone(s.blocks[i].dataAvailable)
+}
+
+func (s *Store) slotStartMs(slot types.Slot) uint64 {
+	return s.genesisTimeMs + uint64(slot)*s.config.SlotDurationMs
+}
+
+// CurrentSlot returns the slot of the last tick.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fork-choice.md#get_current_slot
+func (s *Store) CurrentSlot() types.Slot {
+	return types.Slot((s.timeMs - s.genesisTimeMs) / s.config.SlotDurationMs)
+}
+
+func (s *Store) currentEpoch() types.Epoch {
+	return transition.ComputeEpochAtSlot(s.config, s.CurrentSlot())
+}
+
+// OnTick moves the store's time forward, through the start of every slot it passes. A time before
+// the last tick's changes nothing.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fork-choice.md#on_tick
+func (s *Store) OnTick(timeMs uint64) error {
+	for timeMs > s.timeMs {
+		next := s.CurrentSlot() + 1
+		start := s.slotStartMs(next)
+		if timeMs < start {
+			s.timeMs = timeMs
+			return nil
+		}
+		// This comes first, so that a tick that fails is tried again whole.
+		if uint64(next)%s.config.SlotsPerEpoch == 0 {
+			if err := s.updateCheckpoints(s.unrealizedJustified, s.unrealizedFinalized); err != nil {
+				return err
+			}
+		}
+		s.timeMs = start
+		s.proposerBoost = types.Root{}
+	}
+	return nil
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fork-choice.md#update_checkpoints
+func (s *Store) updateCheckpoints(justified, finalized izar.Checkpoint) error {
+	if justified.Epoch > s.justified.Epoch {
+		state, err := s.checkpointState(justified)
+		if err != nil {
+			return fmt.Errorf("justified state: %w", err)
+		}
+		if err := s.setVoters(state); err != nil {
+			return err
+		}
+		s.justified = justified
+	}
+	if finalized.Epoch > s.finalized.Epoch {
+		s.finalized = finalized
+	}
+	return nil
+}
+
+// ancestor returns the node that block i's chain has at slot: the block itself if it is no later,
+// with the status given for it.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-get_ancestor
+func (s *Store) ancestor(i int, status PayloadStatus, slot types.Slot) (int, PayloadStatus) {
+	for s.blocks[i].slot > slot && s.blocks[i].parent >= 0 {
+		i, status = s.blocks[i].parent, s.blocks[i].parentStatus
+	}
+	return i, status
+}
+
+// checkpointBlock returns the block of i's chain at the start of epoch.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-get_checkpoint_block
+func (s *Store) checkpointBlock(i int, epoch types.Epoch) types.Root {
+	at, _ := s.ancestor(i, Pending, transition.ComputeStartSlotAtEpoch(s.config, epoch))
+	return s.blocks[at].root
+}
+
+// CheckpointRoot returns the root that a vote for the block has as its target in epoch.
+func (s *Store) CheckpointRoot(root types.Root, epoch types.Epoch) (types.Root, error) {
+	i, ok := s.indices[root]
+	if !ok {
+		return types.Root{}, fmt.Errorf("%w %x", ErrUnknownBlock, root)
+	}
+	return s.checkpointBlock(i, epoch), nil
+}
+
+// CouldBeCheckpoint reports whether a chain that fork choice holds, or one that builds on its tips,
+// has the checkpoint's block at the start of its epoch.
+func (s *Store) CouldBeCheckpoint(checkpoint izar.Checkpoint) bool {
+	at, ok := s.indices[checkpoint.Root]
+	start := transition.ComputeStartSlotAtEpoch(s.config, checkpoint.Epoch)
+	if !ok || s.blocks[at].slot > start {
+		return false
+	}
+	leaf := true
+	for i := at + 1; i < len(s.blocks); i++ {
+		if s.blocks[i].parent != at {
+			continue
+		}
+		if s.blocks[i].slot > start {
+			return true
+		}
+		leaf = false
+	}
+	return leaf || s.blocks[at].slot == start
+}
+
+// parentStatus returns whether b builds on its parent's payload.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#new-get_parent_payload_status
+func parentStatus(parent *block, b *izar.BeaconBlock) PayloadStatus {
+	if b.Body.SignedExecutionPayloadBid.Message.ParentBlockHash == parent.blockHash {
+		return Full
+	}
+	return Empty
+}
+
+// CheckBlock makes on_block's checks that come before the state transition.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/fork-choice.md#modified-on_block
+func (s *Store) CheckBlock(root types.Root, b *izar.BeaconBlock) error {
+	if s.Contains(root) {
+		return ErrKnownBlock
+	}
+	parent, ok := s.indices[b.ParentRoot]
+	if !ok {
+		return fmt.Errorf("parent: %w %x", ErrUnknownBlock, b.ParentRoot)
+	}
+	if parentStatus(&s.blocks[parent], b) == Full && !s.blocks[parent].payload {
+		return fmt.Errorf("parent's %w", ErrUnknownPayload)
+	}
+	if current := s.CurrentSlot(); b.Slot > current {
+		return fmt.Errorf("%w: block of slot %d at slot %d", ErrEarly, b.Slot, current)
+	}
+	if b.Slot <= transition.ComputeStartSlotAtEpoch(s.config, s.finalized.Epoch) {
+		return fmt.Errorf("block slot %d is finalized", b.Slot)
+	}
+	if s.checkpointBlock(parent, s.finalized.Epoch) != s.finalized.Root {
+		return errors.New("block does not descend from the finalized block")
+	}
+	return nil
+}
+
+// AddBlock adds a block that CheckBlock accepted, with its post state.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/fork-choice.md#modified-on_block
+func (s *Store) AddBlock(root types.Root, b *izar.BeaconBlock, state *izar.BeaconState) error {
+	if err := s.CheckBlock(root, b); err != nil {
+		return err
+	}
+	committee, err := slotCommittee(s.config, state, b.Slot)
+	if err != nil {
+		return err
+	}
+	// The justification fields are all this changes, and none is shared through a slice.
+	pulledUp := *state
+	if err := transition.ProcessJustificationAndFinalization(s.config, &pulledUp); err != nil {
+		return err
+	}
+	head := s.Head()
+	// The checkpoints come before the block, so that a block that fails here is not held. Nothing
+	// below reads them.
+	if err := s.updateCheckpoints(state.CurrentJustifiedCheckpoint, state.FinalizedCheckpoint); err != nil {
+		return err
+	}
+	if err := s.pullUp(b.Slot, &pulledUp); err != nil {
+		return err
+	}
+
+	parent := s.indices[b.ParentRoot]
+	attestTimely, ptcTimely := s.blockTimeliness(b.Slot)
+	index := len(s.blocks)
+	s.blocks = append(s.blocks, block{
+		root:          root,
+		slot:          b.Slot,
+		proposer:      b.ProposerIndex,
+		parent:        parent,
+		parentStatus:  parentStatus(&s.blocks[parent], b),
+		blockHash:     b.Body.SignedExecutionPayloadBid.Message.BlockHash,
+		justified:     state.CurrentJustifiedCheckpoint,
+		unrealized:    pulledUp.CurrentJustifiedCheckpoint,
+		committee:     committee,
+		attestTimely:  attestTimely,
+		ptcTimely:     ptcTimely,
+		timeliness:    make([]PayloadVote, s.config.PTCSizeIzar),
+		dataAvailable: make([]PayloadVote, s.config.PTCSizeIzar),
+	})
+	s.indices[root] = index
+	s.updateProposerBoost(s.indices[head.Root], index)
+	return nil
+}
+
+// pullUp takes the checkpoints a block would justify and finalize if its epoch ended with it: at
+// once for a block of an earlier epoch, and for others when the epoch ends.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fork-choice.md#compute_pulled_up_tip
+func (s *Store) pullUp(slot types.Slot, pulledUp *izar.BeaconState) error {
+	justified, finalized := pulledUp.CurrentJustifiedCheckpoint, pulledUp.FinalizedCheckpoint
+	if justified.Epoch > s.unrealizedJustified.Epoch {
+		s.unrealizedJustified = justified
+	}
+	if finalized.Epoch > s.unrealizedFinalized.Epoch {
+		s.unrealizedFinalized = finalized
+	}
+	if transition.ComputeEpochAtSlot(s.config, slot) < s.currentEpoch() {
+		return s.updateCheckpoints(justified, finalized)
+	}
+	return nil
+}
+
+// dueMs returns a deadline given in basis points of a slot, in milliseconds from the slot's start.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fork-choice.md#get_slot_component_duration_ms
+func (s *Store) dueMs(basisPoints uint64) uint64 {
+	const all = 10_000
+	return (basisPoints*s.config.SlotDurationMs + all/2) / all
+}
+
+func (s *Store) timeIntoSlotMs() uint64 { return s.timeMs - s.slotStartMs(s.CurrentSlot()) }
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-record_block_timeliness
+func (s *Store) blockTimeliness(slot types.Slot) (attestation, ptc bool) {
+	into, current := s.timeIntoSlotMs(), s.CurrentSlot() == slot
+	return current && into < s.dueMs(s.config.AttestationDueBPSGloas),
+		current && into < s.dueMs(s.config.PayloadAttestationDueBPS)
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-update_proposer_boost_root
+func (s *Store) updateProposerBoost(head, index int) {
+	if s.proposerBoost != (types.Root{}) || !s.blocks[index].attestTimely {
+		return
+	}
+	slot := transition.ComputeShufflingDependentSlot(s.config, s.currentEpoch())
+	headDependent, _ := s.ancestor(head, Pending, slot)
+	blockDependent, _ := s.ancestor(index, Pending, slot)
+	if headDependent == blockDependent {
+		s.proposerBoost = s.blocks[index].root
+	}
+}
+
+// OnPayload records that the block's payload is verified and its data available.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#new-on_execution_payload_envelope
+func (s *Store) OnPayload(root types.Root) error {
+	i, ok := s.indices[root]
+	if !ok {
+		return fmt.Errorf("%w %x", ErrUnknownBlock, root)
+	}
+	s.blocks[i].payload = true
+	return nil
+}
+
+// OnPayloadVote records a payload timeliness committee member's vote, already verified, at each
+// seat it holds.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/fork-choice.md#modified-on_payload_attestation_message
+func (s *Store) OnPayloadVote(data *izar.PayloadAttestationData, seats []int) error {
+	i, ok := s.indices[data.BeaconBlockRoot]
+	if !ok {
+		return fmt.Errorf("%w %x", ErrUnknownBlock, data.BeaconBlockRoot)
+	}
+	for _, seat := range seats {
+		s.blocks[i].timeliness[seat] = payloadVote(data.PayloadPresent)
+		s.blocks[i].dataAvailable[seat] = payloadVote(data.BlobDataAvailable)
+	}
+	return nil
+}
+
+func payloadVote(yes bool) PayloadVote {
+	if yes {
+		return VotedYes
+	}
+	return VotedNo
+}
+
+// CheckAttestation makes on_attestation's checks that need no state.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/fork-choice.md#modified-validate_on_attestation
+func (s *Store) CheckAttestation(data *izar.AttestationData, fromBlock bool) error {
+	target, current := data.Target, s.CurrentSlot()
+	if !fromBlock {
+		epoch := s.currentEpoch()
+		if target.Epoch > epoch {
+			return fmt.Errorf("%w: attestation target epoch %d in epoch %d", ErrEarly, target.Epoch, epoch)
+		}
+		if target.Epoch+1 < epoch {
+			return fmt.Errorf("attestation target epoch %d is before the previous epoch of %d", target.Epoch, epoch)
+		}
+	}
+	if target.Epoch != transition.ComputeEpochAtSlot(s.config, data.Slot) {
+		return fmt.Errorf("attestation of slot %d has target epoch %d", data.Slot, target.Epoch)
+	}
+	targetIndex, ok := s.indices[target.Root]
+	if !ok {
+		return fmt.Errorf("attestation target: %w %x", ErrUnknownBlock, target.Root)
+	}
+	// Pruning leaves the oldest block with no ancestor to be the target in its place.
+	if slot := s.blocks[targetIndex].slot; slot > transition.ComputeStartSlotAtEpoch(s.config, target.Epoch) {
+		return fmt.Errorf("attestation target of epoch %d has slot %d", target.Epoch, slot)
+	}
+	i, ok := s.indices[data.BeaconBlockRoot]
+	if !ok {
+		return fmt.Errorf("attestation: %w %x", ErrUnknownBlock, data.BeaconBlockRoot)
+	}
+	b := &s.blocks[i]
+	switch {
+	case b.slot > data.Slot:
+		return fmt.Errorf("attestation of slot %d for a block of slot %d", data.Slot, b.slot)
+	case data.Index > 1:
+		return fmt.Errorf("attestation index %d", data.Index)
+	case b.slot == data.Slot && data.Index != 0:
+		return errors.New("attestation of a block's own slot votes on its payload")
+	case data.Index == 1 && !b.payload:
+		return fmt.Errorf("attested block's %w", ErrUnknownPayload)
+	case target.Root != s.checkpointBlock(i, target.Epoch):
+		return errors.New("attestation target is not on the chain of its block")
+	case current <= data.Slot:
+		return fmt.Errorf("%w: attestation of slot %d at slot %d", ErrEarly, data.Slot, current)
+	}
+	return nil
+}
+
+// OnAttestation counts the votes of an attestation that CheckAttestation accepted and whose
+// signatures are verified.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-update_latest_messages
+func (s *Store) OnAttestation(data *izar.AttestationData, attesters []types.ValidatorIndex) error {
+	i, ok := s.indices[data.BeaconBlockRoot]
+	if !ok {
+		return fmt.Errorf("%w %x", ErrUnknownBlock, data.BeaconBlockRoot)
+	}
+	for _, index := range attesters {
+		if s.equivocating[index] {
+			continue
+		}
+		if known := uint64(len(s.messages)); uint64(index) >= known {
+			s.messages = append(s.messages, make([]message, uint64(index)+1-known)...)
+		}
+		if m := &s.messages[index]; !m.voted || data.Slot > m.slot {
+			*m = message{voted: true, payloadPresent: data.Index == 1, slot: data.Slot, block: i}
+		}
+	}
+	return nil
+}
+
+// OnEquivocation stops counting the votes of validators shown to have cast slashable ones.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/fork-choice.md#modified-on_attester_slashing
+func (s *Store) OnEquivocation(indices []types.ValidatorIndex) {
+	for _, index := range indices {
+		s.equivocating[index] = true
+	}
+}
+
+// weights holds the attestation score of each block's nodes, by index and status.
+type weights [][3]types.Gwei
+
+// attestationScores adds up the votes for every node.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/fork-choice.md#modified-get_attestation_score
+func (s *Store) attestationScores() weights {
+	w := make(weights, len(s.blocks))
+	for _, v := range s.voters {
+		if v.slashed || uint64(v.index) >= uint64(len(s.messages)) || s.equivocating[v.index] {
+			continue
+		}
+		m := &s.messages[v.index]
+		if !m.voted || m.block < 0 {
+			continue
+		}
+		w[m.block][s.supportedStatus(m)] += v.balance
+	}
+	for i := len(s.blocks) - 1; i >= 0; i-- {
+		w[i][Pending] += w[i][Empty] + w[i][Full]
+		if b := &s.blocks[i]; b.parent >= 0 {
+			w[b.parent][b.parentStatus] += w[i][Pending]
+		}
+	}
+	return w
+}
+
+// supportedStatus returns which of its block's nodes a vote is for. A vote of the block's own slot
+// came before the payload could be judged.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-get_supported_node
+func (s *Store) supportedStatus(m *message) PayloadStatus {
+	switch {
+	case s.blocks[m.block].slot >= m.slot:
+		return Pending
+	case m.payloadPresent:
+		return Full
+	default:
+		return Empty
+	}
+}
+
+// addProposerBoost adds the proposer's score to the boosted block and every node it builds on.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-get_weight
+func (s *Store) addProposerBoost(w weights) {
+	i, ok := s.indices[s.proposerBoost]
+	if !ok || !s.shouldApplyProposerBoost(w, i) {
+		return
+	}
+	score := s.committeeFraction(s.config.ProposerScoreBoost)
+	for status := Pending; ; {
+		w[i][Pending] += score
+		if status != Pending {
+			w[i][status] += score
+		}
+		if s.blocks[i].parent < 0 {
+			return
+		}
+		i, status = s.blocks[i].parent, s.blocks[i].parentStatus
+	}
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#new-should_apply_proposer_boost
+func (s *Store) shouldApplyProposerBoost(w weights, boosted int) bool {
+	b := &s.blocks[boosted]
+	if b.parent < 0 {
+		return true
+	}
+	parent := &s.blocks[b.parent]
+	if parent.slot+1 < b.slot || !s.isHeadWeak(w, b.parent) {
+		return true
+	}
+	for i := range s.blocks {
+		if other := &s.blocks[i]; i != b.parent && other.ptcTimely &&
+			other.proposer == parent.proposer && other.slot == parent.slot {
+			return false
+		}
+	}
+	return !slices.ContainsFunc(s.pruned, func(other prunedBlock) bool {
+		return other.ptcTimely && other.proposer == parent.proposer && other.slot == parent.slot
+	})
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/fork-choice.md#modified-calculate_committee_fraction
+func (s *Store) committeeFraction(percent uint64) types.Gwei {
+	return s.votersTotal / types.Gwei(s.config.SlotsPerEpoch) * types.Gwei(percent) / 100
+}
+
+// isHeadWeak takes the attestation scores, without proposer boost.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/fork-choice.md#modified-is_head_weak
+func (s *Store) isHeadWeak(w weights, i int) bool {
+	weight := w[i][Pending]
+	if len(s.equivocating) > 0 {
+		for _, index := range s.blocks[i].committee {
+			if s.equivocating[index] {
+				weight += s.voterBalance(index)
+			}
+		}
+	}
+	return weight < s.committeeFraction(s.config.ReorgHeadWeightThreshold)
+}
+
+// voterBalance returns the validator's balance if its votes count, and 0 otherwise.
+func (s *Store) voterBalance(index types.ValidatorIndex) types.Gwei {
+	at, ok := slices.BinarySearchFunc(s.voters, index, func(v voter, index types.ValidatorIndex) int {
+		return cmp.Compare(v.index, index)
+	})
+	if !ok {
+		return 0
+	}
+	return s.voters[at].balance
+}
+
+// viable returns, by index and status, the nodes that lead to a leaf whose checkpoints agree with
+// the store's.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fork-choice.md#filter_node_tree
+func (s *Store) viable() [][3]bool {
+	v := make([][3]bool, len(s.blocks))
+	hasChild := make([][2]bool, len(s.blocks))
+	finalized := s.onFinalized()
+	for i := len(s.blocks) - 1; i >= 0; i-- {
+		b := &s.blocks[i]
+		emptyLeaf, fullLeaf := !hasChild[i][Empty], b.payload && !hasChild[i][Full]
+		if (emptyLeaf || fullLeaf) && finalized[i] && s.currentVotingSource(i) {
+			v[i][Empty] = v[i][Empty] || emptyLeaf
+			v[i][Full] = v[i][Full] || fullLeaf
+		}
+		v[i][Pending] = v[i][Empty] || v[i][Full]
+		if b.parent >= 0 {
+			hasChild[b.parent][b.parentStatus] = true
+			v[b.parent][b.parentStatus] = v[b.parent][b.parentStatus] || v[i][Pending]
+		}
+	}
+	return v
+}
+
+// onFinalized returns, by index, whether each block's chain has the finalized checkpoint.
+func (s *Store) onFinalized() []bool {
+	on := make([]bool, len(s.blocks))
+	start := transition.ComputeStartSlotAtEpoch(s.config, s.finalized.Epoch)
+	for i := range s.blocks {
+		if b := &s.blocks[i]; s.finalized.Epoch == 0 {
+			on[i] = true
+		} else if b.slot > start && b.parent >= 0 {
+			on[i] = on[b.parent]
+		} else {
+			on[i] = b.root == s.finalized.Root
+		}
+	}
+	return on
+}
+
+// currentVotingSource reports whether the block's votes have a source recent enough to count.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fork-choice.md#filter_node_tree
+func (s *Store) currentVotingSource(i int) bool {
+	b, epoch := &s.blocks[i], s.currentEpoch()
+	source := b.justified
+	if epoch > transition.ComputeEpochAtSlot(s.config, b.slot) {
+		source = b.unrealized
+	}
+	return s.justified.Epoch == 0 || source.Epoch == s.justified.Epoch || source.Epoch+2 >= epoch
+}
+
+// Head returns the head of the chain.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-get_head
+func (s *Store) Head() Node {
+	at, ok := s.indices[s.justified.Root]
+	if !ok {
+		return Node{Root: s.justified.Root, Status: Empty}
+	}
+	viable := s.viable()
+	if !viable[at][Pending] {
+		return Node{Root: s.justified.Root, Status: Empty}
+	}
+	w := s.attestationScores()
+	s.addProposerBoost(w)
+
+	// bestChild holds the heaviest viable block built on each empty and full node.
+	bestChild := make([][2]int, len(s.blocks))
+	for i := len(s.blocks) - 1; i > 0; i-- {
+		b := &s.blocks[i]
+		if b.parent < 0 || !viable[i][Pending] {
+			continue
+		}
+		best := &bestChild[b.parent][b.parentStatus]
+		if *best == 0 || s.heavier(w, i, *best) {
+			*best = i
+		}
+	}
+	for {
+		status := s.payloadStatus(w, viable[at], at)
+		next := bestChild[at][status]
+		if next == 0 {
+			return Node{Root: s.blocks[at].root, Status: status}
+		}
+		at = next
+	}
+}
+
+func (s *Store) heavier(w weights, a, b int) bool {
+	if w[a][Pending] != w[b][Pending] {
+		return w[a][Pending] > w[b][Pending]
+	}
+	return bytes.Compare(s.blocks[a].root[:], s.blocks[b].root[:]) > 0
+}
+
+// payloadStatus chooses between a block's empty and full nodes, at least one of which is viable.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#new-get_payload_status_tiebreaker
+func (s *Store) payloadStatus(w weights, viable [3]bool, i int) PayloadStatus {
+	switch {
+	case !viable[Full]:
+		return Empty
+	case !viable[Empty]:
+		return Full
+	}
+	// The payload of the previous slot's block has no votes to go by yet.
+	if s.blocks[i].slot+1 == s.CurrentSlot() {
+		if s.shouldExtendPayload(i) {
+			return Full
+		}
+		return Empty
+	}
+	if w[i][Empty] > w[i][Full] {
+		return Empty
+	}
+	return Full
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/fork-choice.md#modified-should_extend_payload
+func (s *Store) shouldExtendPayload(i int) bool {
+	b := &s.blocks[i]
+	if !b.payload {
+		return false
+	}
+	if s.hasMargin(b.timeliness) && s.hasMargin(b.dataAvailable) &&
+		majority(b.timeliness, VotedYes) && majority(b.dataAvailable, VotedYes) {
+		return true
+	}
+	boosted, ok := s.indices[s.proposerBoost]
+	return !ok || s.blocks[boosted].parent != i || s.blocks[boosted].parentStatus == Full
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/fork-choice.md#new-has_payload_vote_margin
+func (s *Store) hasMargin(votes []PayloadVote) bool {
+	margin := count(votes, VotedYes) - count(votes, VotedNo)
+	return margin > 0 && uint64(margin) > uint64(len(votes))*s.config.ProposerScoreBoost/100
+}
+
+// majority reports whether more than half of the committee, silent members included, voted so.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#new-payload_timeliness
+func majority(votes []PayloadVote, vote PayloadVote) bool {
+	return count(votes, vote) > len(votes)/2
+}
+
+func count(votes []PayloadVote, vote PayloadVote) int {
+	n := 0
+	for _, v := range votes {
+		if v == vote {
+			n++
+		}
+	}
+	return n
+}
+
+// ShouldBuildOnFull reports whether a proposer of slot builds on the payload of the head.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#new-should_build_on_full
+func (s *Store) ShouldBuildOnFull(head Node, slot types.Slot) bool {
+	i, ok := s.indices[head.Root]
+	if !ok || head.Status != Full {
+		return false
+	}
+	b := &s.blocks[i]
+	return b.slot+1 != slot || !majority(b.timeliness, VotedNo) && !majority(b.dataAvailable, VotedNo)
+}
+
+// ProposerHead returns the node a proposer of slot builds on: the head, or its parent when the head
+// came late and drew few votes.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-get_proposer_head
+func (s *Store) ProposerHead(head Node, slot types.Slot) Node {
+	i, ok := s.indices[head.Root]
+	if !ok || s.blocks[i].parent < 0 || s.proposerBoost == head.Root {
+		return head
+	}
+	b := &s.blocks[i]
+	parent := &s.blocks[b.parent]
+	w := s.attestationScores()
+	if b.slot+1 != slot || !s.isHeadWeak(w, i) {
+		return head
+	}
+	parentNode := Node{Root: parent.root, Status: b.parentStatus}
+	if s.isProposerEquivocation(i) {
+		return parentNode
+	}
+	finalizing := uint64(transition.ComputeEpochAtSlot(s.config, slot)-s.finalized.Epoch) <=
+		s.config.ReorgMaxEpochsSinceFinalization
+	onTime := s.timeIntoSlotMs() <= s.dueMs(s.config.ProposerReorgCutoffBPS)
+	parentStrong := w[b.parent][Pending] > s.committeeFraction(s.config.ReorgParentWeightThreshold)
+	if !b.attestTimely && b.unrealized == parent.unrealized && finalizing && onTime &&
+		parent.slot+1 == b.slot && parentStrong {
+		return parentNode
+	}
+	return head
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fork-choice.md#is_proposer_equivocation
+func (s *Store) isProposerEquivocation(i int) bool {
+	for j := range s.blocks {
+		if j != i && s.blocks[j].slot == s.blocks[i].slot && s.blocks[j].proposer == s.blocks[i].proposer {
+			return true
+		}
+	}
+	return slices.ContainsFunc(s.pruned, func(other prunedBlock) bool {
+		return other.slot == s.blocks[i].slot && other.proposer == s.blocks[i].proposer
+	})
+}
+
+// Leaf is a node with nothing built on it that could become the head, with its weight.
+type Leaf struct {
+	Node
+	Weight types.Gwei
+}
+
+// ViableLeaves returns the leaves under the justified block that could become the head.
+func (s *Store) ViableLeaves() []Leaf {
+	at, ok := s.indices[s.justified.Root]
+	if !ok {
+		return nil
+	}
+	viable, w := s.viable(), s.attestationScores()
+	s.addProposerBoost(w)
+	hasChild := make([][2]bool, len(s.blocks))
+	for i := range s.blocks {
+		if b := &s.blocks[i]; b.parent >= 0 {
+			hasChild[b.parent][b.parentStatus] = true
+		}
+	}
+	var leaves []Leaf
+	for i := range s.blocks {
+		if from, _ := s.ancestor(i, Pending, s.blocks[at].slot); from != at {
+			continue
+		}
+		for _, status := range []PayloadStatus{Empty, Full} {
+			if !viable[i][status] || hasChild[i][status] {
+				continue
+			}
+			weight := w[i][status]
+			if s.blocks[i].slot+1 == s.CurrentSlot() {
+				weight = 0
+			}
+			leaves = append(leaves, Leaf{Node{s.blocks[i].root, status}, weight})
+		}
+	}
+	return leaves
+}
+
+// Prune drops every block that does not descend from the finalized block, and returns their roots.
+func (s *Store) Prune() []types.Root {
+	root, ok := s.indices[s.finalized.Root]
+	if !ok || root == 0 {
+		return nil
+	}
+	moved := make([]int, len(s.blocks))
+	var kept []block
+	var dropped []types.Root
+	oldest := s.blocks[root].slot
+	s.pruned = slices.DeleteFunc(s.pruned, func(b prunedBlock) bool { return b.slot < oldest })
+	for i := range s.blocks {
+		b := s.blocks[i]
+		switch {
+		case i == root:
+			b.parent = -1
+		case b.parent >= 0 && moved[b.parent] >= 0 && i > root:
+			b.parent = moved[b.parent]
+		default:
+			moved[i] = -1
+			delete(s.indices, b.root)
+			dropped = append(dropped, b.root)
+			if b.slot >= oldest {
+				s.pruned = append(s.pruned, prunedBlock{b.slot, b.proposer, b.ptcTimely})
+			}
+			continue
+		}
+		moved[i] = len(kept)
+		s.indices[b.root] = len(kept)
+		kept = append(kept, b)
+	}
+	s.blocks = kept
+	for i := range s.messages {
+		if m := &s.messages[i]; m.voted && m.block >= 0 {
+			m.block = moved[m.block]
+		}
+	}
+	return dropped
+}
