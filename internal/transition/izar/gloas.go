@@ -1,12 +1,11 @@
 package izar
 
 import (
-	"crypto/sha256"
-	"encoding/binary"
 	"errors"
 	"fmt"
 
 	"github.com/geanlabs/gean/internal/state"
+	"github.com/geanlabs/gean/internal/transition"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
 )
@@ -34,27 +33,8 @@ func computeExitEpochAndUpdateChurn(c *types.Config, s *izar.BeaconState, exitBa
 		exitBalanceToConsume = perEpochChurn
 	}
 
-	s.ExitBalanceToConsume, s.EarliestExitEpoch, err = consumeChurn(exitBalance, exitBalanceToConsume, perEpochChurn, earliestExitEpoch)
+	s.ExitBalanceToConsume, s.EarliestExitEpoch, err = transition.ConsumeChurn(exitBalance, exitBalanceToConsume, perEpochChurn, earliestExitEpoch)
 	return s.EarliestExitEpoch, err
-}
-
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-compute_proposer_indices
-func computeProposerIndices(c *types.Config, s *izar.BeaconState, epoch types.Epoch, seed [32]byte,
-	indices []types.ValidatorIndex) ([]types.ValidatorIndex, error) {
-	startSlot := uint64(ComputeStartSlotAtEpoch(c, epoch))
-	var input [32 + 8]byte
-	copy(input[:32], seed[:])
-	proposers := make([]types.ValidatorIndex, c.SlotsPerEpoch)
-	for i := range proposers {
-		binary.LittleEndian.PutUint64(input[32:], startSlot+uint64(i))
-		// Each slot draws with its own seed, as the spec's comprehension rebinds seed.
-		selected, err := computeBalanceWeightedSelection(c, s, indices, sha256.Sum256(input[:]), 1, true)
-		if err != nil {
-			return nil, err
-		}
-		proposers[i] = selected[0]
-	}
-	return proposers, nil
 }
 
 const (
@@ -141,7 +121,7 @@ func getBuilderBalanceAfterWithdrawals(
 	for _, w := range withdrawals {
 		if w.ValidatorIndex == validatorIndex {
 			var err error
-			if withdrawn, err = checkedAdd(withdrawn, w.Amount, "builder withdrawals"); err != nil {
+			if withdrawn, err = transition.CheckedAdd(withdrawn, w.Amount, "builder withdrawals"); err != nil {
 				return 0, err
 			}
 		}
@@ -217,7 +197,7 @@ func getExpectedWithdrawals(c *types.Config, s *izar.BeaconState) (expectedWithd
 		return expectedWithdrawals{}, err
 	}
 	// The spec counts the index up once per withdrawal, which overflows exactly when this does.
-	if _, err := checkedAdd(s.NextWithdrawalIndex, types.WithdrawalIndex(len(withdrawals)), "withdrawal index"); err != nil {
+	if _, err := transition.CheckedAdd(s.NextWithdrawalIndex, types.WithdrawalIndex(len(withdrawals)), "withdrawal index"); err != nil {
 		return expectedWithdrawals{}, err
 	}
 	return expectedWithdrawals{
@@ -267,7 +247,7 @@ func updateNextWithdrawalBuilderIndex(s *izar.BeaconState, processed uint64) err
 	if len(s.Builders) == 0 {
 		return nil
 	}
-	next, err := checkedAdd(s.NextWithdrawalBuilderIndex, types.BuilderIndex(processed), "next withdrawal builder index")
+	next, err := transition.CheckedAdd(s.NextWithdrawalBuilderIndex, types.BuilderIndex(processed), "next withdrawal builder index")
 	if err != nil {
 		return err
 	}
@@ -345,7 +325,7 @@ func getAttestationParticipationFlagIndices(c *types.Config, s *izar.BeaconState
 		}
 		payloadMatches = true
 	} else {
-		available := bit(s.ExecutionPayloadAvailability, uint64(parentSlot)%c.SlotsPerHistoricalRoot)
+		available := transition.Bit(s.ExecutionPayloadAvailability, uint64(parentSlot)%c.SlotsPerHistoricalRoot)
 		payloadMatches = (data.Index == 1) == available
 	}
 
@@ -360,7 +340,7 @@ func getAttestationParticipationFlagIndices(c *types.Config, s *izar.BeaconState
 	}
 
 	var flags types.ParticipationFlags
-	if inclusionDelay <= integerSquareroot(c.SlotsPerEpoch) {
+	if inclusionDelay <= transition.IntegerSquareroot(c.SlotsPerEpoch) {
 		flags |= 1 << TimelySourceFlagIndex
 	}
 	if isMatchingTarget {
@@ -415,7 +395,7 @@ func slashValidator(c *types.Config, s *izar.BeaconState, slashed types.Validato
 	v.Slashed = true
 	v.WithdrawableEpoch = max(v.WithdrawableEpoch, epoch+types.Epoch(c.EpochsPerSlashingsVector))
 	slashings := &s.Slashings[uint64(epoch)%c.EpochsPerSlashingsVector]
-	sum, err := checkedAdd(*slashings, v.EffectiveBalance, "slashings")
+	sum, err := transition.CheckedAdd(*slashings, v.EffectiveBalance, "slashings")
 	if err != nil {
 		return err
 	}
@@ -446,7 +426,7 @@ func processSlot(c *types.Config, h *state.Hasher, s *izar.BeaconState) error {
 	if s.BlockRoots[index], err = c.SSZ().HashTreeRoot(&s.LatestBlockHeader); err != nil {
 		return err
 	}
-	setBit(s.ExecutionPayloadAvailability, (uint64(s.Slot)+1)%c.SlotsPerHistoricalRoot, false)
+	transition.SetBit(s.ExecutionPayloadAvailability, (uint64(s.Slot)+1)%c.SlotsPerHistoricalRoot, false)
 	return nil
 }
 
@@ -468,7 +448,7 @@ func getPendingBalanceToWithdrawForBuilder(s *izar.BeaconState, index types.Buil
 	var balance types.Gwei
 	add := func(w *izar.BuilderPendingWithdrawal) (err error) {
 		if w.BuilderIndex == index {
-			balance, err = checkedAdd(balance, w.Amount, "builder's pending withdrawals")
+			balance, err = transition.CheckedAdd(balance, w.Amount, "builder's pending withdrawals")
 		}
 		return err
 	}
@@ -491,7 +471,7 @@ func CanBuilderCoverBid(c *types.Config, s *izar.BeaconState, index types.Builde
 	if err != nil {
 		return false, err
 	}
-	minBalance, err := checkedAdd(c.MinDepositAmount, pending, "builder's minimum balance")
+	minBalance, err := transition.CheckedAdd(c.MinDepositAmount, pending, "builder's minimum balance")
 	if err != nil {
 		return false, err
 	}
@@ -525,7 +505,7 @@ func VerifyProposerPreferencesSignature(c *types.Config, s *izar.BeaconState, si
 		return err
 	}
 	version := c.ComputeForkVersion(ComputeEpochAtSlot(c, signed.Message.ProposalSlot))
-	domain := computeDomain(domainProposerPreferences, version, s.GenesisValidatorsRoot)
+	domain := transition.ComputeDomain(domainProposerPreferences, version, s.GenesisValidatorsRoot)
 	return verify(s.Validators[signed.Message.ValidatorIndex].Pubkey, computeSigningRoot(root, domain), signed.Signature)
 }
 

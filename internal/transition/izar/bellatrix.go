@@ -1,6 +1,7 @@
 package izar
 
 import (
+	"github.com/geanlabs/gean/internal/transition"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
 )
@@ -24,7 +25,7 @@ func GetInactivityPenaltyDeltas(c *types.Config, s *izar.BeaconState) (rewards, 
 	denominator := c.InactivityScoreBias * c.InactivityPenaltyQuotientBellatrix
 	for _, index := range eligible {
 		if !isTarget[index] {
-			numerator, err := checkedMul(uint64(s.Validators[index].EffectiveBalance), s.InactivityScores[index],
+			numerator, err := transition.CheckedMul(uint64(s.Validators[index].EffectiveBalance), s.InactivityScores[index],
 				"inactivity penalty")
 			if err != nil {
 				return nil, nil, err

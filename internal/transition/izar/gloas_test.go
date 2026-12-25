@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/geanlabs/gean/internal/transition"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
 )
@@ -14,7 +15,7 @@ import (
 // its weight equals the threshold. No reference case draws that value.
 func TestComputeBalanceWeightedSelectionAcceptsEqualWeight(t *testing.T) {
 	const maxBalance = 8192_000_000_000
-	c := &types.Config{MaxEffectiveBalanceIzar: maxBalance}
+	c := &types.Config{}
 	s := &izar.BeaconState{Validators: []izar.Validator{
 		{EffectiveBalance: maxBalance}, {EffectiveBalance: maxBalance},
 	}}
@@ -27,7 +28,7 @@ func TestComputeBalanceWeightedSelectionAcceptsEqualWeight(t *testing.T) {
 			break
 		}
 	}
-	got, err := computeBalanceWeightedSelection(c, s, []types.ValidatorIndex{0, 1}, seed, 1, false)
+	got, err := transition.ComputeBalanceWeightedSelection(c, effectiveBalances(s), maxBalance, []types.ValidatorIndex{0, 1}, seed, 1, false)
 	if err != nil {
 		t.Fatal(err)
 	}
