@@ -177,6 +177,10 @@ func (c *Chain) importPayload(signed *izar.SignedExecutionPayloadEnvelope, done 
 	}
 	p := &payloadImport{signed: signed, request: request, done: []func(error){done}}
 	c.payloads[root] = p
+	store := c.Importer.ForkChoice()
+	if slot, _ := store.Slot(root); c.nowMs() < store.SlotStartMs(slot)+store.DueMs(c.Config.PayloadDueBPS) {
+		c.timely[root] = true
+	}
 	c.judge(root, p)
 }
 
