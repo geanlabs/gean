@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
+	"slices"
+	"sync"
 
 	"github.com/geanlabs/gean/internal/state"
 	"github.com/geanlabs/gean/internal/transition"
@@ -17,15 +19,21 @@ const genesisEpoch types.Epoch = 0
 
 const (
 	blsWithdrawalPrefix         = 0x00
+	eth1WithdrawalPrefix        = 0x01
 	compoundingWithdrawalPrefix = 0x02
 )
 
 var (
-	domainBeaconProposer = [4]byte{0x00, 0x00, 0x00, 0x00}
-	domainBeaconAttester = [4]byte{0x01, 0x00, 0x00, 0x00}
-	domainDeposit        = [4]byte{0x03, 0x00, 0x00, 0x00}
-	domainSyncCommittee  = [4]byte{0x07, 0x00, 0x00, 0x00}
-	domainPTCAttester    = [4]byte{0x0c, 0x00, 0x00, 0x00}
+	domainBeaconProposer       = [4]byte{0x00, 0x00, 0x00, 0x00}
+	domainBeaconAttester       = [4]byte{0x01, 0x00, 0x00, 0x00}
+	domainRandao               = [4]byte{0x02, 0x00, 0x00, 0x00}
+	domainDeposit              = [4]byte{0x03, 0x00, 0x00, 0x00}
+	domainVoluntaryExit        = [4]byte{0x04, 0x00, 0x00, 0x00}
+	domainSyncCommittee        = [4]byte{0x07, 0x00, 0x00, 0x00}
+	domainBLSToExecutionChange = [4]byte{0x0a, 0x00, 0x00, 0x00}
+	domainBeaconBuilder        = [4]byte{0x0b, 0x00, 0x00, 0x00}
+	domainPTCAttester          = [4]byte{0x0c, 0x00, 0x00, 0x00}
+	domainBuilderDeposit       = [4]byte{0x0e, 0x00, 0x00, 0x00}
 )
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#compute_epoch_at_slot
@@ -139,14 +147,50 @@ type committees struct {
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#get_committee_count_per_slot
-func newCommittees(c *types.Config, s *heze.BeaconState, epoch types.Epoch) *committees {
-	active := getActiveValidatorIndices(s, epoch)
-	count := uint64(len(active))
-	transition.NewShuffler(c, count, transition.GetSeed(c, s.RandaoMixes, epoch, domainBeaconAttester)).Shuffle(active)
+func newCommittees(c *types.Config, active []types.ValidatorIndex, seed [32]byte) *committees {
+	count, shuffled := uint64(len(active)), slices.Clone(active)
+	transition.NewShuffler(c, count, seed).Shuffle(shuffled)
 	return &committees{
-		config: c, shuffled: active,
+		config: c, shuffled: shuffled,
 		perSlot: max(1, min(c.MaxCommitteesPerSlot, count/c.SlotsPerEpoch/c.TargetCommitteeSize)),
 	}
+}
+
+// CommitteeCache keeps the committees of the last epochs, as to shuffle all validators for each block takes too long. It
+// is safe for concurrent use.
+type CommitteeCache struct {
+	mu     sync.Mutex
+	recent []cachedCommittees // the latest used is last
+}
+
+type cachedCommittees struct {
+	seed       [32]byte
+	active     []types.ValidatorIndex
+	committees *committees
+}
+
+// cachedEpochs has room for the previous, the current and the next epoch, and for one of another branch.
+const cachedEpochs = 4
+
+// get finds committees by what they are computed from, so states of different branches can share a cache: the seed alone
+// does not do, as a proposer's two blocks may have the same reveal but different exits.
+func (cc *CommitteeCache) get(c *types.Config, s *heze.BeaconState, epoch types.Epoch) *committees {
+	active, seed := getActiveValidatorIndices(s, epoch), transition.GetSeed(c, s.RandaoMixes, epoch, domainBeaconAttester)
+	cc.mu.Lock()
+	defer cc.mu.Unlock()
+	i := slices.IndexFunc(cc.recent, func(e cachedCommittees) bool { return e.seed == seed && slices.Equal(e.active, active) })
+	var found cachedCommittees
+	if i >= 0 {
+		found = cc.recent[i]
+		cc.recent = slices.Delete(cc.recent, i, i+1)
+	} else {
+		found = cachedCommittees{seed, active, newCommittees(c, active, seed)}
+		if len(cc.recent) == cachedEpochs {
+			cc.recent = slices.Delete(cc.recent, 0, 1)
+		}
+	}
+	cc.recent = append(cc.recent, found)
+	return found.committees
 }
 
 // get returns a committee, whose index has to be below perSlot.
@@ -227,7 +271,7 @@ func initiateValidatorExit(c *types.Config, s *heze.BeaconState, active types.Gw
 // ProcessSlots advances the state to slot, running epoch processing at each epoch's last slot.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#beacon-chain-state-transition-function
-func ProcessSlots(c *types.Config, h *state.HezeHasher, s *heze.BeaconState, slot types.Slot) error {
+func ProcessSlots(c *types.Config, h *state.HezeHasher, cache *CommitteeCache, s *heze.BeaconState, slot types.Slot) error {
 	if s.Slot >= slot {
 		return fmt.Errorf("state at slot %d cannot advance to slot %d", s.Slot, slot)
 	}
@@ -236,7 +280,7 @@ func ProcessSlots(c *types.Config, h *state.HezeHasher, s *heze.BeaconState, slo
 			return err
 		}
 		if (uint64(s.Slot)+1)%c.SlotsPerEpoch == 0 {
-			if err := processEpoch(c, s); err != nil {
+			if err := processEpoch(c, cache, s); err != nil {
 				return err
 			}
 		}
