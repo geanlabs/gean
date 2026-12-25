@@ -41,6 +41,20 @@ func Rejected(err error) bool {
 	return errors.As(err, &r)
 }
 
+// Missing is the error of a message that names a block, or the payload of one, that is not here yet. The
+// message may pass once it is.
+type Missing struct {
+	Block   types.Root
+	Payload bool
+}
+
+func (m *Missing) Error() string {
+	if m.Payload {
+		return fmt.Sprintf("payload of block %x is not verified", m.Block)
+	}
+	return fmt.Sprintf("block %x is not known", m.Block)
+}
+
 var errSeen = errors.New("not the first of its kind")
 
 type (
@@ -186,7 +200,7 @@ func (c *Checker) block(root types.Root) (*izar.BeaconState, error) {
 	}
 	s := c.chain.State(root)
 	if s == nil {
-		return nil, fmt.Errorf("block %x is not known", root)
+		return nil, &Missing{Block: root}
 	}
 	return s, nil
 }

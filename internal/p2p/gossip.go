@@ -1,0 +1,252 @@
+package p2p
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"runtime"
+	"slices"
+	"sync/atomic"
+
+	pubsub "github.com/libp2p/go-libp2p-pubsub"
+	"github.com/libp2p/go-libp2p/core/peer"
+
+	"github.com/geanlabs/gean/internal/core/clock"
+	"github.com/geanlabs/gean/internal/core/logger"
+	"github.com/geanlabs/gean/internal/core/p2p/gossip"
+	"github.com/geanlabs/gean/internal/core/p2p/host"
+	"github.com/geanlabs/gean/internal/p2p/validate"
+	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/izar"
+)
+
+// Chain is what gossip needs of the chain it is for.
+type Chain interface {
+	// Do has the goroutine that owns the chain call f, and returns when it has. An error means that f was
+	// not called and will not be.
+	Do(ctx context.Context, f func(*validate.Checker)) error
+
+	// Receive takes a message that passed every check, as a pointer to its container. The goroutine that
+	// owns the chain calls it, as it does Missing.
+	Receive(from peer.ID, message any)
+	// Missing takes a message that was ignored for lack of a block or payload.
+	Missing(from peer.ID, message any, missing *validate.Missing)
+}
+
+// Gossip joins the topics of a chain and checks what comes in on them. One goroutine at a time may call
+// Update.
+type Gossip struct {
+	config      *types.Config
+	host        *host.Host
+	genesisRoot types.Root
+	chain       Chain
+	clock       clock.Clock
+	// joined has the names of the topics it is in.
+	joined map[string]bool
+	epoch  atomic.Uint64
+	// verifying has a place for each message whose signatures are being verified: each takes a thread.
+	verifying chan struct{}
+}
+
+// NewGossip returns the gossip of the chain whose genesis validators root is genesisRoot. It joins no
+// topic before Update.
+func NewGossip(c *types.Config, h *host.Host, genesisRoot types.Root, chain Chain, clk clock.Clock) *Gossip {
+	return &Gossip{
+		config: c, host: h, genesisRoot: genesisRoot, chain: chain, clock: clk,
+		joined: map[string]bool{}, verifying: make(chan struct{}, runtime.GOMAXPROCS(0)),
+	}
+}
+
+// Update joins and leaves topics so that the node is in those of epoch, with the columns of
+// columnSubnets. It joins the topics of another fork digest an epoch before that starts, and leaves
+// those of the last one two epochs after it ended.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/p2p-interface.md#transitioning-the-gossip
+func (g *Gossip) Update(epoch types.Epoch, columnSubnets []uint64) error {
+	g.epoch.Store(uint64(epoch))
+	topics := g.topics(columnSubnets)
+	wanted := map[string]pubsub.ValidatorEx{}
+	for e := epoch - min(epoch, 2); e <= epoch+1; e++ {
+		if g.config.ForkAt(e) != types.Izar {
+			continue
+		}
+		for name, validator := range topics {
+			wanted[g.topicName(name, e)] = validator
+		}
+	}
+	var errs []error
+	for _, name := range slices.Sorted(maps.Keys(wanted)) {
+		if g.joined[name] {
+			continue
+		}
+		if err := g.host.JoinTopic(name, wanted[name]); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		g.joined[name] = true
+	}
+	for name := range g.joined {
+		if wanted[name] != nil {
+			continue
+		}
+		if err := g.host.LeaveTopic(name); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		delete(g.joined, name)
+	}
+	return errors.Join(errs...)
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/p2p-interface.md#topics-and-messages
+func (g *Gossip) topicName(name string, epoch types.Epoch) string {
+	return fmt.Sprintf("/eth2/%x/%s/ssz_snappy", g.config.ComputeForkDigest(g.genesisRoot, epoch), name)
+}
+
+const (
+	blockTopic              = "beacon_block"
+	envelopeTopic           = "execution_payload"
+	payloadAttestationTopic = "payload_attestation_message"
+	bidTopic                = "execution_payload_bid"
+	preferencesTopic        = "proposer_preferences"
+	proposerSlashingTopic   = "proposer_slashing"
+	attesterSlashingTopic   = "attester_slashing"
+)
+
+func attestationTopic(subnet uint64) string { return fmt.Sprintf("beacon_attestation_%d", subnet) }
+func columnTopic(subnet uint64) string      { return fmt.Sprintf("data_column_sidecar_%d", subnet) }
+
+// topics returns the validator of each topic to be in, by the topic's short name.
+func (g *Gossip) topics(columnSubnets []uint64) map[string]pubsub.ValidatorEx {
+	topics := map[string]pubsub.ValidatorEx{
+		blockTopic:              validator(g, (*validate.Checker).BeaconBlock),
+		envelopeTopic:           validator(g, untimed((*validate.Checker).ExecutionPayloadEnvelope)),
+		payloadAttestationTopic: validator(g, (*validate.Checker).PayloadAttestationMessage),
+		bidTopic:                validator(g, (*validate.Checker).ExecutionPayloadBid),
+		preferencesTopic:        validator(g, (*validate.Checker).ProposerPreferences),
+		proposerSlashingTopic:   validator(g, untimed((*validate.Checker).ProposerSlashing)),
+		attesterSlashingTopic:   validator(g, untimed((*validate.Checker).AttesterSlashing)),
+	}
+	for subnet := range g.config.AttestationSubnetCountIzar {
+		topics[attestationTopic(subnet)] = validator(g, onSubnet((*validate.Checker).Attestation, subnet))
+	}
+	for _, subnet := range columnSubnets {
+		topics[columnTopic(subnet)] = validator(g, onSubnet((*validate.Checker).DataColumnSidecar, subnet))
+	}
+	return topics
+}
+
+// check makes the cheap checks of a message at a Unix time in milliseconds.
+type check[T any] = func(c *validate.Checker, message *T, nowMs uint64) (*validate.Pending, error)
+
+func untimed[T any](check func(*validate.Checker, *T) (*validate.Pending, error)) check[T] {
+	return func(c *validate.Checker, message *T, _ uint64) (*validate.Pending, error) { return check(c, message) }
+}
+
+func onSubnet[T any](check func(c *validate.Checker, message *T, subnet, nowMs uint64) (*validate.Pending, error), subnet uint64) check[T] {
+	return func(c *validate.Checker, message *T, nowMs uint64) (*validate.Pending, error) {
+		return check(c, message, subnet, nowMs)
+	}
+}
+
+// validator returns the validator of a topic whose messages are of T.
+func validator[T any](g *Gossip, check check[T]) pubsub.ValidatorEx {
+	return func(ctx context.Context, from peer.ID, raw *pubsub.Message) pubsub.ValidationResult {
+		result, err := judge(ctx, g, from, raw.Data, check)
+		if result == pubsub.ValidationReject {
+			logger.Warn(logger.Gossip, "rejected a message on %s from %s: %v", raw.GetTopic(), from, err)
+		}
+		return result
+	}
+}
+
+func judge[T any](ctx context.Context, g *Gossip, from peer.ID, data []byte, check check[T]) (pubsub.ValidationResult, error) {
+	nowMs := clock.UnixMilli(g.clock)
+	encoded, err := gossip.Decompress(data)
+	if err != nil {
+		return pubsub.ValidationReject, err
+	}
+	message := new(T)
+	if err := g.config.SSZ().UnmarshalSSZ(message, encoded); err != nil {
+		return pubsub.ValidationReject, err
+	}
+
+	var pending *validate.Pending
+	var refusal error
+	if err := g.chain.Do(ctx, func(c *validate.Checker) {
+		pending, refusal = check(c, message, nowMs)
+		var missing *validate.Missing
+		if errors.As(refusal, &missing) {
+			g.chain.Missing(from, message, missing)
+		}
+	}); err != nil {
+		return pubsub.ValidationIgnore, err
+	}
+	if validate.Rejected(refusal) {
+		return pubsub.ValidationReject, refusal
+	}
+	if refusal != nil {
+		return pubsub.ValidationIgnore, refusal
+	}
+
+	select {
+	case g.verifying <- struct{}{}:
+	case <-ctx.Done():
+		return pubsub.ValidationIgnore, ctx.Err()
+	}
+	err = pending.Verify()
+	<-g.verifying
+	if err != nil {
+		return pubsub.ValidationReject, err
+	}
+
+	if err := g.chain.Do(ctx, func(*validate.Checker) {
+		if refusal = pending.Accept(); refusal == nil {
+			g.chain.Receive(from, message)
+		}
+	}); err != nil {
+		return pubsub.ValidationIgnore, err
+	}
+	if refusal != nil {
+		return pubsub.ValidationIgnore, refusal
+	}
+	return pubsub.ValidationAccept, nil
+}
+
+// Publish gossips a message that this node made, given as a pointer to its container. It is not checked
+// or received here. It goes out under the fork digest of its slot, which for the preferences of a later
+// epoch may not be today's, and a slashing under that of the epoch last given to Update.
+func (g *Gossip) Publish(ctx context.Context, message any) error {
+	epoch := types.Epoch(g.epoch.Load())
+	var name string
+	var slot types.Slot
+	switch m := message.(type) {
+	case *izar.SignedBeaconBlock:
+		name, slot = blockTopic, m.Message.Slot
+	case *izar.SignedExecutionPayloadEnvelope:
+		name, slot = envelopeTopic, envelopeSlot(m)
+	case *izar.DataColumnSidecar:
+		name, slot = columnTopic(uint64(m.Index)%g.config.DataColumnSidecarSubnetCount), m.Slot
+	case *izar.SingleAttestation:
+		name, slot = attestationTopic(0), m.Data.Slot
+	case *izar.PayloadAttestationMessage:
+		name, slot = payloadAttestationTopic, m.Data.Slot
+	case *izar.SignedExecutionPayloadBid:
+		name, slot = bidTopic, m.Message.Slot
+	case *izar.SignedProposerPreferences:
+		name, slot = preferencesTopic, m.Message.ProposalSlot
+	case *izar.ProposerSlashing:
+		name, slot = proposerSlashingTopic, types.Slot(uint64(epoch)*g.config.SlotsPerEpoch)
+	case *izar.AttesterSlashing:
+		name, slot = attesterSlashingTopic, types.Slot(uint64(epoch)*g.config.SlotsPerEpoch)
+	default:
+		return fmt.Errorf("no topic for %T", message)
+	}
+	encoded, err := g.config.SSZ().MarshalSSZ(message)
+	if err != nil {
+		return err
+	}
+	epoch = types.Epoch(uint64(slot) / g.config.SlotsPerEpoch)
+	return g.host.Publish(ctx, g.topicName(name, epoch), gossip.Compress(encoded))
+}

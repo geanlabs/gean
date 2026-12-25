@@ -1,0 +1,180 @@
+package p2p
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	pubsub "github.com/libp2p/go-libp2p-pubsub"
+	"github.com/libp2p/go-libp2p/core/peer"
+
+	"github.com/geanlabs/gean/internal/core/clock"
+	"github.com/geanlabs/gean/internal/core/p2p/gossip"
+	"github.com/geanlabs/gean/internal/p2p/validate"
+	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/izar"
+)
+
+var errStopped = errors.New("stopped")
+
+// testChain owns a chain on whatever goroutine calls it.
+type testChain struct {
+	// asked, when set, gets a value for each call of Do, which then fails.
+	asked    chan struct{}
+	received []any
+	missing  []*validate.Missing
+}
+
+func (c *testChain) Do(_ context.Context, f func(*validate.Checker)) error {
+	if c.asked != nil {
+		c.asked <- struct{}{}
+		return errStopped
+	}
+	f(&validate.Checker{})
+	return nil
+}
+
+func (c *testChain) Receive(_ peer.ID, message any) { c.received = append(c.received, message) }
+func (c *testChain) Missing(_ peer.ID, _ any, missing *validate.Missing) {
+	c.missing = append(c.missing, missing)
+}
+
+func TestJudge(t *testing.T) {
+	config := testConfig(t)
+	encoded, err := config.SSZ().MarshalSSZ(&izar.SingleAttestation{Data: izar.AttestationData{Index: 2}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := gossip.Compress(encoded)
+	fails, passes := func() error { return errStopped }, func() error { return nil }
+	answer := func(pending *validate.Pending, err error) check[izar.SingleAttestation] {
+		return func(*validate.Checker, *izar.SingleAttestation, uint64) (*validate.Pending, error) {
+			return pending, err
+		}
+	}
+	missing := &validate.Missing{Block: types.Root{1}}
+	tests := []struct {
+		name     string
+		data     []byte
+		check    check[izar.SingleAttestation]
+		want     pubsub.ValidationResult
+		received int
+		missing  int
+	}{
+		{"not snappy", []byte{0xff}, nil, pubsub.ValidationReject, 0, 0},
+		{"not an attestation", gossip.Compress([]byte("junk")), nil, pubsub.ValidationReject, 0, 0},
+		{"rejected", message, onSubnet((*validate.Checker).Attestation, 0), pubsub.ValidationReject, 0, 0},
+		{"ignored", message, answer(nil, errStopped), pubsub.ValidationIgnore, 0, 0},
+		{"block missing", message, answer(nil, missing), pubsub.ValidationIgnore, 0, 1},
+		{"bad signature", message, answer(&validate.Pending{Verify: fails, Accept: passes}, nil), pubsub.ValidationReject, 0, 0},
+		{"overtaken by another", message, answer(&validate.Pending{Verify: passes, Accept: fails}, nil), pubsub.ValidationIgnore, 0, 0},
+		{"accepted", message, answer(&validate.Pending{Verify: passes, Accept: passes}, nil), pubsub.ValidationAccept, 1, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			chain := &testChain{}
+			g := NewGossip(config, nil, genesisRoot, chain, clock.Real{})
+			got, err := judge(t.Context(), g, "peer", tt.data, tt.check)
+			if got != tt.want || (err == nil) != (tt.want == pubsub.ValidationAccept) {
+				t.Errorf("result %d, %v, want %d", got, err, tt.want)
+			}
+			if len(chain.received) != tt.received || len(chain.missing) != tt.missing {
+				t.Errorf("%d received, %d missing, want %d and %d", len(chain.received), len(chain.missing), tt.received, tt.missing)
+			}
+		})
+	}
+
+	g := NewGossip(config, nil, genesisRoot, &testChain{asked: make(chan struct{}, 1)}, clock.Real{})
+	if got, err := judge[izar.SingleAttestation](t.Context(), g, "peer", message, nil); got != pubsub.ValidationIgnore || !errors.Is(err, errStopped) {
+		t.Errorf("chain stopped: result %d, %v, want it ignored", got, err)
+	}
+}
+
+// The fork digest changes at epoch 1. Its topics are joined an epoch before, and the old ones left two
+// epochs after.
+func TestUpdateTopics(t *testing.T) {
+	config := testConfig(t)
+	_, h := connect(t, newTestNode(t, config))
+	g := NewGossip(config, h, genesisRoot, &testChain{}, clock.Real{})
+	names := func(epoch types.Epoch, columns ...uint64) (names []string) {
+		for name := range g.topics(columns) {
+			names = append(names, g.topicName(name, epoch))
+		}
+		return names
+	}
+	for _, tt := range []struct {
+		epoch   types.Epoch
+		columns []uint64
+		want    []string
+	}{
+		{0, []uint64{3, 5}, append(names(0, 3, 5), names(1, 3, 5)...)},
+		{2, []uint64{5}, append(names(0, 5), names(1, 5)...)},
+		{3, []uint64{5, 7}, names(1, 5, 7)},
+		// The old column topic can be joined again.
+		{4, []uint64{3}, names(1, 3)},
+	} {
+		if err := g.Update(tt.epoch, tt.columns); err != nil {
+			t.Fatalf("epoch %d: %v", tt.epoch, err)
+		}
+		if got := slices.Sorted(maps.Keys(g.joined)); !slices.Equal(got, slices.Sorted(slices.Values(tt.want))) {
+			t.Errorf("epoch %d: topics\n%s\nwant\n%s", tt.epoch, strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
+		}
+	}
+	if name, want := g.topicName(columnTopic(5), 0), "/data_column_sidecar_5/ssz_snappy"; !strings.HasSuffix(name, want) || !strings.HasPrefix(name, "/eth2/") || len(name) != len("/eth2/01234567")+len(want) {
+		t.Errorf("topic %q", name)
+	}
+}
+
+// Every message that a node publishes gets to its check on another node, and not to its own.
+func TestPublish(t *testing.T) {
+	config := testConfig(t)
+	hosts := newHosts(t)
+	ours, theirs := &testChain{asked: make(chan struct{}, 100)}, &testChain{asked: make(chan struct{}, 100)}
+	sender := NewGossip(config, hosts[0], genesisRoot, ours, clock.Real{})
+	receiver := NewGossip(config, hosts[1], genesisRoot, theirs, clock.Real{})
+	if err := errors.Join(sender.Update(0, nil), receiver.Update(0, []uint64{9})); err != nil {
+		t.Fatal(err)
+	}
+	// Connected only now, the hosts tell each other all of their topics at once.
+	if err := hosts[0].ConnectPeer(t.Context(), peer.AddrInfo{ID: hosts[1].PeerID(), Addrs: hosts[1].Addrs()}); err != nil {
+		t.Fatal(err)
+	}
+	for try := types.ValidatorIndex(0); len(theirs.asked) == 0; try++ {
+		if err := sender.Publish(t.Context(), &izar.SingleAttestation{AttesterIndex: try}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	for len(theirs.asked) > 0 {
+		<-theirs.asked
+	}
+
+	envelope, preferences := &izar.SignedExecutionPayloadEnvelope{}, &izar.SignedProposerPreferences{}
+	envelope.Message.Payload.SlotNumber = 1
+	preferences.Message.ProposalSlot = types.Slot(config.SlotsPerEpoch) // Under the next digest.
+	for _, message := range []any{
+		&izar.SignedBeaconBlock{}, envelope, preferences, &izar.PayloadAttestationMessage{}, &izar.SignedExecutionPayloadBid{},
+		&izar.ProposerSlashing{}, &izar.AttesterSlashing{},
+		// The sender is not in this topic.
+		&izar.DataColumnSidecar{Index: 9},
+	} {
+		if err := sender.Publish(t.Context(), message); err != nil {
+			t.Fatalf("%T: %v", message, err)
+		}
+		select {
+		case <-theirs.asked:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%T did not reach the other node", message)
+		}
+	}
+	if len(ours.asked) != 0 {
+		t.Error("the sender checked its own messages")
+	}
+	if err := sender.Publish(t.Context(), &izar.BeaconState{}); err == nil {
+		t.Error("published a state")
+	}
+}

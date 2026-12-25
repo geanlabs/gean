@@ -21,13 +21,10 @@ func (h *Host) Peers() []peer.ID {
 	return h.peerStore.AllPeers()
 }
 
-// Close shuts the host down and waits for its gossip listeners, req/resp
+// Close shuts the host down and waits for its gossip validators, req/resp
 // handlers and other goroutines to return.
 func (h *Host) Close() {
 	h.cancel()
-	for _, sub := range h.subs {
-		sub.Cancel()
-	}
 	h.enrMu.Lock()
 	if h.discovery != nil {
 		h.discovery.Close()

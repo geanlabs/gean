@@ -34,14 +34,11 @@ type Hooks struct {
 type Host struct {
 	host      libp2phost.Host
 	pubsub    *pubsub.PubSub
-	topics    map[string]*pubsub.Topic
-	subs      map[string]*pubsub.Subscription
 	ctx       context.Context
 	cancel    context.CancelFunc
 	peerStore *peers.Store
-	// deliver is set once, when the listeners start, and read again when
-	// subscriptions are re-announced.
-	deliver atomic.Pointer[Deliver]
+	topicsMu  sync.Mutex
+	topics    map[string]*joinedTopic
 	// discovery is discv5, when StartDiscovery has run. enrMu guards it and
 	// enrEntries, the entries set before it started.
 	enrMu      sync.Mutex
@@ -123,8 +120,7 @@ func New(ctx context.Context, cfg Config) (*Host, error) {
 	h := &Host{
 		host:      libp2pHost,
 		pubsub:    ps,
-		topics:    make(map[string]*pubsub.Topic),
-		subs:      make(map[string]*pubsub.Subscription),
+		topics:    make(map[string]*joinedTopic),
 		ctx:       ctx,
 		cancel:    cancel,
 		peerStore: peers.NewStore(),
