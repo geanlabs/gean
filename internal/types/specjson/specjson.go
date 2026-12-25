@@ -113,7 +113,7 @@ func fieldNames(t reflect.Type) []string {
 	return list
 }
 
-// specName turns a Go name such as BlobKZGCommitments into blob_kzg_commitments.
+// specName turns a Go name such as BlobKZGCommitments into blob_kzg_commitments. A number is a word, but not that of Eth1.
 func specName(name string) string {
 	runes := []rune(name)
 	var out []rune
@@ -127,7 +127,7 @@ func specName(name string) string {
 		}
 		out = append(out, unicode.ToLower(r))
 	}
-	return string(out)
+	return strings.ReplaceAll(string(out), "eth_1", "eth1")
 }
 
 // Unmarshal reads a container from its JSON into a pointer to one. Every field has to be there, and

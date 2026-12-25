@@ -139,6 +139,35 @@ func TestPendingDepositNeedsSignature(t *testing.T) {
 	}
 }
 
+// Heze stopped making validators that withdraw with a BLS key.
+func TestPendingDepositWithBLSCredentials(t *testing.T) {
+	c := testConfig(t)
+	secret := blst.KeyGen(slices.Repeat([]byte{7}, 32))
+	message := heze.DepositMessage{Pubkey: [48]byte(new(blst.P1Affine).From(secret).Compress()), Amount: 32 * eth}
+	root, err := depositSigningRoot(c, domainDeposit, &message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tag := []byte("BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_")
+	deposit := izar.PendingDeposit{
+		Pubkey: message.Pubkey, Amount: message.Amount, Signature: [96]byte(new(blst.P2Affine).Sign(secret, root[:], tag).Compress()),
+	}
+	for _, tt := range []struct {
+		fork    string
+		process EpochStep
+		want    int
+	}{{"gloas", ProcessPendingDepositsOfGloas, 5}, {"heze", ProcessPendingDeposits, 4}} {
+		s := testState(c, 4, 4)
+		s.PendingDeposits = []izar.PendingDeposit{deposit}
+		if err := tt.process(c, s); err != nil {
+			t.Fatal(err)
+		}
+		if len(s.Validators) != tt.want {
+			t.Errorf("%s: %d validators, want %d", tt.fork, len(s.Validators), tt.want)
+		}
+	}
+}
+
 // The next sync committee is drawn from those that are active in the next epoch.
 func TestNextSyncCommitteeIsActive(t *testing.T) {
 	c := testConfig(t)

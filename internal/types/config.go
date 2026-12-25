@@ -61,6 +61,7 @@ type Config struct {
 	PTCSizeIzar                               uint64
 	SyncCommitteeSize                         uint64
 	EpochsPerSyncCommitteePeriod              uint64
+	EpochsPerEth1VotingPeriod                 uint64
 	MinDepositAmount                          Gwei
 	MinSlashingPenaltyQuotientElectra         uint64
 	WhistleblowerRewardQuotientElectra        uint64
@@ -169,6 +170,7 @@ func ParseConfig(data []byte) (*Config, error) {
 		{"PTC_SIZE_IZAR", &c.PTCSizeIzar},
 		{"SYNC_COMMITTEE_SIZE", &c.SyncCommitteeSize},
 		{"EPOCHS_PER_SYNC_COMMITTEE_PERIOD", &c.EpochsPerSyncCommitteePeriod},
+		{"EPOCHS_PER_ETH1_VOTING_PERIOD", &c.EpochsPerEth1VotingPeriod},
 		{"ATTESTING_SET_EPOCHS", &c.AttestingSetEpochs},
 		{"MIN_DEPOSIT_AMOUNT", (*uint64)(&c.MinDepositAmount)},
 		{"MIN_SLASHING_PENALTY_QUOTIENT_ELECTRA", &c.MinSlashingPenaltyQuotientElectra},

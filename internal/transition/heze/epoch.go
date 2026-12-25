@@ -24,15 +24,18 @@ var participationFlagWeights = [...]types.Gwei{14, 26, 14}
 
 const weightDenominator = 64
 
+// EpochStep is a part of epoch processing.
+type EpochStep = func(*types.Config, *heze.BeaconState) error
+
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/heze/beacon-chain.md#modified-process_epoch
-func processEpoch(c *types.Config, cache *CommitteeCache, s *heze.BeaconState) error {
-	for _, step := range []func(*types.Config, *heze.BeaconState) error{
+func processEpoch(c *types.Config, cache *CommitteeCache, s *heze.BeaconState, pendingDeposits EpochStep) error {
+	for _, step := range []EpochStep{
 		ProcessJustificationAndFinalization,
 		ProcessInactivityUpdates,
 		ProcessRewardsAndPenalties,
 		ProcessRegistryUpdates,
 		ProcessSlashings,
-		ProcessPendingDeposits,
+		pendingDeposits,
 		ProcessPendingConsolidations,
 		ProcessBuilderPendingPayments,
 		ProcessEffectiveBalanceUpdates,
@@ -318,6 +321,18 @@ func ProcessSlashings(c *types.Config, s *heze.BeaconState) error {
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-process_pending_deposits
 func ProcessPendingDeposits(c *types.Config, s *heze.BeaconState) error {
+	return processPendingDeposits(c, s, false)
+}
+
+// ProcessPendingDepositsOfGloas is ProcessPendingDeposits before Heze, when a deposit could still make a validator that
+// withdraws with a BLS key.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-process_pending_deposits
+func ProcessPendingDepositsOfGloas(c *types.Config, s *heze.BeaconState) error {
+	return processPendingDeposits(c, s, true)
+}
+
+func processPendingDeposits(c *types.Config, s *heze.BeaconState, blsCredentials bool) error {
 	if len(s.PendingDeposits) == 0 {
 		s.DepositBalanceToConsume = 0
 		return nil
@@ -376,7 +391,7 @@ func ProcessPendingDeposits(c *types.Config, s *heze.BeaconState) error {
 			}
 			continue
 		}
-		added, err := addDepositedValidator(c, s, deposit)
+		added, err := addDepositedValidator(c, s, deposit, blsCredentials)
 		if err != nil {
 			return err
 		}
@@ -396,8 +411,8 @@ func ProcessPendingDeposits(c *types.Config, s *heze.BeaconState) error {
 // valid.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/heze/beacon-chain.md#modified-apply_pending_deposit
-func addDepositedValidator(c *types.Config, s *heze.BeaconState, deposit *izar.PendingDeposit) (bool, error) {
-	if deposit.WithdrawalCredentials[0] == blsWithdrawalPrefix {
+func addDepositedValidator(c *types.Config, s *heze.BeaconState, deposit *izar.PendingDeposit, blsCredentials bool) (bool, error) {
+	if deposit.WithdrawalCredentials[0] == blsWithdrawalPrefix && !blsCredentials {
 		return false, nil
 	}
 	message := heze.DepositMessage{Pubkey: deposit.Pubkey, WithdrawalCredentials: deposit.WithdrawalCredentials, Amount: deposit.Amount}
