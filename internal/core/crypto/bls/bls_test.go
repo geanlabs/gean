@@ -45,12 +45,6 @@ func TestVerify(t *testing.T) {
 			t.Errorf("%s: %v, want %v", tt.name, err, tt.want)
 		}
 	}
-	if err := VerifySyncAggregate(nil, message, infinity); err != nil {
-		t.Errorf("sync aggregate of no keys: %v", err)
-	}
-	if err := VerifySyncAggregate(nil, message, single); err == nil {
-		t.Error("a sync aggregate of no keys has a signature")
-	}
 }
 
 func TestParsePublicKey(t *testing.T) {

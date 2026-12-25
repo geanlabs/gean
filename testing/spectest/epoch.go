@@ -19,8 +19,10 @@ import (
 
 	"github.com/geanlabs/gean/internal/core/crypto/xmss"
 	"github.com/geanlabs/gean/internal/state"
+	"github.com/geanlabs/gean/internal/transition/heze"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
+	hezetypes "github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
 )
 
@@ -71,6 +73,30 @@ func signedOperation[T any](file string,
 	}
 }
 
+// hezeOperation is operation for a step of a Heze block.
+func hezeOperation[T any](file string, step func(*heze.BlockProcessor, *T) error) func(*testing.T, Case) {
+	return func(t *testing.T, c Case) {
+		verify := readMeta(t, c).hezeVerifier()
+		operation(file, func(config *types.Config, s *hezetypes.BeaconState, op *T) error {
+			p, err := heze.NewBlockProcessor(config, new(heze.CommitteeCache), s, verify)
+			if err != nil {
+				return err
+			}
+			return step(p, op)
+		})(t, c)
+	}
+}
+
+func hezeAttestation(t *testing.T, c Case) {
+	parentSlot := readMeta(t, c).ParentSlot
+	if parentSlot == nil {
+		t.Fatal("meta.yaml has no parent_slot")
+	}
+	hezeOperation("attestation.ssz_snappy", func(p *heze.BlockProcessor, a *hezetypes.Attestation) error {
+		return p.ProcessAttestation(a, *parentSlot)
+	})(t, c)
+}
+
 // attestation runs process_attestation with the parent block's slot from the case's meta.yaml.
 func attestation(t *testing.T, c Case) {
 	meta := readMeta(t, c)
@@ -82,27 +108,47 @@ func attestation(t *testing.T, c Case) {
 	})(t, c)
 }
 
-// blocks applies the case's blocks in turn.
-func blocks(t *testing.T, c Case) {
-	meta := readMeta(t, c)
-	if meta.BlocksCount == nil {
-		t.Fatal("meta.yaml has no blocks_count")
-	}
-	processing(func(config *types.Config, s *izar.BeaconState) error {
-		hasher := state.NewHasher(config)
-		for i := range *meta.BlocksCount {
-			var block izar.SignedBeaconBlock
-			encoded := readSnappy(t, filepath.Join(c.Dir, fmt.Sprintf("blocks_%d.ssz_snappy", i)))
-			// A block over one of its lists' limits is invalid because it does not decode.
-			if err := config.SSZ().UnmarshalSSZ(&block, encoded); err != nil {
-				return fmt.Errorf("block %d: %w", i, err)
-			}
-			if err := transition.StateTransition(config, hasher, s, &block, meta.verifier()); err != nil {
-				return fmt.Errorf("block %d: %w", i, err)
-			}
+// blocks returns the handler that applies the case's blocks in turn. start returns the fork's state transition.
+func blocks[S, B any](start func(*types.Config, meta) func(*S, *B) error) func(*testing.T, Case) {
+	return func(t *testing.T, c Case) {
+		meta := readMeta(t, c)
+		if meta.BlocksCount == nil {
+			t.Fatal("meta.yaml has no blocks_count")
 		}
-		return nil
-	})(t, c)
+		processing(func(config *types.Config, s *S) error {
+			apply := start(config, meta)
+			for i := range *meta.BlocksCount {
+				var block B
+				encoded := readSnappy(t, filepath.Join(c.Dir, fmt.Sprintf("blocks_%d.ssz_snappy", i)))
+				// A block over one of its lists' limits is invalid because it does not decode.
+				if err := config.SSZ().UnmarshalSSZ(&block, encoded); err != nil {
+					return fmt.Errorf("block %d: %w", i, err)
+				}
+				if err := apply(s, &block); err != nil {
+					// Only the last block of a case may be one to refuse.
+					if i < *meta.BlocksCount-1 {
+						t.Fatalf("block %d: %v", i, err)
+					}
+					return fmt.Errorf("block %d: %w", i, err)
+				}
+			}
+			return nil
+		})(t, c)
+	}
+}
+
+func izarBlocks(config *types.Config, m meta) func(*izar.BeaconState, *izar.SignedBeaconBlock) error {
+	hasher := state.NewHasher(config)
+	return func(s *izar.BeaconState, block *izar.SignedBeaconBlock) error {
+		return transition.StateTransition(config, hasher, s, block, m.verifier())
+	}
+}
+
+func hezeBlocks(config *types.Config, m meta) func(*hezetypes.BeaconState, *hezetypes.SignedBeaconBlock) error {
+	hasher, cache, verify := state.NewHezeHasher(config), new(heze.CommitteeCache), m.hezeVerifier()
+	return func(s *hezetypes.BeaconState, block *hezetypes.SignedBeaconBlock) error {
+		return heze.StateTransition(config, hasher, cache, s, block, verify)
+	}
 }
 
 // slots returns the handler that advances the state by the number of slots in the case's slots.yaml.
@@ -122,9 +168,11 @@ func slots[S any](advance func(*types.Config, *S, types.Slot) error) func(*testi
 
 // meta is what gean reads of a case's meta.yaml.
 type meta struct {
-	BLSSetting  int         `yaml:"bls_setting"`
-	ParentSlot  *types.Slot `yaml:"parent_slot"`
-	BlocksCount *int        `yaml:"blocks_count"`
+	BLSSetting  int          `yaml:"bls_setting"`
+	ParentSlot  *types.Slot  `yaml:"parent_slot"`
+	BlocksCount *int         `yaml:"blocks_count"`
+	ForkEpoch   *types.Epoch `yaml:"fork_epoch"`
+	ForkBlock   *int         `yaml:"fork_block"` // the last block before the fork
 }
 
 // readMeta reads the case's meta.yaml, which a case with nothing to say leaves out.
@@ -144,10 +192,20 @@ func readMeta(t *testing.T, c Case) meta {
 	return m
 }
 
+// signaturesIgnored is the bls_setting of a case generated without real signatures.
+const signaturesIgnored = 2
+
+// hezeVerifier is verifier for Heze's signatures.
+func (m meta) hezeVerifier() heze.SignatureVerifier {
+	if m.BLSSetting == signaturesIgnored {
+		return func([]types.BLSPubkey, types.Root, types.BLSSignature) error { return nil }
+	}
+	return new(heze.Keys).Verify
+}
+
 // verifier returns xmss.Verify, or for a case generated without real signatures one that accepts
 // any.
 func (m meta) verifier() transition.SignatureVerifier {
-	const signaturesIgnored = 2
 	if m.BLSSetting == signaturesIgnored {
 		return func(xmss.PublicKey, xmss.Message, xmss.Signature) error { return nil }
 	}

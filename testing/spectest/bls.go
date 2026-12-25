@@ -12,6 +12,8 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/geanlabs/gean/internal/core/crypto/bls"
+	"github.com/geanlabs/gean/internal/transition/heze"
+	"github.com/geanlabs/gean/internal/types"
 )
 
 // blsAggregatePubkeys adds up a case's keys. A case without an output has a key that is not valid, or none.
@@ -43,10 +45,12 @@ func blsFastAggregateVerify(t *testing.T, c Case) {
 		Output bool
 	}
 	readBLS(t, c, &data)
-	keys, err := blsKeys(t, data.Input.Pubkeys)
-	if err == nil {
-		err = bls.VerifySyncAggregate(keys, [32]byte(fromHex(t, data.Input.Message)), [96]byte(fromHex(t, data.Input.Signature)))
+	var keys []types.BLSPubkey
+	for _, key := range data.Input.Pubkeys {
+		keys = append(keys, types.BLSPubkey(fromHex(t, key)))
 	}
+	err := heze.VerifySyncAggregate(new(heze.Keys).Verify, keys, types.Root(fromHex(t, data.Input.Message)),
+		types.BLSSignature(fromHex(t, data.Input.Signature)))
 	if (err == nil) != data.Output {
 		t.Fatalf("error %v, but the output is %v", err, data.Output)
 	}

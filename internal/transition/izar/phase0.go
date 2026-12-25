@@ -301,10 +301,18 @@ func ProcessSlots(c *types.Config, h *state.Hasher, s *izar.BeaconState, slot ty
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#beacon-chain-state-transition-function
 func StateTransition(c *types.Config, h *state.Hasher, s *izar.BeaconState, signed *izar.SignedBeaconBlock, verify SignatureVerifier) error {
-	block := &signed.Message
-	if err := ProcessSlots(c, h, s, block.Slot); err != nil {
+	if err := ProcessSlots(c, h, s, signed.Message.Slot); err != nil {
 		return err
 	}
+	return ApplyBlock(c, h, s, signed, verify)
+}
+
+// ApplyBlock is StateTransition for a state already at the block's slot, as the upgrade to Izar leaves it for a block
+// in Izar's first slot.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#beacon-chain-state-transition-function
+func ApplyBlock(c *types.Config, h *state.Hasher, s *izar.BeaconState, signed *izar.SignedBeaconBlock, verify SignatureVerifier) error {
+	block := &signed.Message
 	if err := verifyBlockSignature(c, s, signed, verify); err != nil {
 		return err
 	}
