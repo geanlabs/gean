@@ -14,6 +14,12 @@ import (
 // setup loads the trusted setup of the KZG ceremony on first use, which takes a moment.
 var setup = sync.OnceValues(kzg.NewContext4096Secure)
 
+// LoadSetup loads the trusted setup, so that the first blobs do not wait for it.
+func LoadSetup() error {
+	_, err := setup()
+	return err
+}
+
 // CheckSidecar checks a column's shape against the commitments in its block's bid.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#modified-verify_data_column_sidecar
