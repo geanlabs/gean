@@ -67,7 +67,12 @@ them: give the `.xmss` and `.vrf` files, as paths or URLs, with `--xmss-cache-ur
 
 The data directory has the history of what the keys signed. A key that signs without its history can be slashed,
 and its signatures forged. So `--new-keys` is only for keys that never signed anywhere, and keys that move take
-their history along, with `gean validator export-history` and `import-history`.
+their history along, with `gean validator export-history` and `import-history`, in the EIP-8559
+interchange format. For keys whose history is lost or too old, `--first-unused-leaf`
+gives a leaf before which none signs. It has to be past every leaf they may have signed at, and is only as safe
+as the number given. It does not know their votes and blocks either. To not be slashed, stop the keys everywhere
+else, wait for the end of the epoch after the last one they signed in, and start them only on a beacon node that
+is synced to the chain they voted for.
 
 ## Contact
 

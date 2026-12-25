@@ -42,8 +42,11 @@ type Options struct {
 	Dir                   string
 	GenesisValidatorsRoot types.Root
 	Keys                  []*keys.Key
-	// NewKeys says that keys without a history have signed nothing but their registration.
+	// NewKeys lets keys without a history start one.
 	NewKeys bool
+	// FirstUnusedLeaf is a leaf before which no key signs, whatever its history says. It is 0 if keys without
+	// a history have signed nothing but their registration.
+	FirstUnusedLeaf uint64
 }
 
 // New opens the signing history of keys. The keys stay the caller's to close, after the signer.
@@ -58,23 +61,32 @@ func New(o Options) (_ *Signer, err error) {
 		}
 	}()
 	s := &Signer{config: o.Config, keys: map[xmss.PublicKey]*key{}, history: h}
-	added := map[xmss.PublicKey]record{}
+	changed := map[xmss.PublicKey]record{}
 	for _, k := range o.Keys {
 		first, last, err := k.XMSS.Leaves()
 		if err != nil {
 			return nil, err
 		}
 		s.keys[k.PublicKey] = &key{Key: k, first: uint64(first), last: uint64(last)}
-		_, err = h.get(k.PublicKey)
-		if errors.Is(err, ErrNoHistory) && o.NewKeys {
-			added[k.PublicKey], err = record{nextLeaf: s.keys[k.PublicKey].firstUnused()}, nil
+		firstUnused := s.keys[k.PublicKey].firstUnused()
+		if o.FirstUnusedLeaf != 0 && (o.FirstUnusedLeaf < firstUnused || o.FirstUnusedLeaf > uint64(last)) {
+			return nil, fmt.Errorf("the first unused leaf %d is not one of the leaves %d to %d of %x", o.FirstUnusedLeaf, firstUnused, last, k.PublicKey)
+		}
+		r, err := h.get(k.PublicKey)
+		isNew := errors.Is(err, ErrNoHistory) && o.NewKeys
+		if isNew {
+			r, err = record{nextLeaf: firstUnused}, nil
 		}
 		if err != nil {
 			return nil, err
 		}
+		if isNew || r.nextLeaf < o.FirstUnusedLeaf {
+			r.nextLeaf = max(r.nextLeaf, o.FirstUnusedLeaf)
+			changed[k.PublicKey] = r
+		}
 	}
-	if len(added) > 0 {
-		if err := h.put(added); err != nil {
+	if len(changed) > 0 {
+		if err := h.put(changed); err != nil {
 			return nil, err
 		}
 	}
