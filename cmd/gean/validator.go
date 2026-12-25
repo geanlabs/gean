@@ -7,7 +7,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/geanlabs/gean/internal/crypto/keys"
@@ -74,6 +76,8 @@ func parseValidator(name string, args []string, stderr io.Writer) (*validator.Co
 		copy(cfg.Graffiti[:], value)
 		return nil
 	})
+	metricsAddress := flags.String("metrics-address", "127.0.0.1", "`IP` to serve metrics and profiles at")
+	metricsPort := flags.Int("metrics-port", 5064, "port to serve metrics and profiles at, or 0 for none")
 	var feeRecipient string
 	flags.StringVar(&feeRecipient, "fee-recipient", "", "execution `address` for the fees of blocks (required)")
 	if err := flags.Parse(args); err != nil {
@@ -88,6 +92,9 @@ func parseValidator(name string, args []string, stderr io.Writer) (*validator.Co
 		return nil, errUsage
 	}
 	copy(cfg.FeeRecipient[:], address)
+	if *metricsPort != 0 {
+		cfg.MetricsAddress = net.JoinHostPort(*metricsAddress, strconv.Itoa(*metricsPort))
+	}
 	return cfg, nil
 }
 

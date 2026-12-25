@@ -16,6 +16,7 @@ import (
 
 	"github.com/geanlabs/gean/internal/core/clock"
 	"github.com/geanlabs/gean/internal/core/crypto/xmss"
+	"github.com/geanlabs/gean/internal/core/httpapi"
 	"github.com/geanlabs/gean/internal/core/lifecycle"
 	"github.com/geanlabs/gean/internal/core/logger"
 	"github.com/geanlabs/gean/internal/crypto/keys"
@@ -40,6 +41,8 @@ type Config struct {
 	FeeRecipient types.ExecutionAddress
 	GasLimit     uint64
 	Graffiti     [32]byte
+	// MetricsAddress is where to serve metrics, or empty.
+	MetricsAddress string
 
 	// Clock is the system's unless set.
 	Clock clock.Clock
@@ -60,6 +63,7 @@ type client struct {
 	config    *types.Config
 	node      *beaconNode
 	signer    *signer.Signer
+	metrics   *metrics
 	genesisMs uint64
 	// keys is by public key in hex.
 	keys map[string]*keys.Key
@@ -99,6 +103,17 @@ func Run(ctx context.Context, cfg Config) (err error) {
 	if c.node, err = newBeaconNode(c.config, cfg.BeaconNode); err != nil {
 		return err
 	}
+	c.metrics = newMetrics()
+	if cfg.MetricsAddress != "" {
+		servers := []*httpapi.Server{httpapi.New("metrics", cfg.MetricsAddress, httpapi.MetricsHandler(c.metrics.registry), time.Second)}
+		if err := httpapi.Listen(servers); err != nil {
+			return err
+		}
+		var group lifecycle.Group
+		defer group.Close()
+		httpapi.Serve(servers, &group)
+		defer servers[0].Shutdown()
+	}
 	logger.Info(logger.Validator, "loading the keys, which takes a while the first time")
 	loaded, err := keys.Load(ctx, keys.Options{
 		KeysDir: cfg.KeysDir, SecretsDir: cfg.SecretsDir, CacheDir: filepath.Join(cfg.DataDir, "trees"), Leaves: cfg.Leaves, Slots: cfg.Slots,
@@ -129,6 +144,7 @@ func Run(ctx context.Context, cfg Config) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, c.signer.Close()) }()
+	c.metrics.serveKeys(c.signer, len(loaded))
 	logger.Info(logger.Validator, "%d keys are ready", len(loaded))
 	c.run(ctx)
 	return nil
@@ -198,12 +214,13 @@ func (c *client) run(ctx context.Context) {
 			continue // The genesis block is there already.
 		}
 		for name, duty := range map[string]func(context.Context, types.Slot) error{
-			"propose": c.propose, "attest": c.attest, "vote on the payload": c.votePayload,
+			"propose": c.propose, "attest": c.attest, "attest_payload": c.votePayload,
 		} {
 			group.Go(func() {
 				limited, cancel := c.until(ctx, c.startOf(slot+1))
 				defer cancel()
 				if err := duty(limited, slot); err != nil && ctx.Err() == nil {
+					c.metrics.failed.WithLabelValues(name).Inc()
 					logger.Error(logger.Validator, "%s in slot %d: %v", name, slot, err)
 				}
 			})
@@ -252,6 +269,7 @@ func (c *client) propose(ctx context.Context, slot types.Slot) error {
 	if err != nil {
 		return err
 	}
+	c.metrics.signed.WithLabelValues("block").Inc()
 	logger.Info(logger.Validator, "validator %d proposed block %x of slot %d", proposer, root, slot)
 	if block.Body.SignedExecutionPayloadBid.Message.BuilderIndex != transition.BuilderIndexSelfBuild {
 		return nil // The builder reveals the payload.
@@ -277,7 +295,11 @@ func (c *client) revealPayload(ctx context.Context, contents *izar.BlockContents
 		SignedExecutionPayloadEnvelope: &izar.SignedExecutionPayloadEnvelope{Message: *message, Signature: signature},
 		KZGProofs:                      contents.KZGProofs, Blobs: contents.Blobs,
 	}
-	return c.node.publish(ctx, "/eth/v1/beacon/execution_payload_envelopes", map[string]string{"Eth-Blob-Data-Included": "true"}, signed)
+	if err := c.node.publish(ctx, "/eth/v1/beacon/execution_payload_envelopes", map[string]string{"Eth-Blob-Data-Included": "true"}, signed); err != nil {
+		return err
+	}
+	c.metrics.signed.WithLabelValues("payload").Inc()
+	return nil
 }
 
 // attest votes for the head with the attesters of a slot, once the slot's block is there or late.
@@ -315,6 +337,7 @@ func (c *client) attest(ctx context.Context, slot types.Slot) error {
 		if err := submit(ctx, c.node, "/eth/v2/beacon/pool/attestations", votes); err != nil {
 			errs = append(errs, err)
 		} else {
+			c.metrics.signed.WithLabelValues("attestation").Add(float64(len(votes)))
 			logger.Info(logger.Validator, "%d validators attested to %x in slot %d", len(votes), data.BeaconBlockRoot, slot)
 		}
 	}
@@ -360,7 +383,11 @@ func (c *client) votePayload(ctx context.Context, slot types.Slot) error {
 		votes = append(votes, &izar.PayloadAttestationMessage{ValidatorIndex: duties.payload[slot][i], Data: *data, Signature: result.Signature})
 	}
 	if len(votes) > 0 {
-		errs = append(errs, submit(ctx, c.node, "/eth/v1/beacon/pool/payload_attestations", votes))
+		err := submit(ctx, c.node, "/eth/v1/beacon/pool/payload_attestations", votes)
+		if err == nil {
+			c.metrics.signed.WithLabelValues("payload_attestation").Add(float64(len(votes)))
+		}
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }
