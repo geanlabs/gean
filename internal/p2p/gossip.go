@@ -68,6 +68,7 @@ func NewGossip(c *types.Config, h *host.Host, genesisRoot types.Root, chain Chai
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/p2p-interface.md#transitioning-the-gossip
 func (g *Gossip) Update(epoch types.Epoch, columnSubnets []uint64) error {
 	g.epoch.Store(uint64(epoch))
+	g.telemetry.EpochStarted()
 	topics := g.topics(columnSubnets)
 	type topic struct {
 		validator pubsub.ValidatorEx
@@ -92,6 +93,7 @@ func (g *Gossip) Update(epoch types.Epoch, columnSubnets []uint64) error {
 			continue
 		}
 		g.joined[name] = true
+		g.telemetry.Joined(name)
 	}
 	for name := range g.joined {
 		if wanted[name] != nil {
@@ -102,6 +104,7 @@ func (g *Gossip) Update(epoch types.Epoch, columnSubnets []uint64) error {
 			continue
 		}
 		delete(g.joined, name)
+		g.telemetry.Left(name)
 	}
 	return errors.Join(errs...)
 }

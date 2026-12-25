@@ -28,8 +28,6 @@ const (
 	eventStage       = "eth.cl.object_stage"
 )
 
-var objectEvents = []string{eventContext, eventPublication, eventReceived, eventProcessed, eventStage}
-
 const (
 	blockKind    = "beacon_block"
 	envelopeKind = "execution_payload_envelope"
@@ -123,12 +121,17 @@ type received struct {
 	Message  message `json:"message"`
 	Source   string  `json:"source"`
 	Received any     `json:"received"`
+	// Object and Subnet are of votes only.
+	Object any `json:"object,omitempty"`
+	Subnet any `json:"attestation_subnet,omitempty"`
 }
 
-// Attempt is of checking a block or envelope that came by gossip. A nil one records nothing. Its methods are called
-// by one goroutine.
+// Attempt is of checking a block or envelope that came by gossip. Of a vote it only records that it came. A nil one
+// records nothing. Its methods are called by one goroutine.
 type Attempt struct {
 	recorder *Recorder
+	// vote is set for votes, of which only the message and the start are used.
+	vote     bool
 	kind     string
 	delivery delivery
 	start    time.Time
@@ -141,27 +144,32 @@ type Attempt struct {
 	closed     bool
 }
 
-// Received records that gossip delivered a message, if into points to a block or envelope, which it is going to be
-// decoded to.
+// Received records that gossip delivered a message, if messages like into are measured, which it is going to be decoded
+// to.
 func (r *Recorder) Received(into any, topic, id string) *Attempt {
 	if r == nil {
 		return nil
 	}
 	now := time.Now()
+	m := message{topic, hexString([]byte(id))}
+	if kind, _ := voteSlot(into); r.contextOf[kind] != "" {
+		return &Attempt{recorder: r, vote: true, delivery: delivery{message: m}, start: now}
+	}
 	kind, _, _ := object(into, notExposed)
-	if kind == "" {
+	if r.contextOf[kind] == "" {
 		return nil
 	}
-	m := message{topic, hexString([]byte(id))}
 	r.mu.Lock()
-	receipt, seen := r.receipts.get([2]string{topic, id}, now)
+	receipt, seen := r.receipts.get(m, now)
 	if !seen {
 		receipt = r.newRef()
-		r.receipts.put([2]string{topic, id}, receipt, now)
+		r.receipts.put(m, receipt, now)
 	}
 	r.mu.Unlock()
 	if !seen {
-		r.emit(eventReceived, objectContext, now, func() any { return received{receipt, kind, m, "gossip", r.point(now)} })
+		r.emit(eventReceived, objectContext, now, func() any {
+			return received{Receipt: receipt, Kind: kind, Message: m, Source: "gossip", Received: r.point(now)}
+		})
 	}
 	a := &Attempt{
 		recorder: r, kind: kind, delivery: delivery{m, receipt, r.newRef()}, start: now, decodeStarted: now, object: notExposed,
@@ -178,7 +186,7 @@ func (r *Recorder) Again(signed any) *Attempt {
 		return nil
 	}
 	kind, described, key := object(signed, notExposed)
-	if kind == "" {
+	if r.contextOf[kind] == "" {
 		return nil
 	}
 	now := time.Now()
@@ -208,6 +216,12 @@ func (a *Attempt) Decoded(signed any, err error) {
 	if a == nil {
 		return
 	}
+	if a.vote {
+		if m, ok := a.delivery.message.(message); ok && err == nil {
+			a.recorder.voteReceived(signed, m, a.start)
+		}
+		return
+	}
 	now := time.Now()
 	a.mu.Lock()
 	a.decodeFinished = now
@@ -228,7 +242,7 @@ func (a *Attempt) Decoded(signed any, err error) {
 // Judged records what the checks found. Without an error the message is good, and rejected says that it was the
 // fault of its sender otherwise.
 func (a *Attempt) Judged(rejected bool, err error) {
-	if a == nil {
+	if a == nil || a.vote {
 		return
 	}
 	outcome, reason := "ignored", "other"
@@ -322,7 +336,7 @@ func (r *Recorder) Built(root types.Root, slot types.Slot, proposer types.Valida
 	r.built.put(root, proposal{slot, proposer}, time.Now())
 }
 
-// Publication is of sending a block or envelope to peers. A nil one records nothing. Its methods are called by one
+// Publication is of sending a message to peers. A nil one records nothing. Its methods are called by one
 // goroutine.
 type Publication struct {
 	recorder *Recorder
@@ -338,19 +352,27 @@ type Publication struct {
 	closed  bool
 }
 
-// Publishing records that the node was handed a message to publish, if it is a block or envelope.
+// Publishing records that the node was handed a message to publish, if messages like it are measured.
 func (r *Recorder) Publishing(signed any) *Publication {
 	if r == nil {
 		return nil
 	}
-	kind, _, key := object(signed, notExposed)
-	if kind == "" {
-		return nil
-	}
 	now := time.Now()
-	r.mu.Lock()
-	r.owners.put(key, delivery{notExposed, notApplicable, notApplicable}, now)
-	r.mu.Unlock()
+	kind, slot := voteSlot(signed)
+	if kind != "" {
+		if !r.measuresVote(kind, slot) {
+			return nil
+		}
+	} else {
+		var key any
+		kind, _, key = object(signed, notExposed)
+		if r.contextOf[kind] == "" {
+			return nil
+		}
+		r.mu.Lock()
+		r.owners.put(key, delivery{notExposed, notApplicable, notApplicable}, now)
+		r.mu.Unlock()
+	}
 	p := &Publication{recorder: r, signed: signed, kind: kind, id: r.newRef(), handoff: now}
 	if !r.start(eventPublication, p) {
 		return nil
@@ -431,6 +453,8 @@ type published struct {
 	Invoked     any               `json:"invoked"`
 	Result      publicationResult `json:"result"`
 	Closed      closing           `json:"closed"`
+	// Subnet is of attestations only.
+	Subnet any `json:"attestation_subnet,omitempty"`
 }
 
 func (p published) failure() string {
@@ -452,13 +476,17 @@ func (p *Publication) close(now time.Time, result publicationResult, cause strin
 	invoked, topic, data := p.invoked, p.topic, p.data
 	p.data = nil
 	// Hashing is left to the sender's goroutine, off the proposer's path.
-	r.emit(eventPublication, objectContext, now, func() any {
+	r.emit(eventPublication, r.contextOf[p.kind], now, func() any {
 		record := published{
 			Publication: p.id, Kind: p.kind, Message: notExposed, Role: "api_submission", Origin: origin{Basis: "unknown"},
 			Handoff: r.point(p.handoff), Invoked: r.point(invoked), Result: result, Closed: closing{r.point(now), cause},
 		}
 		if data != nil {
 			record.Message = message{topic, hexString(gossip.MessageID(topic, data))}
+		}
+		if vote, _ := voteSlot(p.signed); vote != "" {
+			record.Object, record.Subnet = r.voteObject(p.signed, topic)
+			return record
 		}
 		var root types.Root
 		var described any = notExposed
@@ -545,7 +573,7 @@ func (r *Recorder) Executed(signed *izar.SignedExecutionPayloadEnvelope, status 
 }
 
 func (r *Recorder) stage(signed any, root types.Root, stage Stage, outcome, reason string) {
-	if r == nil {
+	if r == nil || r.contextOf[blockKind] == "" {
 		return
 	}
 	now := time.Now()
@@ -584,6 +612,8 @@ type coverage struct {
 	AfterQueue         string   `json:"receipt_after_validation_queue"`
 	Sources            []string `json:"receive_sources"`
 	Roles              []string `json:"publication_roles"`
+	// Identity is what tells votes apart.
+	Identity string `json:"receipt_identity,omitempty"`
 }
 
 type chainInfo struct {
@@ -616,15 +646,25 @@ type contextData struct {
 	Clock           clockInfo  `json:"clock"`
 	Coverage        []coverage `json:"coverage"`
 	Limits          limits     `json:"limits"`
+	// The rest is of votes only.
+	AttestationSampling *sampling `json:"attestation_sampling,omitempty"`
+	Subscriptions       *hook     `json:"attestation_subscriptions,omitempty"`
+	PTCSampling         *sampling `json:"ptc_sampling,omitempty"`
 }
 
-// objects returns the context of the objects' events: what is measured, and exactly where.
-func (r *Recorder) objects() any {
-	available := func(text string) hook { return hook{"available", text} }
-	inapplicable := func(text string) hook { return hook{"not_applicable", text} }
+func available(text string) hook { return hook{"available", text} }
+
+// publishing says where the publication of any message is measured.
+func (h *hooks) publishing() {
+	h.Handoff = available("p2p.Gossip.Submit is called by the Beacon API with the decoded object, before this node's own gossip checks. Nothing that is measured is published another way.")
+	h.NetworkResult = available("The return of go-libp2p-pubsub's Topic.Publish, called with the compressed message. It is nil also if no peer got the message, or if it had been published before. An object that fails this node's checks is a local result.")
+}
+
+// objectCoverage says what is measured of blocks and envelopes, and exactly where.
+func objectCoverage() []coverage {
+	inapplicable := hook{"not_applicable", "The payload comes apart from the block."}
 	of := func(kind string, stages hooks) coverage {
-		stages.Handoff = available("p2p.Gossip.Submit is called by the Beacon API with the decoded object, before this node's own gossip checks. Blocks and envelopes are published no other way.")
-		stages.NetworkResult = available("The return of go-libp2p-pubsub's Topic.Publish, called with the compressed message. It is nil also if no peer got the message, or if it had been published before. An object that fails this node's checks is a local result.")
+		stages.publishing()
 		stages.Receipt = available("The topic validator's start in internal/p2p, on a goroutine that pubsub starts for each message after its validation queue. Pubsub has decompressed the message once by then, for its ID. Gossip only: objects from request and response, the API and the store have no receipt.")
 		stages.Decode = available("From the receipt to the end of SSZ decoding, with the Snappy decompression.")
 		stages.Validation = available("From the end of decoding to the gossip decision: checks on the chain's goroutine, with the wait for it, then signatures and hashes on a thread of their own, with the wait for one. A block or envelope that lacks its parent is deferred, and each later check of it is an attempt, which starts on the chain's goroutine. The block root is not exposed, as the checks do not compute it.")
@@ -633,22 +673,38 @@ func (r *Recorder) objects() any {
 			Sources: []string{"gossip"}, Roles: []string{"originator", "api_submission"},
 		}
 	}
-	block := of(blockKind, hooks{
-		Import:    available("The return of importer.AddBlock, when fork choice and the store have the block, or of what failed before it. From every source."),
-		Available: inapplicable("The payload comes apart from the block."), Execution: inapplicable("The payload comes apart from the block."),
-	})
-	envelope := of(envelopeKind, hooks{
-		Import:    available("The return of importer.OnPayloadStatus, when fork choice and the store have the payload. It waits for the execution client's answer and for the data columns. From every source."),
-		Available: available("When the node has every column it samples, checked or computed from others. That may be at the start of the import, as it is for a payload without blobs. Independent of the execution client. Not reported for payloads so old that their columns are not asked for."),
-		Execution: available("The return of engine_newPayload, for each request. A payload whose block hash this node finds wrong is not sent."),
-	})
-	return contextData{
+	return []coverage{
+		of(blockKind, hooks{
+			Import:    available("The return of importer.AddBlock, when fork choice and the store have the block, or of what failed before it. From every source."),
+			Available: inapplicable, Execution: inapplicable,
+		}),
+		of(envelopeKind, hooks{
+			Import:    available("The return of importer.OnPayloadStatus, when fork choice and the store have the payload. It waits for the execution client's answer and for the data columns. From every source."),
+			Available: available("When the node has every column it samples, checked or computed from others. That may be at the start of the import, as it is for a payload without blobs. Independent of the execution client. Not reported for payloads so old that their columns are not asked for."),
+			Execution: available("The return of engine_newPayload, for each request. A payload whose block hash this node finds wrong is not sent."),
+		}),
+	}
+}
+
+// declare sends the context that the records of a selector refer to.
+func (r *Recorder) declare(selector, id string, slots, receipts int, covered ...coverage) {
+	data := contextData{
 		Chain:  chainInfo{hexString(r.options.GenesisRoot[:]), r.options.GenesisTime, r.slot.Nanoseconds()},
-		Client: r.options.Version, Instrumentation: "gean " + schemaVersion + " registry 0.19.0: cl",
+		Client: r.options.Version, Instrumentation: "gean " + schemaVersion + " registry 0.19.0: " + selector,
 		Protocol: "gossipsub", Variant: "control",
 		GossipIDRule: "consensus-specs altair p2p-interface message-id, 20 bytes as 0x hex", Deployment: r.settings.resource[nodeID],
 		Clock:    clockInfo{r.process, 1, 1, "recorder start"},
-		Coverage: []coverage{block, envelope},
-		Limits:   limits{receiptSlots, maxReceipts, openSlots},
+		Coverage: covered, Limits: limits{slots, receipts, openSlots},
 	}
+	for _, one := range covered {
+		r.contextOf[one.Kind] = id
+		switch one.Kind {
+		case attestationKind:
+			history := available("The attestation topics that internal/p2p.Gossip has joined and not left, by the returns of the host's JoinTopic and LeaveTopic.")
+			data.AttestationSampling, data.Subscriptions = r.sampling(r.options.Events.AttestationSlots), &history
+		case ptcKind:
+			data.PTCSampling = r.sampling(r.options.Events.PTCSlots)
+		}
+	}
+	r.emit(eventContext, id, r.started, func() any { return data })
 }
