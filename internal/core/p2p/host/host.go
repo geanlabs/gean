@@ -8,10 +8,8 @@ import (
 	"context"
 	"fmt"
 	"sync"
-	"sync/atomic"
 	"time"
 
-	"github.com/ethereum/go-ethereum/p2p/enode"
 	"github.com/ethereum/go-ethereum/p2p/enr"
 	pubsub "github.com/libp2p/go-libp2p-pubsub"
 	libp2pcrypto "github.com/libp2p/go-libp2p/core/crypto"
@@ -47,12 +45,10 @@ type Host struct {
 	enrEntries map[string]enr.Entry
 	// hooks are fixed at construction: libp2p calls the peer notifier on its own
 	// goroutines as soon as the host can accept connections.
-	hooks Hooks
-	// peerStatus is set once the node can sync, after the host is accepting
-	// connections, so it is stored atomically.
-	peerStatus atomic.Pointer[func(peer.ID)]
-
-	discoveryAdmit func(*enode.Node) bool
+	hooks       Hooks
+	connectedMu sync.Mutex
+	connected   map[peer.ID]*connectedPeer
+	peerHandler PeerHandler
 
 	// tasks tracks the goroutines the host starts, the req/resp handlers it
 	// runs and the gossip validators pubsub calls, which read the store, so
@@ -79,9 +75,6 @@ type Config struct {
 	SeenTTL time.Duration
 	// Scoring, when set, has gossip score peers.
 	Scoring *gossip.Scoring
-	// DiscoveryAdmit, when set, decides which nodes discv5 finds are dialed:
-	// those on the chain's network.
-	DiscoveryAdmit func(*enode.Node) bool
 	// Hooks are fixed for the host's life.
 	Hooks Hooks
 }
@@ -127,10 +120,9 @@ func New(ctx context.Context, cfg Config) (*Host, error) {
 		ctx:       ctx,
 		cancel:    cancel,
 		peerStore: peers.NewStore(),
+		connected: make(map[peer.ID]*connectedPeer),
 		scored:    cfg.Scoring != nil,
-
-		discoveryAdmit: cfg.DiscoveryAdmit,
-		hooks:          cfg.Hooks,
+		hooks:     cfg.Hooks,
 	}
 	h.installPeerNotifier()
 	return h, nil

@@ -1,6 +1,7 @@
 package peers
 
 import (
+	"maps"
 	"testing"
 
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -77,30 +78,26 @@ func TestPickWeightedFollowsCumulativeWeights(t *testing.T) {
 
 func TestPeerStoreSelectPeer(t *testing.T) {
 	ps := NewStore()
-	for _, id := range []peer.ID{"ahead", "behind", "unknown"} {
+	for _, id := range []peer.ID{"a", "b", "c"} {
 		ps.AddNew(id)
 	}
-	ps.UpdateStatus("ahead", 50)
-	ps.UpdateStatus("behind", 10)
-	ps.UpdateStatus("untracked", 99)
-
-	tests := []struct {
-		name    string
-		exclude map[peer.ID]bool
-		minSlot uint64
-		want    map[peer.ID]bool
+	for _, tt := range []struct {
+		name       string
+		candidates []peer.ID
+		want       map[peer.ID]bool
 	}{
-		{"only the peer covering minSlot", nil, 40, map[peer.ID]bool{"ahead": true}},
-		{"any peer when none covers it", nil, 60, map[peer.ID]bool{"ahead": true, "behind": true, "unknown": true}},
-		{"any other peer when the covering one is excluded", map[peer.ID]bool{"ahead": true}, 40, map[peer.ID]bool{"behind": true, "unknown": true}},
-		{"none left", map[peer.ID]bool{"ahead": true, "behind": true, "unknown": true}, 0, map[peer.ID]bool{"": true}},
-	}
-	for _, tt := range tests {
+		{"only a candidate", []peer.ID{"a"}, map[peer.ID]bool{"a": true}},
+		{"only a tracked peer", []peer.ID{"gone", "b"}, map[peer.ID]bool{"b": true}},
+		{"any candidate", []peer.ID{"a", "b"}, map[peer.ID]bool{"a": true, "b": true}},
+		{"none left", []peer.ID{"gone"}, map[peer.ID]bool{"": true}},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
-			for range 50 {
-				if got := ps.SelectPeer(tt.exclude, tt.minSlot); !tt.want[got] {
-					t.Fatalf("SelectPeer = %q, want one of %v", got, tt.want)
-				}
+			got := map[peer.ID]bool{}
+			for range 200 {
+				got[ps.SelectPeer(tt.candidates)] = true
+			}
+			if !maps.Equal(got, tt.want) {
+				t.Fatalf("SelectPeer gave %v, want %v", got, tt.want)
 			}
 		})
 	}
