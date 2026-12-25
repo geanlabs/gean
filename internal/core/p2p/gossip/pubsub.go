@@ -32,11 +32,17 @@ const (
 	ValidateQueueSize = 4 * MaxMsgPerRPC
 )
 
+// Scoring is how gossipsub scores peers, and what it does at which score.
+type Scoring struct {
+	Params     *pubsub.PeerScoreParams
+	Thresholds *pubsub.PeerScoreThresholds
+}
+
 // NewPubSub starts gossipsub on h with the mesh parameters above. seenTTL is
 // how long a message id is remembered: a copy arriving within it is dropped as
-// a duplicate.
-func NewPubSub(ctx context.Context, h libp2phost.Host, seenTTL time.Duration) (*pubsub.PubSub, error) {
-	ps, err := pubsub.NewGossipSub(ctx, h,
+// a duplicate. Peers are not scored when scoring is nil.
+func NewPubSub(ctx context.Context, h libp2phost.Host, seenTTL time.Duration, scoring *Scoring) (*pubsub.PubSub, error) {
+	options := []pubsub.Option{
 		pubsub.WithMessageSignaturePolicy(pubsub.StrictNoSign),
 		pubsub.WithNoAuthor(),
 		pubsub.WithMessageIdFn(func(msg *pb.Message) string {
@@ -50,7 +56,11 @@ func NewPubSub(ctx context.Context, h libp2phost.Host, seenTTL time.Duration) (*
 		pubsub.WithSeenMessagesTTL(seenTTL),
 		pubsub.WithMaxMessageSize(MaxTransmitSize),
 		pubsub.WithValidateQueueSize(ValidateQueueSize),
-	)
+	}
+	if scoring != nil {
+		options = append(options, pubsub.WithPeerScore(scoring.Params, scoring.Thresholds))
+	}
+	ps, err := pubsub.NewGossipSub(ctx, h, options...)
 	if err != nil {
 		return nil, fmt.Errorf("create gossipsub: %w", err)
 	}
