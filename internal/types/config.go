@@ -221,7 +221,6 @@ func ParseConfig(data []byte) (*Config, error) {
 		{"INACTIVITY_SCORE_RECOVERY_RATE", &c.InactivityScoreRecoveryRate},
 		{"EJECTION_BALANCE", &c.EjectionBalance},
 		{"MIN_VALIDATOR_WITHDRAWABILITY_DELAY", &c.MinValidatorWithdrawabilityDelay},
-		{"UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY", &c.UnregisteredValidatorWithdrawabilityDelay},
 		{"MIN_PER_EPOCH_CHURN_LIMIT_ELECTRA", &c.MinPerEpochChurnLimitElectra},
 		{"CHURN_LIMIT_QUOTIENT_GLOAS", &c.ChurnLimitQuotientGloas},
 		{"MAX_PER_EPOCH_ACTIVATION_CHURN_LIMIT_GLOAS", &c.MaxPerEpochActivationChurnLimitGloas},
@@ -237,8 +236,6 @@ func ParseConfig(data []byte) (*Config, error) {
 		{"REORG_HEAD_WEIGHT_THRESHOLD", &c.ReorgHeadWeightThreshold},
 		{"REORG_PARENT_WEIGHT_THRESHOLD", &c.ReorgParentWeightThreshold},
 		{"REORG_MAX_EPOCHS_SINCE_FINALIZATION", &c.ReorgMaxEpochsSinceFinalization},
-		{"CORE_SIZE", &c.CoreSize},
-		{"ORBIT_SIZE", &c.OrbitSize},
 		{"NUMBER_OF_CUSTODY_GROUPS", &c.NumberOfCustodyGroups},
 		{"DATA_COLUMN_SIDECAR_SUBNET_COUNT", &c.DataColumnSidecarSubnetCount},
 		{"SAMPLES_PER_SLOT", &c.SamplesPerSlot},
@@ -246,7 +243,6 @@ func ParseConfig(data []byte) (*Config, error) {
 		{"VALIDATOR_CUSTODY_REQUIREMENT", &c.ValidatorCustodyRequirement},
 		{"BALANCE_PER_ADDITIONAL_CUSTODY_GROUP", &c.BalancePerAdditionalCustodyGroup},
 		{"MAXIMUM_GOSSIP_CLOCK_DISPARITY", &c.MaximumGossipClockDisparity},
-		{"ATTESTATION_SUBNET_COUNT_IZAR", &c.AttestationSubnetCountIzar},
 		{"MIN_TRANSACTION_GAS", &c.MinTransactionGas},
 		{"MAX_REQUEST_BLOCKS_DENEB", &c.MaxRequestBlocksDeneb},
 		{"MIN_EPOCHS_FOR_DATA_COLUMN_SIDECARS_REQUESTS", &c.MinEpochsForDataColumnSidecarsRequests},
@@ -256,10 +252,9 @@ func ParseConfig(data []byte) (*Config, error) {
 			return nil, err
 		}
 	}
-	if c.NumberOfCustodyGroups == 0 || c.DataColumnSidecarSubnetCount == 0 || c.BalancePerAdditionalCustodyGroup == 0 ||
-		c.AttestationSubnetCountIzar == 0 || c.MinTransactionGas == 0 {
+	if c.NumberOfCustodyGroups == 0 || c.DataColumnSidecarSubnetCount == 0 || c.BalancePerAdditionalCustodyGroup == 0 || c.MinTransactionGas == 0 {
 		return nil, errors.New("config: NUMBER_OF_CUSTODY_GROUPS, DATA_COLUMN_SIDECAR_SUBNET_COUNT, " +
-			"BALANCE_PER_ADDITIONAL_CUSTODY_GROUP, ATTESTATION_SUBNET_COUNT_IZAR and MIN_TRANSACTION_GAS cannot be 0")
+			"BALANCE_PER_ADDITIONAL_CUSTODY_GROUP and MIN_TRANSACTION_GAS cannot be 0")
 	}
 	c.AttesterSlashingsDisabledEpoch = FarFutureEpoch
 	const disabled = "ATTESTER_SLASHINGS_DISABLED_EPOCH"
@@ -289,6 +284,13 @@ func ParseConfig(data []byte) (*Config, error) {
 	// between two it runs.
 	previous := Phase0
 	for fork := range forkCount {
+		// A network that does not know of a late fork has neither of its values.
+		_, hasVersion := raw[fork.configName()+"_VERSION"]
+		_, hasEpoch := raw[fork.configName()+"_EPOCH"]
+		if fork > Gloas && !hasVersion && !hasEpoch {
+			c.forks[fork].epoch = FarFutureEpoch
+			continue
+		}
 		if err := raw.decode(fork.configName()+"_VERSION", &c.forks[fork].version); err != nil {
 			return nil, err
 		}
@@ -307,6 +309,27 @@ func ParseConfig(data []byte) (*Config, error) {
 				fork, *epoch, previous, c.forks[previous].epoch)
 		}
 		previous = fork
+	}
+	// The configs of networks without Izar may lack these.
+	withIzar := c.forks[Izar].epoch != FarFutureEpoch
+	for _, v := range []struct {
+		name string
+		out  *uint64
+	}{
+		{"UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY", &c.UnregisteredValidatorWithdrawabilityDelay},
+		{"CORE_SIZE", &c.CoreSize},
+		{"ORBIT_SIZE", &c.OrbitSize},
+		{"ATTESTATION_SUBNET_COUNT_IZAR", &c.AttestationSubnetCountIzar},
+	} {
+		if _, ok := raw[v.name]; !ok && !withIzar {
+			continue
+		}
+		if err := raw.decode(v.name, v.out); err != nil {
+			return nil, err
+		}
+	}
+	if withIzar && c.AttestationSubnetCountIzar == 0 {
+		return nil, errors.New("config: ATTESTATION_SUBNET_COUNT_IZAR cannot be 0")
 	}
 	// The configs of networks that start later may lack these.
 	if c.ForkAt(0) < Gloas {
