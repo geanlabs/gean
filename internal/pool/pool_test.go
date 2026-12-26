@@ -41,17 +41,17 @@ func pack(t *testing.T, c *types.Config, s *izar.BeaconState, p *Pool) *izar.Bea
 		t.Error(err)
 	}
 	for i := range body.ProposerSlashings {
-		if err := transition.ProcessProposerSlashing(c, s, &body.ProposerSlashings[i], testchain.AnySignature); err != nil {
+		if _, err := transition.ProcessProposerSlashing(c, s, &body.ProposerSlashings[i], testchain.AnySignature); err != nil {
 			t.Error(err)
 		}
 	}
 	for i := range body.AttesterSlashings {
-		if err := transition.ProcessAttesterSlashing(c, s, &body.AttesterSlashings[i], testchain.AnySignature); err != nil {
+		if _, err := transition.ProcessAttesterSlashing(c, s, &body.AttesterSlashings[i], testchain.AnySignature); err != nil {
 			t.Error(err)
 		}
 	}
 	for i := range body.Attestations {
-		if err := transition.ProcessAttestation(c, s, &body.Attestations[i], s.LatestBlockHeader.Slot, testchain.AnySignature); err != nil {
+		if _, err := transition.ProcessAttestation(c, s, &body.Attestations[i], s.LatestBlockHeader.Slot, testchain.AnySignature); err != nil {
 			t.Error(err)
 		}
 	}

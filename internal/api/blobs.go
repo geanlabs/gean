@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"net/http"
 	"slices"
 
@@ -120,16 +121,21 @@ func (a *api) blobColumns(r *http.Request, b *foundBlock) ([]*izar.DataColumnSid
 	if held = append(held, rest...); len(held) < half {
 		return nil, notFound("%d columns of block %x are here, and its blobs take %d", len(held), b.root, half)
 	}
-	// This takes much of the processor, so it is done for one request at a time.
-	select {
-	case a.recovering <- struct{}{}:
-		defer func() { <-a.recovering }()
-	case <-r.Context().Done():
-		return nil, r.Context().Err()
-	}
-	all, err := da.Recover(held)
+	all, err := alone(r.Context(), a, func() ([]*izar.DataColumnSidecar, error) { return da.Recover(held) })
 	if err != nil {
 		return nil, err
 	}
 	return all[:half], nil
+}
+
+// alone does what takes much of the processor, for one request at a time.
+func alone[T any](ctx context.Context, a *api, do func() (T, error)) (T, error) {
+	select {
+	case a.slow <- struct{}{}:
+		defer func() { <-a.slow }()
+		return do()
+	case <-ctx.Done():
+		var none T
+		return none, ctx.Err()
+	}
 }

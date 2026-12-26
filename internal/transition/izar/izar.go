@@ -205,12 +205,11 @@ func scaleOrbitReward(set *izar.AttestingSet, amount types.Gwei) (types.Gwei, er
 func GetFlagIndexDeltas(c *types.Config, s *izar.BeaconState, flagIndex int) (rewards, penalties []types.Gwei, err error) {
 	rewards = make([]types.Gwei, len(s.Validators))
 	penalties = make([]types.Gwei, len(s.Validators))
-	previousEpoch := getPreviousEpoch(c, s)
-	set, err := GetAttestingSet(s, previousEpoch)
+	set, err := GetAttestingSet(s, getPreviousEpoch(c, s))
 	if err != nil {
 		return nil, nil, err
 	}
-	participating, err := getUnslashedParticipatingIndices(c, s, flagIndex, previousEpoch)
+	reward, participating, err := flagReward(c, s, set, flagIndex)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -218,34 +217,12 @@ func GetFlagIndexDeltas(c *types.Config, s *izar.BeaconState, flagIndex int) (re
 	if err != nil {
 		return nil, nil, err
 	}
-	leak, err := isInInactivityLeak(c, s)
-	if err != nil {
-		return nil, nil, err
-	}
-	weight := types.Gwei(participationFlagWeights[flagIndex])
-	participatingBalance, err := getTotalBalance(c, s, participating)
-	if err != nil {
-		return nil, nil, err
-	}
-	activeBalance, err := getTotalBalance(c, s, slices.Concat(set.Core, set.Orbit))
-	if err != nil {
-		return nil, nil, err
-	}
-	participatingIncrements, activeIncrements := participatingBalance/c.EffectiveBalanceIncrement, activeBalance/c.EffectiveBalanceIncrement
-	perIncrement, err := getBaseRewardPerIncrement(c, s)
-	if err != nil {
-		return nil, nil, err
-	}
 	isParticipating := members(s, participating)
 	for _, index := range eligible {
-		baseReward := getBaseReward(c, s, index, perIncrement)
 		if isParticipating[index] {
-			if !leak {
-				rewardNumerator := baseReward * weight * participatingIncrements
-				rewards[index] += rewardNumerator / (activeIncrements * weightDenominator)
-			}
+			rewards[index] = reward.Of(s.Validators[index].EffectiveBalance)
 		} else if flagIndex != TimelyHeadFlagIndex {
-			penalties[index] += baseReward * weight / weightDenominator
+			penalties[index] = getBaseReward(c, s, index, reward.PerIncrement) * reward.Weight / weightDenominator
 		}
 	}
 	for _, index := range set.Orbit {
@@ -261,6 +238,70 @@ func GetFlagIndexDeltas(c *types.Config, s *izar.BeaconState, flagIndex int) (re
 		}
 	}
 	return rewards, penalties, nil
+}
+
+// flagReward returns the reward for a flag in the previous epoch, whose attesting set is given, and who has the flag. For
+// the orbit's validators it is before scaleOrbitReward.
+func flagReward(c *types.Config, s *izar.BeaconState, set *izar.AttestingSet, flagIndex int) (*transition.FlagReward, []types.ValidatorIndex, error) {
+	participating, err := getUnslashedParticipatingIndices(c, s, flagIndex, getPreviousEpoch(c, s))
+	if err != nil {
+		return nil, nil, err
+	}
+	balance, err := getTotalBalance(c, s, participating)
+	if err != nil {
+		return nil, nil, err
+	}
+	active, err := getTotalBalance(c, s, slices.Concat(set.Core, set.Orbit))
+	if err != nil {
+		return nil, nil, err
+	}
+	perIncrement, err := getBaseRewardPerIncrement(c, s)
+	if err != nil {
+		return nil, nil, err
+	}
+	leak, err := isInInactivityLeak(c, s)
+	return &transition.FlagReward{
+		Increment: c.EffectiveBalanceIncrement, PerIncrement: perIncrement, Weight: types.Gwei(participationFlagWeights[flagIndex]),
+		Denominator: weightDenominator, Participating: balance, Active: active, Leak: leak,
+	}, participating, err
+}
+
+// AttestationRewards returns the rewards for the votes of the epoch before the state's. The state is of the last slot of
+// its epoch, as votes can be included until then, and stays as it is. The ideal rewards are those of the core. Validators
+// of the orbit get more, as their turn comes less often.
+func AttestationRewards(c *types.Config, s *izar.BeaconState) (*transition.AttestationRewards, error) {
+	// What comes before the rewards at the end of an epoch changes no other list.
+	end := *s
+	end.InactivityScores = slices.Clone(s.InactivityScores)
+	if err := ProcessJustificationAndFinalization(c, &end); err != nil {
+		return nil, err
+	}
+	if err := ProcessInactivityUpdates(c, &end); err != nil {
+		return nil, err
+	}
+	set, err := GetAttestingSet(&end, getPreviousEpoch(c, &end))
+	if err != nil {
+		return nil, err
+	}
+	eligible, err := getEligibleValidatorIndices(c, &end)
+	if err != nil {
+		return nil, err
+	}
+	r := &transition.AttestationRewards{Eligible: members(s, eligible)}
+	for flagIndex := range participationFlagWeights {
+		ideal, _, err := flagReward(c, &end, set, flagIndex)
+		if err != nil {
+			return nil, err
+		}
+		rewards, penalties, err := GetFlagIndexDeltas(c, &end, flagIndex)
+		if err != nil {
+			return nil, err
+		}
+		r.Ideal[flagIndex], r.Flags[flagIndex] = *ideal, transition.Net(rewards, penalties)
+	}
+	rewards, penalties, err := GetInactivityPenaltyDeltas(c, &end)
+	r.Inactivity = transition.Net(rewards, penalties)
+	return r, err
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/beacon-chain.md#new-get_core_target_balance
@@ -715,44 +756,44 @@ func VerifyAttestationSignatures(c *types.Config, s *izar.BeaconState, attestati
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/beacon-chain.md#modified-process_attestation
 func ProcessAttestation(c *types.Config, s *izar.BeaconState, attestation *izar.Attestation,
-	parentSlot types.Slot, verify SignatureVerifier) error {
+	parentSlot types.Slot, verify SignatureVerifier) (types.Gwei, error) {
 	data := &attestation.Data
 	currentEpoch := getCurrentEpoch(c, s)
 	if data.Target.Epoch != getPreviousEpoch(c, s) && data.Target.Epoch != currentEpoch {
-		return fmt.Errorf("attestation target epoch %d is not the previous or current epoch", data.Target.Epoch)
+		return 0, fmt.Errorf("attestation target epoch %d is not the previous or current epoch", data.Target.Epoch)
 	}
 	if data.Target.Epoch != ComputeEpochAtSlot(c, data.Slot) {
-		return fmt.Errorf("attestation target epoch %d does not hold its slot %d", data.Target.Epoch, data.Slot)
+		return 0, fmt.Errorf("attestation target epoch %d does not hold its slot %d", data.Target.Epoch, data.Slot)
 	}
 	// The target epoch is at most the current one, so data.Slot is too low to overflow.
 	if uint64(data.Slot)+c.MinAttestationInclusionDelay > uint64(s.Slot) {
-		return fmt.Errorf("attestation of slot %d included at slot %d, too early", data.Slot, s.Slot)
+		return 0, fmt.Errorf("attestation of slot %d included at slot %d, too early", data.Slot, s.Slot)
 	}
 	if data.Index >= 2 {
-		return fmt.Errorf("attestation index %d, want 0 or 1", data.Index)
+		return 0, fmt.Errorf("attestation index %d, want 0 or 1", data.Index)
 	}
 	attesters, err := GetAttestingIndices(c, s, attestation)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	flags, err := getAttestationParticipationFlagIndices(c, s, data, uint64(s.Slot-data.Slot), parentSlot)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	sameSlot, err := isAttestationSameSlot(c, s, data)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	set, err := GetAttestingSet(s, data.Target.Epoch)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	indexed := &izar.IndexedAttestation{AttestingIndices: attesters, Data: *data, Signature: attestation.Signature}
 	if err := CheckIndexedAttestation(s, indexed); err != nil {
-		return err
+		return 0, err
 	}
 	if err := VerifyAttestationSignatures(c, s, indexed, verify); err != nil {
-		return err
+		return 0, err
 	}
 
 	participation := s.PreviousEpochParticipation
@@ -764,7 +805,7 @@ func ProcessAttestation(c *types.Config, s *izar.BeaconState, attestation *izar.
 	payment := &s.BuilderPendingPayments[paymentIndex]
 	perIncrement, err := getBaseRewardPerIncrement(c, s)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	var proposerRewardNumerator types.Gwei
 	for _, index := range attesters {
@@ -778,7 +819,7 @@ func ProcessAttestation(c *types.Config, s *izar.BeaconState, attestation *izar.
 		baseReward := getBaseReward(c, s, index, perIncrement)
 		if _, inOrbit := slices.BinarySearch(set.Orbit, index); inOrbit {
 			if baseReward, err = scaleOrbitReward(set, baseReward); err != nil {
-				return err
+				return 0, err
 			}
 		}
 		for flagIndex, weight := range participationFlagWeights {
@@ -792,8 +833,9 @@ func ProcessAttestation(c *types.Config, s *izar.BeaconState, attestation *izar.
 	}
 
 	const proposerRewardDenominator = (weightDenominator - proposerWeight) * weightDenominator / proposerWeight
-	increaseBalance(s, getBeaconProposerIndex(c, s), proposerRewardNumerator/proposerRewardDenominator)
-	return nil
+	reward := proposerRewardNumerator / proposerRewardDenominator
+	increaseBalance(s, getBeaconProposerIndex(c, s), reward)
+	return reward, nil
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/beacon-chain.md#modified-verify_block_signature
@@ -863,26 +905,26 @@ func processEpoch(c *types.Config, s *izar.BeaconState) error {
 	return nil
 }
 
-// ProcessBlock applies a block to a state already at its slot. An error leaves the state partly
-// changed.
+// ProcessBlock applies a block to a state already at its slot, and returns what it pays the proposer. An error leaves the
+// state partly changed.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/beacon-chain.md#modified-process_block
-func ProcessBlock(c *types.Config, s *izar.BeaconState, block *izar.BeaconBlock, verify SignatureVerifier) error {
+func ProcessBlock(c *types.Config, s *izar.BeaconState, block *izar.BeaconBlock, verify SignatureVerifier) (rewards transition.BlockRewards, err error) {
 	parentSlot := s.LatestBlockHeader.Slot
 	if err := ProcessParentExecutionPayload(c, s, block); err != nil {
-		return fmt.Errorf("parent execution payload: %w", err)
+		return rewards, fmt.Errorf("parent execution payload: %w", err)
 	}
 	if err := ProcessBlockHeader(c, s, block); err != nil {
-		return err
+		return rewards, err
 	}
 	if err := ProcessWithdrawals(c, s); err != nil {
-		return fmt.Errorf("withdrawals: %w", err)
+		return rewards, fmt.Errorf("withdrawals: %w", err)
 	}
 	if err := ProcessExecutionPayloadBid(c, s, &block.Body.SignedExecutionPayloadBid, verify); err != nil {
-		return fmt.Errorf("execution payload bid: %w", err)
+		return rewards, fmt.Errorf("execution payload bid: %w", err)
 	}
 	if err := ProcessRandao(c, s, &block.Body); err != nil {
-		return err
+		return rewards, err
 	}
 	return processOperations(c, s, &block.Body, parentSlot, verify)
 }
@@ -1046,40 +1088,46 @@ func checkOrbitSignatureCount(c *types.Config, s *izar.BeaconState, body *izar.B
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/beacon-chain.md#modified-process_operations
-func processOperations(c *types.Config, s *izar.BeaconState, body *izar.BeaconBlockBody, parentSlot types.Slot, verify SignatureVerifier) error {
+func processOperations(c *types.Config, s *izar.BeaconState, body *izar.BeaconBlockBody, parentSlot types.Slot, verify SignatureVerifier) (rewards transition.BlockRewards, err error) {
 	if err := CheckSignatureCounts(c, body); err != nil {
-		return err
+		return rewards, err
 	}
 	for i := range body.ProposerSlashings {
-		if err := ProcessProposerSlashing(c, s, &body.ProposerSlashings[i], verify); err != nil {
-			return fmt.Errorf("proposer slashing %d: %w", i, err)
+		reward, err := ProcessProposerSlashing(c, s, &body.ProposerSlashings[i], verify)
+		if err != nil {
+			return rewards, fmt.Errorf("proposer slashing %d: %w", i, err)
 		}
+		rewards.ProposerSlashings += reward
 	}
 	for i := range body.AttesterSlashings {
-		if err := ProcessAttesterSlashing(c, s, &body.AttesterSlashings[i], verify); err != nil {
-			return fmt.Errorf("attester slashing %d: %w", i, err)
+		reward, err := ProcessAttesterSlashing(c, s, &body.AttesterSlashings[i], verify)
+		if err != nil {
+			return rewards, fmt.Errorf("attester slashing %d: %w", i, err)
 		}
+		rewards.AttesterSlashings += reward
 	}
 	// Attestations change neither the attesting sets nor the seeds, so counting the orbit's
 	// signatures before processing them gives the spec's count, and costs no signature check.
 	if err := checkOrbitSignatureCount(c, s, body); err != nil {
-		return err
+		return rewards, err
 	}
 	for i := range body.Attestations {
-		if err := ProcessAttestation(c, s, &body.Attestations[i], parentSlot, verify); err != nil {
-			return fmt.Errorf("attestation %d: %w", i, err)
+		reward, err := ProcessAttestation(c, s, &body.Attestations[i], parentSlot, verify)
+		if err != nil {
+			return rewards, fmt.Errorf("attestation %d: %w", i, err)
 		}
+		rewards.Attestations += reward
 	}
-	return nil
+	return rewards, nil
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/beacon-chain.md#modified-process_proposer_slashing
-func ProcessProposerSlashing(c *types.Config, s *izar.BeaconState, slashing *izar.ProposerSlashing, verify SignatureVerifier) error {
+func ProcessProposerSlashing(c *types.Config, s *izar.BeaconState, slashing *izar.ProposerSlashing, verify SignatureVerifier) (types.Gwei, error) {
 	if err := CheckProposerSlashing(c, s, slashing); err != nil {
-		return err
+		return 0, err
 	}
 	if err := VerifyProposerSlashingSignatures(c, s, slashing, verify); err != nil {
-		return err
+		return 0, err
 	}
 	return slashValidator(c, s, slashing.SignedHeader1.Message.ProposerIndex)
 }

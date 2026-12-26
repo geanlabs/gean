@@ -302,7 +302,7 @@ func ApplyBlock(c *types.Config, h *state.Hasher, s *izar.BeaconState, signed *i
 	if err := verifyBlockSignature(c, s, signed, verify); err != nil {
 		return err
 	}
-	if err := ProcessBlock(c, s, block, verify); err != nil {
+	if _, err := ProcessBlock(c, s, block, verify); err != nil {
 		return err
 	}
 	root, err := h.Root(s)
@@ -328,20 +328,23 @@ func IsSlashableAttestationData(data1, data2 *izar.AttestationData) bool {
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#attester-slashings
-func ProcessAttesterSlashing(c *types.Config, s *izar.BeaconState, slashing *izar.AttesterSlashing, verify SignatureVerifier) error {
+func ProcessAttesterSlashing(c *types.Config, s *izar.BeaconState, slashing *izar.AttesterSlashing, verify SignatureVerifier) (types.Gwei, error) {
 	slashable, err := CheckAttesterSlashing(c, s, slashing)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if err := VerifyAttesterSlashingSignatures(c, s, slashing, verify); err != nil {
-		return err
+		return 0, err
 	}
+	var rewards types.Gwei
 	for _, index := range slashable {
-		if err := slashValidator(c, s, index); err != nil {
-			return err
+		reward, err := slashValidator(c, s, index)
+		if err != nil {
+			return 0, err
 		}
+		rewards += reward
 	}
-	return nil
+	return rewards, nil
 }
 
 // CheckAttesterSlashing makes process_attester_slashing's checks that need no signature, and returns

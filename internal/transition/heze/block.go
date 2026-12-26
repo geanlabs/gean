@@ -30,6 +30,8 @@ type BlockProcessor struct {
 	verify SignatureVerifier
 	cache  *CommitteeCache
 	active types.Gwei // get_total_active_balance
+	// Rewards is what the block has paid its proposer so far.
+	Rewards transition.BlockRewards
 
 	committees map[types.Epoch]*Committees
 	// validators has the index of each public key that was looked up, or -1 if no validator has it.
@@ -348,7 +350,7 @@ func (p *BlockProcessor) ProcessProposerSlashing(slashing *heze.ProposerSlashing
 	if err := VerifyProposerSlashingSignatures(p.config, p.state, slashing, p.verify); err != nil {
 		return err
 	}
-	return p.slashValidator(slashing.SignedHeader1.Message.ProposerIndex)
+	return p.slashValidator(slashing.SignedHeader1.Message.ProposerIndex, &p.Rewards.ProposerSlashings)
 }
 
 // CheckProposerSlashing makes process_proposer_slashing's checks that need no signature.
@@ -395,7 +397,7 @@ func (p *BlockProcessor) ProcessAttesterSlashing(slashing *heze.AttesterSlashing
 	if err := VerifyAttesterSlashingSignatures(p.config, p.state, slashing, p.verify); err != nil {
 		return err
 	}
-	return each(slashable, func(index *types.ValidatorIndex) error { return p.slashValidator(*index) })
+	return each(slashable, func(index *types.ValidatorIndex) error { return p.slashValidator(*index, &p.Rewards.AttesterSlashings) })
 }
 
 // CheckAttesterSlashing makes process_attester_slashing's checks that need no signature, and returns the validators it
@@ -451,7 +453,7 @@ func isSlashableAttestationData(first, second *izar.AttestationData) bool {
 // slashValidator rewards the proposer as the whistleblower too, as every caller in the spec does.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-slash_validator
-func (p *BlockProcessor) slashValidator(slashed types.ValidatorIndex) error {
+func (p *BlockProcessor) slashValidator(slashed types.ValidatorIndex, rewards *types.Gwei) error {
 	c, s := p.config, p.state
 	if err := initiateValidatorExit(c, s, p.active, slashed); err != nil {
 		return err
@@ -469,6 +471,7 @@ func (p *BlockProcessor) slashValidator(slashed types.ValidatorIndex) error {
 	if err := increaseBalance(s, getBeaconProposerIndex(c, s), reward); err != nil {
 		return err
 	}
+	*rewards += reward
 	// A slashed proposer's blocks pay no builder.
 	for i := range s.BuilderPendingPayments {
 		if s.BuilderPendingPayments[i].ProposerIndex == slashed {
@@ -647,6 +650,7 @@ func (p *BlockProcessor) ProcessAttestation(attestation *heze.Attestation, paren
 		}
 	}
 	const denominator = (weightDenominator - proposerWeight) * weightDenominator / proposerWeight
+	p.Rewards.Attestations += numerator / denominator
 	return increaseBalance(s, getBeaconProposerIndex(c, s), numerator/denominator)
 }
 
@@ -765,9 +769,7 @@ func (p *BlockProcessor) ProcessSyncAggregate(aggregate *heze.SyncAggregate) err
 		return err
 	}
 
-	totalBaseRewards := getBaseRewardPerIncrement(c, p.active) * (p.active / c.EffectiveBalanceIncrement)
-	perSlot := totalBaseRewards * syncRewardWeight / weightDenominator / types.Gwei(c.SlotsPerEpoch)
-	participantReward := perSlot / types.Gwei(c.SyncCommitteeSize)
+	participantReward := p.syncReward()
 	proposerReward := participantReward * proposerWeight / (weightDenominator - proposerWeight)
 	p.lookUp(committee)
 	proposer := getBeaconProposerIndex(c, s)
@@ -786,6 +788,35 @@ func (p *BlockProcessor) ProcessSyncAggregate(aggregate *heze.SyncAggregate) err
 		if err := increaseBalance(s, proposer, proposerReward); err != nil {
 			return err
 		}
+		p.Rewards.SyncAggregate += proposerReward
 	}
 	return nil
+}
+
+// syncReward is what a sync committee member gets for a slot, or loses if it does not take part.
+func (p *BlockProcessor) syncReward() types.Gwei {
+	c := p.config
+	totalBaseRewards := getBaseRewardPerIncrement(c, p.active) * (p.active / c.EffectiveBalanceIncrement)
+	perSlot := totalBaseRewards * syncRewardWeight / weightDenominator / types.Gwei(c.SlotsPerEpoch)
+	return perSlot / types.Gwei(c.SyncCommitteeSize)
+}
+
+// SyncCommitteeRewards returns what a sync aggregate pays each member of the committee, which is negative if it costs the
+// member. A validator may have several places, which add up. The proposer's share is not in it.
+func (p *BlockProcessor) SyncCommitteeRewards(aggregate *heze.SyncAggregate) (map[types.ValidatorIndex]int64, error) {
+	committee, reward := p.state.CurrentSyncCommittee.Pubkeys, int64(p.syncReward()) //nolint:gosec // It is far less than there is ether.
+	p.lookUp(committee)
+	rewards := map[types.ValidatorIndex]int64{}
+	for i, pubkey := range committee {
+		index, ok := p.findValidator(pubkey)
+		if !ok {
+			return nil, fmt.Errorf("sync committee member %x is not a validator", pubkey)
+		}
+		if transition.Bit(aggregate.SyncCommitteeBits, uint64(i)) {
+			rewards[index] += reward
+		} else {
+			rewards[index] -= reward
+		}
+	}
+	return rewards, nil
 }

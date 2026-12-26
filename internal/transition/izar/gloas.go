@@ -373,13 +373,13 @@ func getConsolidationChurnLimit(c *types.Config, s *izar.BeaconState) (types.Gwe
 	return churn - churn%c.EffectiveBalanceIncrement, nil
 }
 
-// slashValidator rewards the proposer as the whistleblower too, as every caller in the spec does.
+// slashValidator rewards the proposer as the whistleblower too, as every caller in the spec does. It returns the reward.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-slash_validator
-func slashValidator(c *types.Config, s *izar.BeaconState, slashed types.ValidatorIndex) error {
+func slashValidator(c *types.Config, s *izar.BeaconState, slashed types.ValidatorIndex) (types.Gwei, error) {
 	epoch := getCurrentEpoch(c, s)
 	if err := initiateValidatorExit(c, s, slashed); err != nil {
-		return err
+		return 0, err
 	}
 	v := &s.Validators[slashed]
 	v.Slashed = true
@@ -387,11 +387,12 @@ func slashValidator(c *types.Config, s *izar.BeaconState, slashed types.Validato
 	slashings := &s.Slashings[uint64(epoch)%c.EpochsPerSlashingsVector]
 	sum, err := transition.CheckedAdd(*slashings, v.EffectiveBalance, "slashings")
 	if err != nil {
-		return err
+		return 0, err
 	}
 	*slashings = sum
 	decreaseBalance(s, slashed, v.EffectiveBalance/types.Gwei(c.MinSlashingPenaltyQuotientElectra))
-	increaseBalance(s, getBeaconProposerIndex(c, s), v.EffectiveBalance/types.Gwei(c.WhistleblowerRewardQuotientElectra))
+	reward := v.EffectiveBalance / types.Gwei(c.WhistleblowerRewardQuotientElectra)
+	increaseBalance(s, getBeaconProposerIndex(c, s), reward)
 
 	// A slashed proposer's blocks pay no builder.
 	for i := range s.BuilderPendingPayments {
@@ -399,7 +400,7 @@ func slashValidator(c *types.Config, s *izar.BeaconState, slashed types.Validato
 			s.BuilderPendingPayments[i] = izar.BuilderPendingPayment{}
 		}
 	}
-	return nil
+	return reward, nil
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-process_slot

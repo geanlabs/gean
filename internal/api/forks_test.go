@@ -381,6 +381,10 @@ func TestDutiesAcrossForks(t *testing.T) {
 				t.Errorf("slot %d: %d payload attestations", slot, len(body.PayloadAttestations))
 			}
 		}
+		// The first block has no votes to include, and those from before Izar are not taken in it.
+		if total, _ := f.checkBlockRewards(slot, block); (total > 0) != (slot > 1 && block.Izar == nil) {
+			t.Errorf("slot %d: %d for the proposer", slot, total)
+		}
 		if block.Izar == nil {
 			f.attest(slot)
 		}
@@ -397,6 +401,16 @@ func TestDutiesAcrossForks(t *testing.T) {
 			f.views(block)
 		}
 		f.clock.Advance(f.untilSlot(slot + 1))
+		// The change to Izar is no reward, but moves balances too.
+		if epoch := types.Epoch(slot / perEpoch); slot%perEpoch == perEpoch-1 && epoch > 0 && epoch < 4 {
+			lost := 0
+			if epoch == 1 {
+				lost = voters // Nobody votes in the slot of the genesis block.
+			}
+			if up, down := f.checkAttestationRewards(epoch - 1); up != testchain.Validators-lost || down != lost {
+				t.Errorf("epoch %d: %d validators got something, and %d lost", epoch-1, up, down)
+			}
+		}
 	}
 }
 

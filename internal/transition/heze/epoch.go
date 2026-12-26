@@ -212,7 +212,28 @@ func getBaseRewardPerIncrement(c *types.Config, active types.Gwei) types.Gwei {
 func GetFlagIndexDeltas(c *types.Config, s *heze.BeaconState, flagIndex int) (rewards, penalties []types.Gwei, err error) {
 	rewards, penalties = make([]types.Gwei, len(s.Validators)), make([]types.Gwei, len(s.Validators))
 	previous := getPreviousEpoch(c, s)
-	participating, participatingBalance, err := participants(c, s, flagIndex, previous)
+	reward, participating, err := flagReward(c, s, flagIndex)
+	if err != nil {
+		return nil, nil, err
+	}
+	for i := range s.Validators {
+		v := &s.Validators[i]
+		if !isEligible(v, previous) {
+			continue
+		}
+		switch {
+		case participating[i]:
+			rewards[i] = reward.Of(v.EffectiveBalance)
+		case flagIndex != TimelyHeadFlagIndex:
+			penalties[i] = v.EffectiveBalance / reward.Increment * reward.PerIncrement * reward.Weight / weightDenominator
+		}
+	}
+	return rewards, penalties, nil
+}
+
+// flagReward returns the reward for a flag in the previous epoch, and who has the flag.
+func flagReward(c *types.Config, s *heze.BeaconState, flagIndex int) (*transition.FlagReward, []bool, error) {
+	participating, balance, err := participants(c, s, flagIndex, getPreviousEpoch(c, s))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -221,24 +242,42 @@ func GetFlagIndexDeltas(c *types.Config, s *heze.BeaconState, flagIndex int) (re
 		return nil, nil, err
 	}
 	leak, err := isInInactivityLeak(c, s)
-	if err != nil {
-		return nil, nil, err
+	return &transition.FlagReward{
+		Increment: c.EffectiveBalanceIncrement, PerIncrement: getBaseRewardPerIncrement(c, active),
+		Weight: participationFlagWeights[flagIndex], Denominator: weightDenominator, Participating: balance, Active: active, Leak: leak,
+	}, participating, err
+}
+
+// AttestationRewards returns the rewards for the votes of the epoch before the state's. The state is of the last slot of
+// its epoch, as votes can be included until then, and stays as it is.
+func AttestationRewards(c *types.Config, s *heze.BeaconState) (*transition.AttestationRewards, error) {
+	// What comes before the rewards at the end of an epoch changes no other list.
+	end := *s
+	end.InactivityScores = slices.Clone(s.InactivityScores)
+	if err := ProcessJustificationAndFinalization(c, &end); err != nil {
+		return nil, err
 	}
-	increment, perIncrement, weight := c.EffectiveBalanceIncrement, getBaseRewardPerIncrement(c, active), participationFlagWeights[flagIndex]
+	if err := ProcessInactivityUpdates(c, &end); err != nil {
+		return nil, err
+	}
+	r := &transition.AttestationRewards{Eligible: make([]bool, len(s.Validators))}
 	for i := range s.Validators {
-		v := &s.Validators[i]
-		if !isEligible(v, previous) {
-			continue
-		}
-		baseReward := v.EffectiveBalance / increment * perIncrement
-		switch {
-		case participating[i] && !leak:
-			rewards[i] = baseReward * weight * (participatingBalance / increment) / (active / increment * weightDenominator)
-		case !participating[i] && flagIndex != TimelyHeadFlagIndex:
-			penalties[i] = baseReward * weight / weightDenominator
-		}
+		r.Eligible[i] = isEligible(&s.Validators[i], getPreviousEpoch(c, s))
 	}
-	return rewards, penalties, nil
+	for flagIndex := range participationFlagWeights {
+		ideal, _, err := flagReward(c, &end, flagIndex)
+		if err != nil {
+			return nil, err
+		}
+		rewards, penalties, err := GetFlagIndexDeltas(c, &end, flagIndex)
+		if err != nil {
+			return nil, err
+		}
+		r.Ideal[flagIndex], r.Flags[flagIndex] = *ideal, transition.Net(rewards, penalties)
+	}
+	rewards, penalties, err := GetInactivityPenaltyDeltas(c, &end)
+	r.Inactivity = transition.Net(rewards, penalties)
+	return r, err
 }
 
 // GetInactivityPenaltyDeltas returns no rewards.
