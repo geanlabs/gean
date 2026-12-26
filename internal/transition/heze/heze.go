@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 
@@ -82,11 +83,25 @@ func isActiveValidator(v *heze.Validator, epoch types.Epoch) bool {
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#get_active_validator_indices
 func getActiveValidatorIndices(s *heze.BeaconState, epoch types.Epoch) []types.ValidatorIndex {
-	indices := make([]types.ValidatorIndex, 0, len(s.Validators))
-	for i := range s.Validators {
-		if isActiveValidator(&s.Validators[i], epoch) {
-			indices = append(indices, types.ValidatorIndex(i))
+	var mu sync.Mutex
+	parts := map[int][]types.ValidatorIndex{}
+	transition.InParts(len(s.Validators), func(start, end int) {
+		part := make([]types.ValidatorIndex, 0, end-start)
+		for i := start; i < end; i++ {
+			if isActiveValidator(&s.Validators[i], epoch) {
+				part = append(part, types.ValidatorIndex(i)) //nolint:gosec // It is an index.
+			}
 		}
+		mu.Lock()
+		defer mu.Unlock()
+		parts[start] = part
+	})
+	if len(parts) == 1 {
+		return parts[0]
+	}
+	indices := make([]types.ValidatorIndex, 0, len(s.Validators))
+	for _, start := range slices.Sorted(maps.Keys(parts)) {
+		indices = append(indices, parts[start]...)
 	}
 	return indices
 }
@@ -166,11 +181,34 @@ func newCommittees(c *types.Config, active []types.ValidatorIndex, seed [32]byte
 	}
 }
 
-// CommitteeCache keeps the committees of the last epochs, as to shuffle all validators for each block takes too long. It
-// is safe for concurrent use.
+// CommitteeCache keeps the committees of the last epochs, as to shuffle or search all validators for each block takes too
+// long. It is safe for concurrent use.
 type CommitteeCache struct {
 	mu     sync.Mutex
 	recent []cachedCommittees // the latest used is last
+	// places has where validators were found by their keys. Those of the sync committee are looked up in each block.
+	places map[types.BLSPubkey]int
+}
+
+// maxPlaces is far more than the validators of two sync committees.
+const maxPlaces = 1 << 14
+
+// place returns where a validator was found, if it is there in this state too: states of other branches may have another
+// at that index, or none.
+func (cc *CommitteeCache) place(s *heze.BeaconState, pubkey types.BLSPubkey) (int, bool) {
+	cc.mu.Lock()
+	defer cc.mu.Unlock()
+	i, ok := cc.places[pubkey]
+	return i, ok && i < len(s.Validators) && s.Validators[i].Pubkey == pubkey
+}
+
+func (cc *CommitteeCache) found(pubkey types.BLSPubkey, i int) {
+	cc.mu.Lock()
+	defer cc.mu.Unlock()
+	if cc.places == nil || len(cc.places) >= maxPlaces {
+		cc.places = map[types.BLSPubkey]int{}
+	}
+	cc.places[pubkey] = i
 }
 
 type cachedCommittees struct {
