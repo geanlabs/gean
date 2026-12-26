@@ -33,8 +33,12 @@ import (
 // as a list over its limit, must not decode.
 func sszStatic(t *testing.T, c Case) {
 	newContainer, ok := containers[c.Fork][c.Handler]
+	if list, isList := lists[c.Fork][c.Handler]; isList && !ok {
+		sszList(t, c, list)
+		return
+	}
 	if !ok {
-		t.Skipf("no container %s", c.Handler)
+		t.Fatalf("no container %s", c.Handler)
 	}
 	ds, err := types.Encoder(c.Preset)
 	if err != nil {

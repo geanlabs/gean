@@ -233,8 +233,11 @@ var supported = registry{
 		"fulu ssz_static/PartialDataColumnHeader":        "gean does not take part in the partial column extension",
 		"fulu ssz_static/PartialDataColumnPartsMetadata": "gean does not take part in the partial column extension",
 		"fulu ssz_static/PartialDataColumnSidecar":       "gean does not take part in the partial column extension",
-		"fulu fork":       "gean has no fork before Fulu",
-		"fulu transition": "gean has no fork before Fulu",
+		"heze ssz_static/DepositData":                    "no deposits in blocks from Heze on",
+		"izar ssz_static/DepositData":                    "no deposits in blocks from Heze on",
+		"izar ssz_static/DepositMessage":                 "nobody signs one in Izar",
+		"fulu fork":                                      "gean has no fork before Fulu",
+		"fulu transition":                                "gean has no fork before Fulu",
 	},
 }
 
