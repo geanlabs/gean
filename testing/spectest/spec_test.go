@@ -227,8 +227,14 @@ var supported = registry{
 			"rewards":                                      rewards(transition.GetFlagIndexDeltas, transition.GetInactivityPenaltyDeltas),
 		}},
 	excluded: map[string]string{
-		"light_client/sync":                             "gean serves light clients, and is not one itself",
-		"networking/gossip_partial_data_column_sidecar": "gean does not take part in the partial column extension",
+		"light_client/sync":                              "gean serves light clients, and is not one itself",
+		"networking/gossip_partial_data_column_sidecar":  "gean does not take part in the partial column extension",
+		"fulu ssz_static/PartialDataColumnGroupID":       "gean does not take part in the partial column extension",
+		"fulu ssz_static/PartialDataColumnHeader":        "gean does not take part in the partial column extension",
+		"fulu ssz_static/PartialDataColumnPartsMetadata": "gean does not take part in the partial column extension",
+		"fulu ssz_static/PartialDataColumnSidecar":       "gean does not take part in the partial column extension",
+		"fulu fork":       "gean has no fork before Fulu",
+		"fulu transition": "gean has no fork before Fulu",
 	},
 }
 
@@ -236,6 +242,8 @@ func init() {
 	for fork := types.Fulu; fork <= types.Izar; fork++ {
 		maps.Copy(supported.forks[fork.String()], networking(fork))
 	}
+	maps.Copy(supported.forks["fulu"], lightClient)
+	supported.forks["fulu"]["merkle_proof/single_merkle_proof"] = commitmentsProof
 	maps.Copy(supported.forks["gloas"], lightClient)
 	supported.forks["heze"]["light_client/single_merkle_proof"] = merkleProof
 }

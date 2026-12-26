@@ -18,6 +18,18 @@ import (
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/light-client/p2p-interface.md#configs
 const maxLightClientUpdates = 128
 
+// lightClientData answers with data in the containers of the fork of its slot.
+func (a *api) lightClientData(data any, slot types.Slot) (*answer, error) {
+	data, err := a.Chain.Importer.LightClients().OfItsFork(data)
+	if err != nil {
+		return nil, err
+	}
+	if data == nil {
+		return nil, notFound("the block of slot %d is no longer stored", slot)
+	}
+	return a.container(data, slot, nil)
+}
+
 func (a *api) lightClientBootstrap(r *http.Request) (*answer, error) {
 	root, ok := parseRoot(r.PathValue("block_root"))
 	if !ok {
@@ -30,7 +42,7 @@ func (a *api) lightClientBootstrap(r *http.Request) (*answer, error) {
 	if start == nil {
 		return nil, notFound("no bootstrap for block %x", root)
 	}
-	return a.container(start, start.Header.Beacon.Slot, nil)
+	return a.lightClientData(start, start.Header.Beacon.Slot)
 }
 
 func (a *api) lightClientFinality(r *http.Request) (*answer, error) {
@@ -43,7 +55,7 @@ func (a *api) lightClientFinality(r *http.Request) (*answer, error) {
 	if update == nil {
 		return nil, notFound("no finality update yet")
 	}
-	return a.container(update, update.AttestedHeader.Beacon.Slot, nil)
+	return a.lightClientData(update, update.AttestedHeader.Beacon.Slot)
 }
 
 func (a *api) lightClientOptimistic(*http.Request) (*answer, error) {
@@ -54,7 +66,7 @@ func (a *api) lightClientOptimistic(*http.Request) (*answer, error) {
 	if update == nil {
 		return nil, notFound("no optimistic update yet")
 	}
-	return a.container(update, update.AttestedHeader.Beacon.Slot, nil)
+	return a.lightClientData(update, update.AttestedHeader.Beacon.Slot)
 }
 
 // lightClientUpdates returns the best updates of some periods in a row, from the first that there is one for.
@@ -69,16 +81,27 @@ func (a *api) lightClientUpdates(r *http.Request) (*answer, error) {
 	}
 	perPeriod := a.config.SlotsPerEpoch * a.config.EpochsPerSyncCommitteePeriod
 	now := uint64(a.Chain.CurrentSlot()) / perPeriod
-	var updates []*gloas.LightClientUpdate
+	type update struct {
+		data any
+		slot types.Slot
+	}
+	var updates []update
 	list := []any{}
 	for period := start; period <= now && period-start < count && len(updates) < maxLightClientUpdates; period++ {
-		update, err := alone(r.Context(), a, func() (*gloas.LightClientUpdate, error) { return a.Chain.LightClientUpdate(r.Context(), period) })
+		best, err := alone(r.Context(), a, func() (*gloas.LightClientUpdate, error) { return a.Chain.LightClientUpdate(r.Context(), period) })
 		if err != nil {
 			return nil, err
 		}
-		if update != nil {
-			updates = append(updates, update)
-			list = append(list, a.versioned(update, update.AttestedHeader.Beacon.Slot))
+		var data any
+		if best != nil {
+			if data, err = a.Chain.Importer.LightClients().OfItsFork(best); err != nil {
+				return nil, err
+			}
+		}
+		if data != nil {
+			slot := best.AttestedHeader.Beacon.Slot
+			updates = append(updates, update{data, slot})
+			list = append(list, a.versioned(data, slot))
 		} else if len(updates) > 0 {
 			break
 		}
@@ -87,11 +110,11 @@ func (a *api) lightClientUpdates(r *http.Request) (*answer, error) {
 	return &answer{list: list, ssz: func() ([]byte, error) {
 		encoded := []byte{}
 		for _, update := range updates {
-			one, err := a.config.SSZ().MarshalSSZ(update)
+			one, err := a.config.SSZ().MarshalSSZ(update.data)
 			if err != nil {
 				return nil, err
 			}
-			digest := a.config.ComputeForkDigest(a.Chain.GenesisRoot, transition.ComputeEpochAtSlot(a.config, update.AttestedHeader.Beacon.Slot))
+			digest := a.config.ComputeForkDigest(a.Chain.GenesisRoot, transition.ComputeEpochAtSlot(a.config, update.slot))
 			encoded = binary.LittleEndian.AppendUint64(encoded, uint64(len(digest)+len(one)))
 			encoded = append(append(encoded, digest[:]...), one...)
 		}
@@ -133,7 +156,7 @@ func (n *lightClientNews) add(messages map[string]any) {
 			most := n.signedByMost(&update.SyncAggregate)
 			if update.FinalizedHeader != n.finalized || most && !n.most {
 				n.finalized, n.most = update.FinalizedHeader, most
-				messages["light_client_finality_update"] = n.versioned(update, update.AttestedHeader.Beacon.Slot)
+				n.tell(messages, "light_client_finality_update", update, update.AttestedHeader.Beacon.Slot)
 			}
 		}
 	}
@@ -143,8 +166,16 @@ func (n *lightClientNews) add(messages map[string]any) {
 			logger.Warn(logger.API, "light client optimistic update: %v", err)
 		} else if update != nil && update.AttestedHeader != n.attested {
 			n.attested = update.AttestedHeader
-			messages["light_client_optimistic_update"] = n.versioned(update, update.AttestedHeader.Beacon.Slot)
+			n.tell(messages, "light_client_optimistic_update", update, update.AttestedHeader.Beacon.Slot)
 		}
+	}
+}
+
+func (n *lightClientNews) tell(messages map[string]any, topic string, data any, slot types.Slot) {
+	if data, err := n.Chain.Importer.LightClients().OfItsFork(data); err != nil {
+		logger.Warn(logger.API, "%s: %v", topic, err)
+	} else if data != nil {
+		messages[topic] = n.versioned(data, slot)
 	}
 }
 

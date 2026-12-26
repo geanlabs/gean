@@ -169,7 +169,7 @@ func ProcessExecutionPayload(c *types.Config, s *fulu.BeaconState, body *fulu.Be
 	case uint64(len(body.BlobKZGCommitments)) > c.GetBlobParameters(epoch).MaxBlobsPerBlock:
 		return fmt.Errorf("block has %d blobs, over the limit", len(body.BlobKZGCommitments))
 	}
-	header, err := payloadHeader(c, payload)
+	header, err := PayloadHeader(c, payload)
 	if err != nil {
 		return err
 	}
@@ -187,8 +187,8 @@ type (
 	}, []izar.Withdrawal]
 )
 
-// payloadHeader returns what a state keeps of a payload.
-func payloadHeader(c *types.Config, payload *fulu.ExecutionPayload) (*fulu.ExecutionPayloadHeader, error) {
+// PayloadHeader returns what a state keeps of a payload.
+func PayloadHeader(c *types.Config, payload *fulu.ExecutionPayload) (*fulu.ExecutionPayloadHeader, error) {
 	header := &fulu.ExecutionPayloadHeader{}
 	types.CopyShared(header, payload)
 	// The state outlives the block, so it takes its own copy of the one slice.

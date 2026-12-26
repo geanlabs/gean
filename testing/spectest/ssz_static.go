@@ -19,6 +19,7 @@ import (
 	dynssz "github.com/pk910/dynamic-ssz"
 	"gopkg.in/yaml.v3"
 
+	hezerules "github.com/geanlabs/gean/internal/transition/heze"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/fulu"
 	"github.com/geanlabs/gean/internal/types/gloas"
@@ -163,28 +164,33 @@ var containers = map[string]map[string]func() any{
 // fuluContainers has Gloas's for those that are the same in both forks.
 func fuluContainers() map[string]func() any {
 	containers := gloasContainers()
-	// These are of the network, and not the same.
+	// These are not the same, and gean has no use for them.
 	for _, name := range []string{
-		"NewPayloadRequest", "PartialDataColumnGroupID",
-		"PartialDataColumnPartsMetadata", "PartialDataColumnSidecar", "LightClientBootstrap", "LightClientFinalityUpdate",
-		"LightClientHeader", "LightClientOptimisticUpdate", "LightClientUpdate",
+		"PartialDataColumnGroupID",
+		"PartialDataColumnPartsMetadata", "PartialDataColumnSidecar",
 	} {
 		delete(containers, name)
 	}
 	maps.Copy(containers, map[string]func() any{
-		"AggregateAndProof":       zero[fulu.AggregateAndProof],
-		"SignedAggregateAndProof": zero[fulu.SignedAggregateAndProof],
-		"Attestation":             zero[fulu.Attestation],
-		"AttesterSlashing":        zero[fulu.AttesterSlashing],
-		"BeaconBlock":             zero[fulu.BeaconBlock],
-		"BeaconBlockBody":         zero[fulu.BeaconBlockBody],
-		"BeaconState":             zero[fulu.BeaconState],
-		"DataColumnSidecar":       zero[fulu.DataColumnSidecar],
-		"ExecutionPayload":        zero[fulu.ExecutionPayload],
-		"ExecutionPayloadHeader":  zero[fulu.ExecutionPayloadHeader],
-		"ExecutionRequests":       zero[fulu.ExecutionRequests],
-		"IndexedAttestation":      zero[fulu.IndexedAttestation],
-		"SignedBeaconBlock":       zero[fulu.SignedBeaconBlock],
+		"AggregateAndProof":           zero[fulu.AggregateAndProof],
+		"SignedAggregateAndProof":     zero[fulu.SignedAggregateAndProof],
+		"Attestation":                 zero[fulu.Attestation],
+		"AttesterSlashing":            zero[fulu.AttesterSlashing],
+		"BeaconBlock":                 zero[fulu.BeaconBlock],
+		"BeaconBlockBody":             zero[fulu.BeaconBlockBody],
+		"BeaconState":                 zero[fulu.BeaconState],
+		"DataColumnSidecar":           zero[fulu.DataColumnSidecar],
+		"ExecutionPayload":            zero[fulu.ExecutionPayload],
+		"ExecutionPayloadHeader":      zero[fulu.ExecutionPayloadHeader],
+		"ExecutionRequests":           zero[fulu.ExecutionRequests],
+		"IndexedAttestation":          zero[fulu.IndexedAttestation],
+		"LightClientBootstrap":        zero[fulu.LightClientBootstrap],
+		"LightClientFinalityUpdate":   zero[fulu.LightClientFinalityUpdate],
+		"LightClientHeader":           zero[fulu.LightClientHeader],
+		"LightClientOptimisticUpdate": zero[fulu.LightClientOptimisticUpdate],
+		"LightClientUpdate":           zero[fulu.LightClientUpdate],
+		"NewPayloadRequest":           zero[fulu.NewPayloadRequest],
+		"SignedBeaconBlock":           zero[fulu.SignedBeaconBlock],
 	})
 	return containers
 }
@@ -264,6 +270,7 @@ var hezeContainers = map[string]func() any{
 	"ProposerSlashing":               zero[heze.ProposerSlashing],
 	"SignedAggregateAndProof":        zero[heze.SignedAggregateAndProof],
 	"SignedBeaconBlock":              zero[heze.SignedBeaconBlock],
+	"SyncAggregatorSelectionData":    zero[hezerules.SyncAggregatorSelection],
 	"SignedBeaconBlockHeader":        zero[heze.SignedBeaconBlockHeader],
 	"SignedBLSToExecutionChange":     zero[heze.SignedBLSToExecutionChange],
 	"SignedContributionAndProof":     zero[heze.SignedContributionAndProof],

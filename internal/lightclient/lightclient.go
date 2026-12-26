@@ -17,7 +17,7 @@ import (
 	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
-// The indices of the fields that light clients get proofs of, in the states of Gloas and Heze.
+// The indices of the fields that light clients get proofs of, in the states of Fulu, Gloas and Heze.
 const (
 	finalizedCheckpointField  = 20
 	currentSyncCommitteeField = 22
@@ -35,6 +35,8 @@ func PeriodAt(c *types.Config, slot types.Slot) uint64 {
 // SyncAggregate returns that of a block, or nil if it is of Izar.
 func SyncAggregate(b *versioned.Block) *heze.SyncAggregate {
 	switch {
+	case b.Fulu != nil:
+		return &b.Fulu.Message.Body.SyncAggregate
 	case b.Gloas != nil:
 		return &b.Gloas.Message.Body.SyncAggregate
 	case b.Heze != nil:
@@ -109,13 +111,18 @@ func Prove(r *rules.Rules, s *versioned.State) (types.Root, *Branches, error) {
 	if err != nil {
 		return root, nil, err
 	}
+	// Those of Fulu are shorter, and have zeros before them as the header's.
+	pad, finality := 0, 0
+	if s.Fulu != nil {
+		pad, finality = fuluPad, fuluFinalityPad
+	}
 	b := new(Branches)
-	copy(b.CurrentSyncCommittee[:], proofs[0])
-	copy(b.NextSyncCommittee[:], proofs[1])
+	copy(b.CurrentSyncCommittee[pad:], proofs[0])
+	copy(b.NextSyncCommittee[pad:], proofs[1])
 	// The checkpoint's root is beside its epoch.
 	_, checkpoint := s.Checkpoints()
-	binary.LittleEndian.PutUint64(b.FinalizedRoot[0][:], uint64(checkpoint.Epoch))
-	copy(b.FinalizedRoot[1:], proofs[2])
+	binary.LittleEndian.PutUint64(b.FinalizedRoot[finality][:], uint64(checkpoint.Epoch))
+	copy(b.FinalizedRoot[finality+1:], proofs[2])
 	return root, b, nil
 }
 

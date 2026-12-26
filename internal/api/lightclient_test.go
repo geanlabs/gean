@@ -18,6 +18,7 @@ import (
 	"github.com/geanlabs/gean/internal/store"
 	"github.com/geanlabs/gean/internal/transition/rules"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/fulu"
 	"github.com/geanlabs/gean/internal/types/gloas"
 	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/versioned"
@@ -51,7 +52,16 @@ func (c *lightClient) header(what string, h *gloas.LightClientHeader) {
 	if block == nil {
 		c.t.Fatalf("%s: the header of slot %d is of no block", what, h.Beacon.Slot)
 	}
-	if h.ExecutionBlockHash != block.Bid().ParentBlockHash || !proves(types.Root(h.ExecutionBlockHash), h.ExecutionBranch[:], gloas.ExecutionBlockHashGindex, h.Beacon.BodyRoot) {
+	own, want := block.ExecutionHashes()
+	gindex, branch := gloas.ExecutionBlockHashGindex, h.ExecutionBranch[:]
+	if block.Fulu != nil {
+		// The branch is shorter, with zeros before it.
+		want, gindex = own, fulu.ExecutionBlockHashGindex
+		for len(branch) > 0 && branch[0] == (types.Root{}) {
+			branch = branch[1:]
+		}
+	}
+	if h.ExecutionBlockHash != want || !proves(types.Root(h.ExecutionBlockHash), branch, gindex, h.Beacon.BodyRoot) {
 		c.t.Errorf("%s: execution block hash %x of slot %d is not proven", what, h.ExecutionBlockHash, h.Beacon.Slot)
 	}
 }
