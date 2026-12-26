@@ -28,6 +28,7 @@ func isMissing(err error, root types.Root) bool {
 
 // Blocks, votes and proofs that come before what they need are in the chain once that has come.
 func TestWaiting(t *testing.T) {
+	t.Parallel()
 	n := leantest.New(t, 4, 15)
 	one, two := n.Open(t), n.Open(t)
 	blocks := n.Extend(t, one, 4)
@@ -105,6 +106,7 @@ func TestWaiting(t *testing.T) {
 
 // What is of a slot that is over or far off does not wait.
 func TestNotWaiting(t *testing.T) {
+	t.Parallel()
 	n := leantest.New(t, 4, 15)
 	one, two := n.Open(t), n.Open(t)
 	blocks := n.Extend(t, one, 3)
@@ -115,6 +117,7 @@ func TestNotWaiting(t *testing.T) {
 }
 
 func TestQueue(t *testing.T) {
+	t.Parallel()
 	fill := func(keepOld bool) (slots []types.Slot) {
 		q := queue{max: 3, keepOld: keepOld}
 		for _, slot := range []types.Slot{3, 9, 5, 7, 4} {

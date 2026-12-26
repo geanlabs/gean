@@ -50,6 +50,7 @@ func rootOf(t *testing.T, b *types.SignedBlock) types.Root {
 }
 
 func TestRequests(t *testing.T) {
+	t.Parallel()
 	n := leantest.New(t, 4, 15)
 	hosts := leantest.Hosts(t, 2)
 	ours, theirs := n.Open(t), n.Open(t)
@@ -106,6 +107,7 @@ func TestRequests(t *testing.T) {
 // Requests are answered with all blocks that a peer may ask for, though they are more than fit an answer of
 // the beacon chain. Some clients would take the rest for empty slots.
 func TestLargeAnswer(t *testing.T) {
+	t.Parallel()
 	hosts := leantest.Hosts(t, 2)
 	client, server := exchange.New(hosts[0], limits), exchange.New(hosts[1], limits)
 	const count, size = 120, 200 << 10
@@ -129,6 +131,7 @@ func TestLargeAnswer(t *testing.T) {
 
 // A client does not take blocks that it did not ask for.
 func TestBadAnswers(t *testing.T) {
+	t.Parallel()
 	n := leantest.New(t, 4, 15)
 	c := n.Open(t)
 	blocks := n.Extend(t, c, 3)
@@ -171,6 +174,7 @@ func TestBadAnswers(t *testing.T) {
 }
 
 func TestPeers(t *testing.T) {
+	t.Parallel()
 	n := leantest.New(t, 4, 15)
 	hosts := leantest.Hosts(t, 3)
 	one, two := n.Open(t), n.Open(t)
@@ -205,6 +209,7 @@ func TestPeers(t *testing.T) {
 }
 
 func TestSilentPeer(t *testing.T) {
+	t.Parallel()
 	hosts := leantest.Hosts(t, 2)
 	start(t.Context(), hosts[0], leantest.New(t, 4, 15).Open(t), quick)
 	leantest.Connect(t, hosts[1], hosts[0])
@@ -212,6 +217,7 @@ func TestSilentPeer(t *testing.T) {
 }
 
 func TestConflict(t *testing.T) {
+	t.Parallel()
 	n := leantest.New(t, 4, 15)
 	c := n.Open(t)
 	genesis := c.Status().Head
@@ -256,6 +262,7 @@ func (r *receiver) Vote(_ peer.ID, v *types.SignedAttestation) error            
 func (r *receiver) Proof(_ peer.ID, p *types.SignedAggregatedAttestation) error { return r.take(p) }
 
 func TestGossip(t *testing.T) {
+	t.Parallel()
 	hosts := leantest.Hosts(t, 2)
 	in, out := &receiver{got: make(chan any, 100)}, &receiver{got: make(chan any, 100)}
 	from, err := JoinGossip(hosts[0], out, 4, nil)
@@ -309,6 +316,7 @@ func TestGossip(t *testing.T) {
 }
 
 func TestVerdicts(t *testing.T) {
+	t.Parallel()
 	r := &receiver{got: make(chan any, 10)}
 	g := &Gossip{receiver: r, committees: 4, checking: make(chan struct{}, 1)}
 	vote, err := (&types.SignedAttestation{ValidatorIndex: 5}).MarshalSSZ()
@@ -340,6 +348,7 @@ func TestVerdicts(t *testing.T) {
 }
 
 func TestSubnets(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		validators []types.ValidatorIndex
 		aggregator bool
@@ -361,6 +370,7 @@ func TestSubnets(t *testing.T) {
 }
 
 func TestAdmits(t *testing.T) {
+	t.Parallel()
 	key, err := crypto.GenerateKey()
 	must(t, err)
 	node := func(entries ...enr.Entry) *enode.Node {

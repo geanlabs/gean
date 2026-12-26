@@ -119,11 +119,8 @@ func (s *Service) answerBlocksByRange(_ peer.ID, request []byte) exchange.Answer
 	if err := r.UnmarshalSSZ(request); err != nil || r.Count == 0 || r.Count > MaxRequestBlocks {
 		return fail(exchange.InvalidRequest(fmt.Sprintf("count has to be from 1 to %d", MaxRequestBlocks)))
 	}
-	end := r.StartSlot + types.Slot(r.Count)
-	if end < r.StartSlot {
-		end = ^types.Slot(0)
-	}
-	blocks, err := s.chain.Range(r.StartSlot, end)
+	// There are no blocks at slots that are so high that this overflows.
+	blocks, err := s.chain.Range(r.StartSlot, r.StartSlot+types.Slot(r.Count))
 	if errors.Is(err, chain.ErrPruned) {
 		err = exchange.ErrUnavailable
 	}
