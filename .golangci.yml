@@ -89,6 +89,25 @@ linters:
             - pkg: github.com/geanlabs/gean
               desc: "consensus rules import from gean only core, types, crypto and each other"
 
+        # The two chains share core and nothing else.
+        lean-imports-only-core:
+          list-mode: lax
+          files:
+            - "**/internal/lean/**"
+          allow:
+            - github.com/geanlabs/gean/internal/core
+            - github.com/geanlabs/gean/internal/lean
+          deny:
+            - pkg: github.com/geanlabs/gean
+              desc: "lean imports from gean only core and lean"
+        beacon-imports-no-lean:
+          files:
+            - "**/internal/**"
+            - "!**/internal/lean/**"
+          deny:
+            - pkg: github.com/geanlabs/gean/internal/lean
+              desc: "the beacon chain's code does not import lean's"
+
         # node wires everything together: cmd/gean starts it, and so may tests under testing/.
         only-cmd-imports-node:
           files:

@@ -1,0 +1,21 @@
+package: github.com/geanlabs/gean/internal/lean/types
+output: types_ssz.go
+types:
+  - Checkpoint
+  - AttestationData
+  - Attestation
+  - SignedAttestation
+  - AggregatedAttestation
+  - SingleMessageAggregate
+  - SignedAggregatedAttestation
+  - BlockHeader
+  - BlockBody
+  - Block
+  - MultiMessageAggregate
+  - SignedBlock
+  - Validator
+  - Config
+  - State
+  - BlocksByRootRequest
+  - BlocksByRangeRequest
+  - Status
