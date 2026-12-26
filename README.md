@@ -20,6 +20,8 @@ cd gean
 make build
 ```
 
+On x86-64, lean's signatures need a processor with AVX2, as Intel's have since 2013 and AMD's since 2015.
+
 Or build a Docker image, with no toolchain installed:
 
 ```sh

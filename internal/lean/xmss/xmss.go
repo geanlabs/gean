@@ -32,6 +32,8 @@ import (
 	"runtime"
 	"unsafe"
 
+	"golang.org/x/sys/cpu"
+
 	"github.com/geanlabs/gean/internal/lean/types"
 )
 
@@ -47,8 +49,24 @@ var ErrSlot = errors.New("slot is too large for a signature")
 // Setup prepares leanVM. It takes about a second, and must come before the first proof is made or
 // verified. With arena, the prover keeps the memory it has used, which makes the next proof faster.
 func Setup(arena bool) error {
+	if err := checkCPU(); err != nil {
+		return err
+	}
 	if !C.lean_setup(C.bool(arena)) {
 		return errors.New("leanVM did not start")
+	}
+	return nil
+}
+
+// checkCPU returns an error if the processor lacks instructions that the library is built with. Calling it
+// would kill the program.
+func checkCPU() error {
+	x86, arm := &cpu.X86, &cpu.ARM64
+	switch {
+	case runtime.GOARCH == "amd64" && (!x86.HasAVX2 || !x86.HasBMI1 || !x86.HasBMI2 || !x86.HasFMA || !x86.HasPCLMULQDQ):
+		return errors.New("lean's signatures need a processor with AVX2, BMI2, FMA and PCLMULQDQ, as Intel's have since 2013")
+	case runtime.GOARCH == "arm64" && (!arm.HasAES || !arm.HasPMULL):
+		return errors.New("lean's signatures need a processor with the AES and PMULL instructions")
 	}
 	return nil
 }
@@ -63,6 +81,9 @@ type Key struct {
 
 // NewKey makes the key for slots first to last that comes from seed, which is all there is secret in it.
 func NewKey(seed [32]byte, first, last uint32) (*Key, error) {
+	if err := checkCPU(); err != nil {
+		return nil, err
+	}
 	return newKey(C.lean_key_new(ptr(seed[:]), C.uint32_t(first), C.uint32_t(last)))
 }
 
@@ -70,6 +91,9 @@ func NewKey(seed [32]byte, first, last uint32) (*Key, error) {
 func DecodeKey(data []byte) (*Key, error) {
 	if len(data) == 0 {
 		return nil, errors.New("key file is empty")
+	}
+	if err := checkCPU(); err != nil {
+		return nil, err
 	}
 	return newKey(C.lean_key_decode(ptr(data), C.size_t(len(data))))
 }

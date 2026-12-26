@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"math"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+
+	"golang.org/x/sys/cpu"
 
 	beacon "github.com/geanlabs/gean/internal/core/crypto/xmss"
 	"github.com/geanlabs/gean/internal/lean/types"
@@ -228,4 +231,21 @@ func TestProof(t *testing.T) {
 		t.Error("proved a signature at a slot that has none")
 	}
 	prove([]Signature{sign(t, a, 8, vote)}, nil, []Claim{{8, vote, []types.Pubkey{a.Public()}}}, nil)
+}
+
+func TestOldCPU(t *testing.T) {
+	if runtime.GOARCH != "amd64" {
+		t.Skip("the test takes a feature from an amd64 processor")
+	}
+	defer func(has bool) { cpu.X86.HasAVX2 = has }(cpu.X86.HasAVX2)
+	cpu.X86.HasAVX2 = false
+	if _, err := NewKey([32]byte{1}, 0, 1); err == nil {
+		t.Error("made a key without the instructions for it")
+	}
+	if _, err := DecodeKey([]byte{1}); err == nil || !strings.Contains(err.Error(), "AVX2") {
+		t.Errorf("decoding a key: %v", err)
+	}
+	if err := Setup(false); err == nil {
+		t.Error("started without the instructions for it")
+	}
 }
