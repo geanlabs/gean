@@ -131,13 +131,7 @@ unsafe extern "C" fn lean_verify_proof(claims: *const u8, claims_len: usize, pro
             slice::from_raw_parts(proof, len),
         )
     };
-    let valid = || {
-        let claims = Reader(claims).claims()?;
-        EthereumProof::from_bytes_without_pubkeys(proof, claims)
-            .ok()?
-            .verify()
-            .ok()
-    };
+    let valid = || decode_proof(proof, Reader(claims).claims()?)?.verify().ok();
     matches!(catch_unwind(valid), Ok(Some(())))
 }
 
@@ -152,6 +146,13 @@ unsafe fn reply(result: Result<Vec<u8>, String>, out: *mut u8, cap: usize) -> i6
     sign * n as i64
 }
 
+/// Decodes a proof of signatures alone. leanVM's may prove data blobs too, which lean has no use for, and
+/// too many of them would stop a proof from being merged with others.
+fn decode_proof(data: &[u8], claims: SignatureClaims) -> Option<EthereumProof> {
+    let proof = EthereumProof::from_bytes_without_pubkeys(data, claims).ok()?;
+    proof.da_commitments().is_empty().then_some(proof)
+}
+
 fn prove(request: &[u8]) -> Result<Vec<u8>, String> {
     let mut r = Reader(request);
     let malformed = || "malformed request".to_string();
@@ -164,8 +165,8 @@ fn prove(request: &[u8]) -> Result<Vec<u8>, String> {
     for i in 0..r.number().ok_or_else(malformed)? {
         let claims = r.claims().ok_or_else(malformed)?;
         let len = r.number().ok_or_else(malformed)?;
-        let proof = EthereumProof::from_bytes_without_pubkeys(r.take(len).ok_or_else(malformed)?, claims);
-        proofs.push(proof.map_err(|_| format!("proof {i} cannot be decoded with its claims"))?);
+        let proof = decode_proof(r.take(len).ok_or_else(malformed)?, claims);
+        proofs.push(proof.ok_or_else(|| format!("proof {i} cannot be decoded with its claims"))?);
     }
     let only = r.claims().ok_or_else(malformed)?;
     let declare = (!only.xmss.is_empty()).then_some(ClaimSelection {

@@ -150,7 +150,7 @@ func (p *Proof) Verify() error {
 	if err != nil {
 		return err
 	}
-	if len(p.Data) == 0 || !C.lean_verify_proof(ptr(claims), C.size_t(len(claims)), ptr(p.Data), C.size_t(len(p.Data))) {
+	if len(p.Claims) == 0 || len(p.Data) == 0 || !C.lean_verify_proof(ptr(claims), C.size_t(len(claims)), ptr(p.Data), C.size_t(len(p.Data))) {
 		return errors.New("proof does not verify")
 	}
 	return nil
