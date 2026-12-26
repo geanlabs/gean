@@ -11,3 +11,6 @@ spectests.download/
 
 # The specs that make spec-links downloads
 /specs/
+
+# make lean-xmss
+internal/lean/xmss/lib/

@@ -4,4 +4,6 @@ spectests
 spectests.download
 .claude
 .gocache
+internal/lean/xmss/lib
+internal/lean/xmss/rust/target
 *.log

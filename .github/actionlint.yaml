@@ -1,0 +1,5 @@
+paths:
+  .github/workflows/*.yml:
+    ignore:
+      # GitHub's name for this repository, which actionlint does not know yet.
+      - 'specifying action "\$/\.github/'

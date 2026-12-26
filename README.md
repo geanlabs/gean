@@ -11,7 +11,8 @@ chain. It follows the chain, and proposes and attests with validators.
 
 ## Building
 
-You need Go 1.26 and a C compiler (gcc or clang), as leanVM's Go bindings use cgo:
+You need Linux, Go 1.26, a C compiler (gcc or clang), and Rust by [rustup](https://rustup.rs), which
+builds lean's signature library:
 
 ```sh
 git clone https://github.com/geanlabs/gean.git
