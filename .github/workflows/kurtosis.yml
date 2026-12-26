@@ -108,6 +108,12 @@ jobs:
         run: |
           kurtosis enclave inspect gean || true
           kurtosis enclave dump gean "$RUNNER_TEMP/logs" || true
+      # The HTTP server goes on after one, so the network may too.
+      - name: Look for a panic of gean
+        if: always()
+        run: |
+          logs=("$RUNNER_TEMP"/logs/cl-*-gean-*/output.log "$RUNNER_TEMP"/logs/vc-*-gean-*/output.log)
+          if grep -n -A 20 'panic' "${logs[@]}"; then exit 1; fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
