@@ -45,6 +45,7 @@ testing/testchain/     makes valid chains for tests
 testing/testcollector/ takes telemetry for tests
 testing/testkeys/      writes validator keys for tests
 testing/sim/           multi-node tests in one process on core/p2p/memnet
+testing/leannet/       lean networks of gean and another client in Docker; CI runs them on changes to lean
 testing/kurtosis/      a network with other clients in Docker; CI runs it every night
 ```
 

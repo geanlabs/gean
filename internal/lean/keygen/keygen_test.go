@@ -1,6 +1,7 @@
 package keygen
 
 import (
+	"encoding/hex"
 	"io"
 	"math"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"testing"
 
 	gethcrypto "github.com/ethereum/go-ethereum/crypto"
+	"gopkg.in/yaml.v3"
 
 	"github.com/geanlabs/gean/internal/core/p2p/discovery"
 	"github.com/geanlabs/gean/internal/lean/genesis"
@@ -54,6 +56,23 @@ func TestRun(t *testing.T) {
 	secret, err := gethcrypto.LoadECDSA(filepath.Join(o.Dir, "node1.key"))
 	if err != nil || !secret.PublicKey.Equal(nodes[1].Pubkey()) {
 		t.Errorf("node1's key is not the one in its record: %v", err)
+	}
+
+	raw, err := os.ReadFile(filepath.Join(o.Dir, NamesFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names struct {
+		Validators []struct {
+			Name, Privkey string
+			Count         int
+		}
+	}
+	if err := yaml.Unmarshal(raw, &names); err != nil {
+		t.Fatal(err)
+	}
+	if n := names.Validators; len(n) != 2 || n[1].Name != "node1" || n[1].Count != 1 || n[1].Privkey != hex.EncodeToString(gethcrypto.FromECDSA(secret)) {
+		t.Errorf("names %+v", n)
 	}
 
 	if err := Run(o, io.Discard); err == nil {
