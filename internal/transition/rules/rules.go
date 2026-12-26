@@ -8,6 +8,7 @@ import (
 	"sync"
 	"weak"
 
+	"github.com/geanlabs/gean/internal/core/crypto/xmss"
 	"github.com/geanlabs/gean/internal/state"
 	"github.com/geanlabs/gean/internal/transition"
 	"github.com/geanlabs/gean/internal/transition/gloas"
@@ -24,6 +25,12 @@ import (
 type Verifiers struct {
 	BLS  heze.SignatureVerifier // up to Izar
 	XMSS izar.SignatureVerifier
+}
+
+// Trusting takes the signatures of what was verified before.
+var Trusting = Verifiers{
+	BLS:  func([]types.BLSPubkey, types.Root, types.BLSSignature) error { return nil },
+	XMSS: func(xmss.PublicKey, xmss.Message, xmss.Signature) error { return nil },
 }
 
 // Rules keeps what makes the rules faster from one state to the next. It is safe for concurrent use.
@@ -178,15 +185,9 @@ func (r *Rules) VerifyProposer(parent *versioned.State, b *versioned.Block, v Ve
 // It runs every slot up to the block's before it checks anything else, so the caller must first refuse a block from the
 // future.
 func (r *Rules) Apply(parent *versioned.State, b *versioned.Block, v Verifiers) (*versioned.State, error) {
-	s, err := r.Advance(parent, b.Slot())
+	s, err := r.advancedCopy(parent, b)
 	if err != nil {
 		return nil, err
-	}
-	if s == parent {
-		s = copyState(s)
-	}
-	if b.Fork() != s.Fork() {
-		return nil, fmt.Errorf("block of slot %d is of %s, on a state of %s", b.Slot(), b.Fork(), s.Fork())
 	}
 	switch {
 	case b.Gloas != nil:
@@ -217,11 +218,80 @@ func (r *Rules) Seal(before *versioned.State, b *versioned.Block, v Verifiers) (
 	case b.Heze != nil:
 		err = heze.Seal(r.config, r.hashers.Heze, &r.committees, s.Heze, &b.Heze.Message, v.BLS)
 	default:
-		if err = izar.ProcessBlock(r.config, s.Izar, &b.Izar.Message, v.XMSS); err == nil {
+		if _, err = izar.ProcessBlock(r.config, s.Izar, &b.Izar.Message, v.XMSS); err == nil {
 			b.Izar.Message.StateRoot, err = r.hashers.Izar.Root(s.Izar)
 		}
 	}
 	return s, err
+}
+
+// BlockRewards returns what a valid block paid its proposer. It takes the post state of the block's parent, and leaves it
+// as it is.
+func (r *Rules) BlockRewards(parent *versioned.State, b *versioned.Block) (transition.BlockRewards, error) {
+	s, err := r.advancedCopy(parent, b)
+	if err != nil {
+		return transition.BlockRewards{}, err
+	}
+	if b.Izar != nil {
+		return izar.ProcessBlock(r.config, s.Izar, &b.Izar.Message, Trusting.XMSS)
+	}
+	p, block, err := r.processor(s, b)
+	if err != nil {
+		return transition.BlockRewards{}, err
+	}
+	// Only the next block reads the root of this one's body.
+	err = p.ProcessUnsigned(block, types.Root{})
+	return p.Rewards, err
+}
+
+// SyncCommitteeRewards returns what a block from before Izar paid the members of the sync committee, or cost them. It
+// takes the post state of the block's parent, and leaves it as it is.
+func (r *Rules) SyncCommitteeRewards(parent *versioned.State, b *versioned.Block) (map[types.ValidatorIndex]int64, error) {
+	s, err := r.advancedCopy(parent, b)
+	if err != nil {
+		return nil, err
+	}
+	p, block, err := r.processor(s, b)
+	if err != nil {
+		return nil, err
+	}
+	return p.SyncCommitteeRewards(&block.Body.SyncAggregate)
+}
+
+// AttestationRewards returns the rewards for the votes of the epoch before the state's, which is at the last slot of its
+// own. The formulas are those of the state's fork.
+func (r *Rules) AttestationRewards(s *versioned.State) (*transition.AttestationRewards, error) {
+	if s.Izar != nil {
+		return izar.AttestationRewards(r.config, s.Izar)
+	}
+	return heze.AttestationRewards(r.config, s.AsHeze())
+}
+
+// advancedCopy returns a copy of the state of a block's parent at the block's slot.
+func (r *Rules) advancedCopy(parent *versioned.State, b *versioned.Block) (*versioned.State, error) {
+	s, err := r.Advance(parent, b.Slot())
+	if err != nil {
+		return nil, err
+	}
+	if s == parent {
+		s = copyState(s)
+	}
+	if b.Fork() != s.Fork() {
+		return nil, fmt.Errorf("block of slot %d is of %s, on a state of %s", b.Slot(), b.Fork(), s.Fork())
+	}
+	return s, nil
+}
+
+// processor returns what applies a block from before Izar to a state, and the block as Heze has it.
+func (r *Rules) processor(s *versioned.State, b *versioned.Block) (*heze.BlockProcessor, *hezetypes.BeaconBlock, error) {
+	var block *hezetypes.BeaconBlock
+	if b.Gloas != nil {
+		block = b.Gloas.Message.Heze()
+	} else {
+		block = &b.Heze.Message
+	}
+	p, err := heze.NewBlockProcessor(r.config, &r.committees, s.AsHeze(), Trusting.BLS)
+	return p, block, err
 }
 
 // ForProposal returns a state to choose a block's contents by, given the parent's post state advanced to the block's

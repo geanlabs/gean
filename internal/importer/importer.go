@@ -9,7 +9,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/geanlabs/gean/internal/core/crypto/xmss"
 	"github.com/geanlabs/gean/internal/core/logger"
 	"github.com/geanlabs/gean/internal/execution"
 	"github.com/geanlabs/gean/internal/forkchoice"
@@ -187,17 +186,11 @@ func Rebuild(r *rules.Rules, st *store.Store, block types.Root, held func(types.
 		s = held(root)
 	}
 	for _, signed := range slices.Backward(after) {
-		if s, err = r.Apply(s, signed, trusting); err != nil {
+		if s, err = r.Apply(s, signed, rules.Trusting); err != nil {
 			return nil, fmt.Errorf("rebuild the state of %x: %w", block, err)
 		}
 	}
 	return s, nil
-}
-
-// trusting takes the signatures of what was verified before.
-var trusting = rules.Verifiers{
-	BLS:  func([]types.BLSPubkey, types.Root, types.BLSSignature) error { return nil },
-	XMSS: func(xmss.PublicKey, xmss.Message, xmss.Signature) error { return nil },
 }
 
 // EpochState returns the post state of an imported block, advanced to epoch if it is of an earlier
@@ -305,7 +298,7 @@ func (i *Importer) Rules() *rules.Rules { return i.rules }
 // verifiers returns what checks the signatures of what is being imported.
 func (i *Importer) verifiers() rules.Verifiers {
 	if i.replaying {
-		return trusting
+		return rules.Trusting
 	}
 	return rules.Verifiers{BLS: i.VerifyBLS, XMSS: i.verify.Verify}
 }
@@ -651,7 +644,7 @@ func (i *Importer) OnPayloadAttestationMessage(message *versioned.PayloadAttesta
 
 // OnPayloadVote is OnPayloadAttestationMessage for a message whose signature is verified.
 func (i *Importer) OnPayloadVote(message *versioned.PayloadAttestationMessage) error {
-	return i.onPayloadVote(message, trusting)
+	return i.onPayloadVote(message, rules.Trusting)
 }
 
 func (i *Importer) onPayloadVote(message *versioned.PayloadAttestationMessage, verify rules.Verifiers) error {

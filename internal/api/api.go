@@ -37,8 +37,8 @@ type Options struct {
 type api struct {
 	Options
 	config *types.Config
-	// recovering has the request that recovers columns.
-	recovering chan struct{}
+	// slow has the request that does what takes much of the processor.
+	slow chan struct{}
 }
 
 // Handler returns the handler of all routes.
@@ -66,6 +66,10 @@ func Handler(o Options) http.Handler {
 		"GET /eth/v1/beacon/execution_payload_envelopes/{block_id}": a.envelope,
 		"GET /eth/v1/beacon/blobs/{block_id}":                       a.blobs,
 		"GET /eth/v1/debug/beacon/data_column_sidecars/{block_id}":  a.dataColumns,
+
+		"GET /eth/v1/beacon/rewards/blocks/{block_id}":          a.blockRewards,
+		"POST /eth/v1/beacon/rewards/sync_committee/{block_id}": a.syncCommitteeRewards,
+		"POST /eth/v1/beacon/rewards/attestations/{epoch}":      a.attestationRewards,
 
 		"POST /eth/v2/beacon/blocks":                        a.synced(a.publishBlock),
 		"POST /eth/v1/beacon/execution_payload_envelopes":   a.synced(a.publishEnvelope),

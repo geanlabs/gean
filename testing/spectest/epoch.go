@@ -61,6 +61,15 @@ func operation[S, T any](file string, step func(*types.Config, *S, *T) error) fu
 	}
 }
 
+// paidOperation is signedOperation for a step that returns what it pays the proposer.
+func paidOperation[T any](file string,
+	step func(*types.Config, *izar.BeaconState, *T, transition.SignatureVerifier) (types.Gwei, error)) func(*testing.T, Case) {
+	return signedOperation(file, func(config *types.Config, s *izar.BeaconState, op *T, verify transition.SignatureVerifier) error {
+		_, err := step(config, s, op, verify)
+		return err
+	})
+}
+
 // signedOperation is operation for a step that verifies signatures.
 func signedOperation[T any](file string,
 	step func(*types.Config, *izar.BeaconState, *T, transition.SignatureVerifier) error) func(*testing.T, Case) {
@@ -150,7 +159,8 @@ func attestation(t *testing.T, c Case) {
 		t.Fatal("meta.yaml has no parent_slot")
 	}
 	operation("attestation.ssz_snappy", func(config *types.Config, s *izar.BeaconState, a *izar.Attestation) error {
-		return transition.ProcessAttestation(config, s, a, *meta.ParentSlot, meta.verifier())
+		_, err := transition.ProcessAttestation(config, s, a, *meta.ParentSlot, meta.verifier())
+		return err
 	})(t, c)
 }
 

@@ -271,7 +271,7 @@ func (c *Chain) Build(parent *Block, slot types.Slot, o Options) *Block {
 	}
 	envelope.Message.Payload.BlockHash = bid.BlockHash
 
-	if err := transition.ProcessBlock(config, s, &block, AnySignature); err != nil {
+	if _, err := transition.ProcessBlock(config, s, &block, AnySignature); err != nil {
 		c.t.Fatalf("slot %d: %v", slot, err)
 	}
 	block.StateRoot = c.stateRoot(s)
