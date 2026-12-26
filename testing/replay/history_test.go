@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/geanlabs/gean/internal/core/storage"
+	"github.com/geanlabs/gean/internal/node"
 	"github.com/geanlabs/gean/internal/store"
 	"github.com/geanlabs/gean/internal/types"
 )
@@ -105,6 +106,7 @@ func TestHistory(t *testing.T) {
 		}
 	}()
 
+	node.LimitGarbage()
 	r, imported, started := newReplay(c, store.New(c, backend)), 0, time.Now()
 	err = r.run(strings.Fields(os.Getenv("ERAS")), int(count), func() {
 		if imported++; imported%256 == 0 {
