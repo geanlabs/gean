@@ -137,6 +137,9 @@ func (s *Signer) Validators() []types.ValidatorIndex {
 	return indices
 }
 
+// Has reports whether the signer has the keys of a validator.
+func (s *Signer) Has(index types.ValidatorIndex) bool { return s.find(index) != nil }
+
 // Attest signs data for every validator. A validator that cannot sign is left out, and the error says why.
 func (s *Signer) Attest(data *types.AttestationData) ([]types.SignedAttestation, error) {
 	message, err := data.HashTreeRoot()

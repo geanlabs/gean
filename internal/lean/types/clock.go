@@ -24,14 +24,8 @@ func (c SlotClock) Interval(ms uint64) uint64 { return c.Intervals(ms) % Interva
 // Intervals is how many whole intervals have passed since genesis.
 func (c SlotClock) Intervals(ms uint64) uint64 { return c.sinceGenesis(ms) / c.intervalMs() }
 
-// NextInterval is when the first interval after ms starts: genesis, if ms is before it.
-func (c SlotClock) NextInterval(ms uint64) uint64 {
-	genesis := c.genesisMs()
-	if ms < genesis {
-		return genesis
-	}
-	return genesis + (c.Intervals(ms)+1)*c.intervalMs()
-}
+// StartOf is when the given interval since genesis starts.
+func (c SlotClock) StartOf(intervals uint64) uint64 { return c.genesisMs() + intervals*c.intervalMs() }
 
 func (c SlotClock) intervalMs() uint64 { return c.SlotMs / IntervalsPerSlot }
 
