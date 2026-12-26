@@ -32,7 +32,7 @@ jobs:
             nodes: prysm gean gean-supernode teku lodestar nimbus silver ethlambda
             validators: 32,32,32
           - network: gloas
-            nodes: prysm gean gean-supernode teku lodestar nimbus lighthouse silver ethlambda
+            nodes: prysm gean gean-supernode teku lodestar nimbus silver ethlambda
             validators: 32,32,32
     permissions:
       contents: read

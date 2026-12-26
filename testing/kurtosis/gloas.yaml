@@ -1,5 +1,6 @@
 # A chain that starts with Gloas and gets to Heze in epoch 2. All validators are gean's, as in upgrade.yaml. A genesis of
 # Gloas has no place for the keys that validators need for Izar, so that comes long after the test has ended.
+# Lighthouse is not here, as its version for the devnet disconnects from its peers when Heze starts and stays behind.
 participants:
   - cl_type: prysm
     cl_image: ethpandaops/prysm-beacon-chain:orb-devnet-1-minimal-940976c
@@ -36,12 +37,6 @@ participants:
     supernode: true
   - cl_type: nimbus
     cl_image: ethpandaops/nimbus-eth2:orb-devnet-1-minimal-91c2272
-    el_type: geth
-    el_image: ethpandaops/geth:hegota-devnet-1-137e737
-    validator_count: 0
-    supernode: true
-  - cl_type: lighthouse
-    cl_image: ethpandaops/lighthouse:orb-devnet-1-fbd087d
     el_type: geth
     el_image: ethpandaops/geth:hegota-devnet-1-137e737
     validator_count: 0
