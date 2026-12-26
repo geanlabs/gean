@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -133,6 +134,7 @@ func TestValidatorsFinalize(t *testing.T) {
 	stopped := make(chan struct{})
 	go func() { defer close(stopped); n.Run() }()
 	defer func() { cancel(); <-stopped }()
+	var gone atomic.Bool
 	// Other nodes do not hand out a payload apart from its block, and some answer in JSON only.
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/eth/v1/validator/execution_payload_envelopes/") {
@@ -145,7 +147,16 @@ func TestValidatorsFinalize(t *testing.T) {
 		handler.ServeHTTP(w, r)
 	}))
 	defer server.Close()
-	cfg.BeaconNode = server.URL
+	// The preferred node goes away in the first epoch.
+	preferred := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if cfg.Clock.Now().After(clock.FromUnixMilli(genesisMs + 5*c.SlotDurationMs)) {
+			gone.Store(true)
+			panic(http.ErrAbortHandler)
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	defer preferred.Close()
+	cfg.BeaconNodes = []string{preferred.URL, server.URL}
 
 	events, unsubscribe := n.Subscribe()
 	defer unsubscribe()
@@ -171,6 +182,9 @@ func TestValidatorsFinalize(t *testing.T) {
 				finalized = true
 			}
 		}
+	}
+	if !gone.Load() {
+		t.Error("the preferred node was not used after it went away")
 	}
 	head := n.Summary()
 	// A slow machine may miss some.
@@ -281,7 +295,7 @@ func TestValidatorsAcrossForks(t *testing.T) {
 		handler.ServeHTTP(w, r)
 	}))
 	defer server.Close()
-	cfg.BeaconNode = server.URL
+	cfg.BeaconNodes = []string{server.URL}
 	events, unsubscribe := n.Subscribe()
 	defer unsubscribe()
 	client, stopClient := context.WithCancel(ctx)
@@ -429,10 +443,6 @@ func TestChecksTheNode(t *testing.T) {
 		_, _ = w.Write([]byte(answer))
 	}))
 	defer server.Close()
-	node, err := newBeaconNode(c, server.URL+"/")
-	if err != nil {
-		t.Fatal(err)
-	}
 	seed := [32]byte{1}
 	proofs, err := vrf.KeyFromSeed(seed, 0, 15)
 	if err != nil {
@@ -442,7 +452,7 @@ func TestChecksTheNode(t *testing.T) {
 	key := &keys.Key{PublicKey: xmss.PublicKey{1}, VRF: proofs}
 	name := hexString(key.PublicKey[:])
 	cl := &client{
-		Config: Config{Clock: clock.Real{}}, metrics: newMetrics(), config: c, node: node, keys: map[string]*keys.Key{name: key},
+		Config: Config{Clock: clock.Real{}}, metrics: newMetrics(), config: c, nodes: usableNodes(t, c, server.URL+"/"), keys: map[string]*keys.Key{name: key},
 		byIndex: map[types.ValidatorIndex]account{}, found: map[string]bool{}, cannotPropose: map[types.ValidatorIndex]bool{},
 	}
 

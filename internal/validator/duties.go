@@ -120,7 +120,9 @@ func (c *client) refresh(ctx context.Context, slot types.Slot) error {
 			c.telemetry.Scheduled(c.currentSlot(), e, duties.proposers)
 		}
 	}
-	if err := c.node.json(ctx, "POST", "/eth/v1/validator/prepare_beacon_proposer", prepare, nil); err != nil {
+	if _, err := c.nodes.everywhere(ctx, func(ctx context.Context, n *beaconNode) error {
+		return n.json(ctx, "POST", "/eth/v1/validator/prepare_beacon_proposer", prepare, nil)
+	}); err != nil {
 		errs = append(errs, err)
 	}
 	if err := c.subscribe(ctx, slot); err != nil {
@@ -151,7 +153,7 @@ func (c *client) findValidators(ctx context.Context, epoch types.Epoch) error {
 	if len(missing) == 0 {
 		return nil
 	}
-	list, err := c.node.validators(ctx, missing)
+	list, err := ask(ctx, c.nodes, query{}, func(ctx context.Context, n *beaconNode) ([]registered, error) { return n.validators(ctx, missing) })
 	if err != nil {
 		return err
 	}
@@ -187,23 +189,29 @@ func (c *client) findValidators(ctx context.Context, epoch types.Epoch) error {
 }
 
 func (c *client) syncDuties(ctx context.Context, epoch types.Epoch, indices []string) ([]syncDuty, error) {
-	list, err := c.node.syncDuties(ctx, epoch, indices)
+	list, err := ask(ctx, c.nodes, query{}, func(ctx context.Context, n *beaconNode) ([]syncDuty, error) { return n.syncDuties(ctx, epoch, indices) })
 	return slices.DeleteFunc(list, func(one syncDuty) bool { return !c.signs(one.Validator, c.config.ForkAt(epoch)) }), err
 }
 
 func (c *client) fetch(ctx context.Context, epoch types.Epoch, indices []string) (*epochDuties, error) {
+	return ask(ctx, c.nodes, query{}, func(ctx context.Context, n *beaconNode) (*epochDuties, error) {
+		return c.fetchFrom(ctx, n, epoch, indices)
+	})
+}
+
+func (c *client) fetchFrom(ctx context.Context, n *beaconNode, epoch types.Epoch, indices []string) (*epochDuties, error) {
 	d := &epochDuties{
 		proposers: map[types.Slot]types.ValidatorIndex{}, attesters: map[types.Slot][]duty{}, payload: map[types.Slot][]types.ValidatorIndex{},
 	}
-	proposers, root, err := c.node.duties(ctx, "v2/validator/duties/proposer", epoch, nil)
+	proposers, root, err := n.duties(ctx, "v2/validator/duties/proposer", epoch, nil)
 	if err != nil {
 		return nil, err
 	}
-	attesters, attesterRoot, err := c.node.duties(ctx, "v1/validator/duties/attester", epoch, indices)
+	attesters, attesterRoot, err := n.duties(ctx, "v1/validator/duties/attester", epoch, indices)
 	if err != nil {
 		return nil, err
 	}
-	payload, payloadRoot, err := c.node.duties(ctx, "v1/validator/duties/ptc", epoch, indices)
+	payload, payloadRoot, err := n.duties(ctx, "v1/validator/duties/ptc", epoch, indices)
 	if err != nil {
 		return nil, err
 	}
@@ -251,11 +259,12 @@ type preference struct {
 type signedPreference struct {
 	message   izar.ProposerPreferences
 	signature signature
-	sent      bool
+	// sent has the nodes that took it.
+	sent map[*beaconNode]bool
 }
 
 // sendPreferences tells builders what the coming proposers want of payloads. Each message is signed once,
-// and sent until the node takes it.
+// and sent to each node until that takes it.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/validator.md#broadcasting-signedproposerpreferences
 func (c *client) sendPreferences(ctx context.Context, slot types.Slot) error {
@@ -279,7 +288,7 @@ func (c *client) sendPreferences(ctx context.Context, slot types.Slot) error {
 			}
 			p := preference{at, validator, duties.dependentRoot}
 			if due[p] = c.preferences[p]; due[p] == nil {
-				due[p] = &signedPreference{message: izar.ProposerPreferences{
+				due[p] = &signedPreference{sent: map[*beaconNode]bool{}, message: izar.ProposerPreferences{
 					DependentRoot: p.dependentRoot, ProposalSlot: at, ValidatorIndex: validator, FeeRecipient: c.FeeRecipient, TargetGasLimit: c.GasLimit,
 				}}
 				unsigned = append(unsigned, due[p])
@@ -297,25 +306,37 @@ func (c *client) sendPreferences(ctx context.Context, slot types.Slot) error {
 	// Those of slots that are over, or that a reorg took away, are not needed again.
 	c.preferences = due
 
-	messages := map[types.Fork][]any{}
-	for p, signed := range due {
-		if signed.sent {
-			continue
-		}
-		fork := c.config.ForkAt(c.epoch(p.slot))
-		var message any = &heze.SignedProposerPreferences{Message: signed.message, Signature: signed.signature.bls}
-		if fork == types.Izar {
-			message = &izar.SignedProposerPreferences{Message: signed.message, Signature: signed.signature.pq}
-		}
-		messages[fork] = append(messages[fork], message)
-	}
-	for fork, list := range messages {
-		if err := submit(ctx, c.node, "/eth/v1/validator/proposer_preferences", fork, list); err != nil {
-			errs = append(errs, err)
-			continue
-		}
+	for _, fork := range []types.Fork{types.Gloas, types.Heze, types.Izar} {
+		list := map[*signedPreference]any{}
 		for p, signed := range due {
-			signed.sent = signed.sent || c.config.ForkAt(c.epoch(p.slot)) == fork
+			if c.config.ForkAt(c.epoch(p.slot)) != fork {
+				continue
+			}
+			list[signed] = &heze.SignedProposerPreferences{Message: signed.message, Signature: signed.signature.bls}
+			if fork == types.Izar {
+				list[signed] = &izar.SignedProposerPreferences{Message: signed.message, Signature: signed.signature.pq}
+			}
+		}
+		if len(list) == 0 {
+			continue
+		}
+		results, err := c.nodes.everywhere(ctx, func(ctx context.Context, n *beaconNode) error {
+			var messages []any
+			for signed, message := range list {
+				if !signed.sent[n] {
+					messages = append(messages, message)
+				}
+			}
+			if len(messages) == 0 {
+				return nil
+			}
+			return submit(ctx, n, "/eth/v1/validator/proposer_preferences", fork, messages)
+		})
+		errs = append(errs, err)
+		for n, err := range results {
+			for signed := range list {
+				signed.sent[n] = signed.sent[n] || err == nil
+			}
 		}
 	}
 	return errors.Join(errs...)

@@ -65,6 +65,10 @@ bin/gean validator --network ./network --data-dir ./validator --keys-dir ./keys 
 On a network that gets to Izar later, validators sign with BLS keys until then. Give the client both kinds, the
 BLS keys with `--bls-keys-dir` and `--bls-secrets-dir`, and it changes over at the fork by itself.
 
+`--beacon-nodes` takes several URLs, the preferred first. The client asks each once a slot how it is and uses the
+first of the fittest. If that fails or takes too long, it asks the next. Nothing is signed by the word of a node that
+says it is syncing or has not verified its head, and a node of another network is not used.
+
 A key's public key depends on the range of leaves and slots it is made over, which `--xmss-leaves` and
 `--vrf-slots` give as the network chose them. The first start derives each key, about 25 seconds per key
 and core over 2^20 leaves, unless the network publishes its keys' caches as `eth2-val-tools pq-keys` writes
@@ -92,7 +96,7 @@ gean knows a copy by the time at which its file was made, on Linux and file syst
 disk or virtual machine that is put back as a whole, nor a file or directory that was linked or moved away and then
 moved back. `accept-copy` is for those too.
 
-With `--enable-doppelganger-protection`, a validator signs nothing until the beacon node has seen no other client
+With `--enable-doppelganger-protection`, a validator signs nothing until a beacon node has seen no other client
 run it for an epoch in which it had to vote, and `gean validator` stops if it sees one. It costs the duties of two
 epochs or more at each start, and the node needs peers. It does not notice a client that is down at the time, or
 that starts at the same time, and it does nothing in the first epoch of a chain.

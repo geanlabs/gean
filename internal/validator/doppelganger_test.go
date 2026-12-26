@@ -69,11 +69,7 @@ func newWatcher(t *testing.T, node *liveNode) *client {
 	server := httptest.NewServer(node)
 	t.Cleanup(server.Close)
 	c := testchain.Config(t)
-	b, err := newBeaconNode(c, server.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return &client{Config: Config{Clock: clock.Real{}, Doppelganger: true}, config: c, node: b, metrics: newMetrics(), watched: map[types.ValidatorIndex]*watch{}}
+	return &client{Config: Config{Clock: clock.Real{}, Doppelganger: true}, config: c, nodes: usableNodes(t, c, server.URL), metrics: newMetrics(), watched: map[types.ValidatorIndex]*watch{}}
 }
 
 // Validator 7 is found in epoch 2, so it is watched from epoch 3 on. An epoch has 8 slots.
@@ -194,7 +190,7 @@ func TestWatchedDuties(t *testing.T) {
 // The client stops once it sees another with its validators.
 func TestDoppelgangerStopsTheClient(t *testing.T) {
 	c := newWatcher(t, &liveNode{seen: map[types.Epoch][]string{2: {"7"}}})
-	c.changed, c.seen = make(chan struct{}), map[string]types.Slot{}
+	c.changed = make(chan struct{})
 	c.genesisMs = clock.UnixMilli(c.Clock) - 16*c.config.SlotDurationMs - c.config.SlotDurationMs*95/100
 	c.watchNew(7, 1)
 	done := make(chan error, 1)

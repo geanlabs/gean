@@ -47,10 +47,6 @@ func newBLSClient(t *testing.T, slot types.Slot, node *recordingNode) *client {
 	node.bodies = map[string]string{}
 	server := httptest.NewServer(node)
 	t.Cleanup(server.Close)
-	b, err := newBeaconNode(c, server.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
 	dir := t.TempDir()
 	testkeys.WriteBLS(t, dir+"/keys", dir+"/secrets", [32]byte{31: 1})
 	loaded, err := keys.LoadBLS(t.Context(), dir+"/keys", dir+"/secrets")
@@ -65,7 +61,7 @@ func newBLSClient(t *testing.T, slot types.Slot, node *recordingNode) *client {
 	const genesisMs = 1_000_000
 	return &client{
 		Config: Config{Clock: fastClock{start: clock.FromUnixMilli(genesisMs + uint64(slot)*c.SlotDurationMs + c.SlotDurationMs/2), began: time.Now(), speed: 1}},
-		config: c, node: b, metrics: newMetrics(), signer: s, genesisMs: genesisMs, changed: make(chan struct{}),
+		config: c, nodes: usableNodes(t, c, server.URL), metrics: newMetrics(), signer: s, genesisMs: genesisMs, changed: make(chan struct{}),
 		byIndex: map[types.ValidatorIndex]account{7: {bls: loaded[0]}},
 	}
 }
