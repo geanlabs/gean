@@ -1,0 +1,70 @@
+name: history
+
+# Imports blocks that real networks had: the newest of mainnet, and those with which Hoodi went from Fulu to Gloas. It
+# also limits the time, memory and disk space that this takes.
+on:
+  schedule:
+    - cron: "0 1 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - testing/replay/**
+      - .github/workflows/history.yml
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - network: mainnet
+            eras: latest
+            blocks: 2000
+          # Gloas starts with the first slot of the last one.
+          - network: hoodi
+            eras: 560 561 562
+            blocks: 9000
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Get the files
+        env:
+          NETWORK: ${{ matrix.network }}
+          WANTED: ${{ matrix.eras }}
+        run: |
+          mkdir "$RUNNER_TEMP/eras"
+          cd "$RUNNER_TEMP/eras"
+          curl -fsSL --retry 3 "https://raw.githubusercontent.com/eth-clients/$NETWORK/main/metadata/config.yaml" -o config.yaml
+          curl -fsSL --retry 3 "https://$NETWORK.era.nimbus.team/" | grep -oE "$NETWORK-[0-9]{5}-[0-9a-f]{8}\.era" | sort -u > list
+          if [[ $WANTED == latest ]]; then
+            files=$(tail -n 2 list)
+          else
+            files=$(for era in $WANTED; do grep "^$NETWORK-$(printf %05d "$era")-" list; done)
+          fi
+          for file in $files; do
+            curl -fsSL --retry 3 "https://$NETWORK.era.nimbus.team/$file" -o "$file"
+            ERAS+=" $PWD/$file"
+          done
+          ls -l
+          {
+            echo "ERAS=$ERAS"
+            echo "CONFIG=$PWD/config.yaml"
+          } >> "$GITHUB_ENV"
+      - name: Import the blocks
+        env:
+          BLOCKS: ${{ matrix.blocks }}
+        run: go test -tags replay ./testing/replay -run TestHistory -count=1 -v -timeout 5h
