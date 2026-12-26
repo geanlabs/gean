@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
@@ -382,19 +383,25 @@ func (a *api) validator(r *http.Request) (*answer, error) {
 	return &answer{data: registry.json(indices[0]), meta: meta}, nil
 }
 
-func (a *api) validatorBalances(r *http.Request) (*answer, error) {
+// listed returns the validators that a request names in its query or body, or all.
+func (a *api) listed(r *http.Request) (*registry, []types.ValidatorIndex, map[string]any, error) {
 	ids := queryList(r, "id")
 	if r.Method == http.MethodPost {
 		if err := body(r, &ids); err != nil {
-			return nil, err
+			return nil, nil, nil, err
 		}
 	}
 	s, meta, err := a.findState(r)
 	if err != nil {
-		return nil, err
+		return nil, nil, nil, err
 	}
 	registry := a.registryOf(s)
 	indices, err := registry.find(ids)
+	return registry, indices, meta, err
+}
+
+func (a *api) validatorBalances(r *http.Request) (*answer, error) {
+	registry, indices, meta, err := a.listed(r)
 	if err != nil {
 		return nil, err
 	}
@@ -403,6 +410,83 @@ func (a *api) validatorBalances(r *http.Request) (*answer, error) {
 		list = append(list, map[string]any{"index": decimal(index), "balance": decimal(registry.balances[index])})
 	}
 	return &answer{data: list, meta: meta}, nil
+}
+
+func (a *api) validatorIdentities(r *http.Request) (*answer, error) {
+	registry, indices, meta, err := a.listed(r)
+	if err != nil {
+		return nil, err
+	}
+	list := []any{}
+	for _, index := range indices {
+		list = append(list, map[string]any{
+			"index": decimal(index), "pubkey": hexString(registry.key(index)), "activation_epoch": decimal(registry.life(index).active),
+		})
+	}
+	return &answer{data: list, meta: meta, ssz: func() ([]byte, error) {
+		var encoded []byte
+		for _, index := range indices {
+			encoded = binary.LittleEndian.AppendUint64(encoded, uint64(index))
+			encoded = append(encoded, registry.key(index)...)
+			encoded = binary.LittleEndian.AppendUint64(encoded, uint64(registry.life(index).active))
+		}
+		return encoded, nil
+	}}, nil
+}
+
+// builders returns the builders of a state, or those with one of some IDs and statuses.
+func (a *api) builders(r *http.Request) (*answer, error) {
+	var filter struct{ IDs, Statuses []string }
+	if err := body(r, &filter); err != nil {
+		return nil, err
+	}
+	for _, status := range filter.Statuses {
+		if !slices.Contains([]string{"pending", "active", "exited"}, status) {
+			return nil, badRequest("invalid status %q", status)
+		}
+	}
+	s, meta, err := a.findState(r)
+	if err != nil {
+		return nil, err
+	}
+	// Those of Izar differ in their keys only.
+	type builder struct {
+		container               any
+		deposited, withdrawable types.Epoch
+	}
+	var list []builder
+	known := part(s, func(s *izar.BeaconState) *registry {
+		for i := range s.Builders {
+			b := &s.Builders[i]
+			list = append(list, builder{b, b.DepositEpoch, b.WithdrawableEpoch})
+		}
+		return &registry{count: len(list), keySize: len(izar.XMSSPubkey{}), key: func(i types.ValidatorIndex) []byte { return s.Builders[i].Pubkey[:] }}
+	}, func(s *heze.BeaconState) *registry {
+		for i := range s.Builders {
+			b := &s.Builders[i]
+			list = append(list, builder{b, b.DepositEpoch, b.WithdrawableEpoch})
+		}
+		return &registry{count: len(list), keySize: len(types.BLSPubkey{}), key: func(i types.ValidatorIndex) []byte { return s.Builders[i].Pubkey[:] }}
+	})
+	indices, err := known.find(filter.IDs)
+	if err != nil {
+		return nil, err
+	}
+	_, finalized := s.Checkpoints()
+	found := []any{}
+	for _, index := range indices {
+		b, status := list[index], "pending"
+		switch {
+		case b.withdrawable != types.FarFutureEpoch:
+			status = "exited"
+		case b.deposited < finalized.Epoch:
+			status = "active"
+		}
+		if len(filter.Statuses) == 0 || slices.Contains(filter.Statuses, status) {
+			found = append(found, map[string]any{"index": decimal(index), "status": status, "builder": lazy{b.container}})
+		}
+	}
+	return &answer{data: found, meta: meta}, nil
 }
 
 func (a *api) committees(r *http.Request) (*answer, error) {

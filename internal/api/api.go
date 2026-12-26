@@ -37,11 +37,13 @@ type Options struct {
 type api struct {
 	Options
 	config *types.Config
+	// recovering has the request that recovers columns.
+	recovering chan struct{}
 }
 
 // Handler returns the handler of all routes.
 func Handler(o Options) http.Handler {
-	a := &api{o, o.Chain.Config}
+	a := &api{o, o.Chain.Config, make(chan struct{}, 1)}
 	mux := http.NewServeMux()
 	for route, handle := range map[string]func(*http.Request) (*answer, error){
 		"GET /eth/v1/node/version":            a.version,
@@ -62,6 +64,8 @@ func Handler(o Options) http.Handler {
 		"GET /eth/v1/beacon/blocks/{block_id}/root":                 a.blockRoot,
 		"GET /eth/v2/beacon/blocks/{block_id}/attestations":         a.blockAttestations,
 		"GET /eth/v1/beacon/execution_payload_envelopes/{block_id}": a.envelope,
+		"GET /eth/v1/beacon/blobs/{block_id}":                       a.blobs,
+		"GET /eth/v1/debug/beacon/data_column_sidecars/{block_id}":  a.dataColumns,
 
 		"POST /eth/v2/beacon/blocks":                        a.synced(a.publishBlock),
 		"POST /eth/v1/beacon/execution_payload_envelopes":   a.synced(a.publishEnvelope),
@@ -85,7 +89,10 @@ func Handler(o Options) http.Handler {
 		"GET /eth/v1/beacon/states/{state_id}/validators/{validator}": a.validator,
 		"GET /eth/v1/beacon/states/{state_id}/validator_balances":     a.validatorBalances,
 		"POST /eth/v1/beacon/states/{state_id}/validator_balances":    a.validatorBalances,
+		"GET /eth/v1/beacon/states/{state_id}/validator_identities":   a.validatorIdentities,
+		"POST /eth/v1/beacon/states/{state_id}/validator_identities":  a.validatorIdentities,
 		"GET /eth/v1/beacon/states/{state_id}/committees":             a.committees,
+		"POST /eth/v1/beacon/states/{state_id}/builders":              a.builders,
 
 		"GET /eth/v1/beacon/states/{state_id}/pending_deposits":            a.stateList(func(s *izar.BeaconState) any { return s.PendingDeposits }, func(s *heze.BeaconState) any { return s.PendingDeposits }),
 		"GET /eth/v1/beacon/states/{state_id}/pending_partial_withdrawals": a.stateList(func(s *izar.BeaconState) any { return s.PendingPartialWithdrawals }, func(s *heze.BeaconState) any { return s.PendingPartialWithdrawals }),
