@@ -6,4 +6,4 @@ import transition "github.com/geanlabs/gean/internal/transition/izar"
 func (i *Importer) SetVerifier(verify transition.SignatureVerifier) { i.verify = newVerifier(verify) }
 
 // States returns how many states of blocks are held in memory.
-func (i *Importer) States() int { return len(i.states) }
+func (i *Importer) States() int { return len(i.states.bySlot()) }

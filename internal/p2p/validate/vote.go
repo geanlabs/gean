@@ -97,7 +97,7 @@ func (c *Checker) committeesOf(data *izar.AttestationData, ofIzar bool, nowMs ui
 	if data.Index != 0 && c.config.ForkAt(epoch) < types.Gloas {
 		return nil, nil, reject("attestation index %d in Fulu", data.Index)
 	}
-	if _, err := c.block(data.BeaconBlockRoot); err != nil {
+	if err := c.checkBlock(data.BeaconBlockRoot); err != nil {
 		return nil, nil, err
 	}
 	switch {

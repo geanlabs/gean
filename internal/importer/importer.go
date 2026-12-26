@@ -3,7 +3,6 @@
 package importer
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -41,7 +40,7 @@ type Importer struct {
 	fastConfirmation *forkchoice.FastConfirmation
 	// states holds the post states of blocks of the last epochs. Those of the others that fork choice
 	// holds are rebuilt from what is stored.
-	states map[types.Root]*versioned.State
+	states *heldStates
 	// newest is the highest slot of a block imported.
 	newest types.Slot
 	// finalized is the finalized block that the store knows of.
@@ -62,11 +61,6 @@ var ErrInvalidBlock = errors.New("invalid block")
 
 // recentEpochs is how many epochs before the newest block states are held for.
 const recentEpochs = 2
-
-// maxValidatorLists is how many lists of validators the states held may have in all. A state has its parent's unless its
-// block changed a validator, and on a large network each takes as much memory as all else of ten states. One operator
-// that leaves with many validators has all blocks for hours change some.
-const maxValidatorLists = 8
 
 // New starts the chain of an empty store at an anchor block and its post state, and returns its
 // importer.
@@ -121,7 +115,7 @@ func start(c *types.Config, st *store.Store, root types.Root, block *versioned.B
 		verify:           newVerifier(verify),
 		VerifyBLS:        new(heze.Keys).Verify,
 		rules:            rules.New(c),
-		states:           map[types.Root]*versioned.State{root: anchor},
+		states:           newHeldStates(map[types.Root]*versioned.State{root: anchor}),
 		checkpointStates: map[izar.Checkpoint]*versioned.State{},
 		requests:         map[types.Root]*izar.ExecutionRequests{},
 		invalid:          map[types.Root]refused{},
@@ -150,12 +144,17 @@ func (i *Importer) FastConfirmation() *forkchoice.FastConfirmation { return i.fa
 
 // RecentState returns the post state of an imported block of the last epochs, or nil. It never changes,
 // so any goroutine may read it. The same goes for the states below.
-func (i *Importer) RecentState(block types.Root) *versioned.State { return i.states[block] }
+func (i *Importer) RecentState(block types.Root) *versioned.State { return i.states.get(block) }
+
+// HasRecentState reports whether RecentState has a state, which may take a copy to return.
+func (i *Importer) HasRecentState(block types.Root) bool {
+	return i.states.whole[block] != nil || i.states.packed[block] != nil
+}
 
 // State returns the post state of any block that fork choice holds. The caller makes sure that few
 // blocks are asked for, as rebuilding a state is slow.
 func (i *Importer) State(block types.Root) (*versioned.State, error) {
-	if s := i.states[block]; s != nil {
+	if s := i.states.get(block); s != nil {
 		return s, nil
 	}
 	if !i.forkChoice.Contains(block) {
@@ -165,7 +164,7 @@ func (i *Importer) State(block types.Root) (*versioned.State, error) {
 	if err != nil {
 		return nil, err
 	}
-	i.states[block] = s
+	i.states.put(block, s)
 	return s, nil
 }
 
@@ -464,9 +463,9 @@ func (i *Importer) AddBlock(p *PendingBlock, err error) error {
 			return err
 		}
 	}
-	i.states[root] = p.post
+	i.states.put(root, p.post)
 	if err := i.forkChoice.AddBlock(root, forkChoiceBlock(signed), forkChoicePost); err != nil {
-		delete(i.states, root)
+		i.states.remove(root)
 		return err
 	}
 	if p.Payload.Validity == execution.Valid {
@@ -583,20 +582,25 @@ func (i *Importer) committeeState(data *izar.AttestationData) (*versioned.State,
 // attested block's, or else one of the target epoch or a neighbor of it whose chain is the same up to where the
 // committees are settled. The transition checks the votes of blocks by such states too.
 func (i *Importer) withCommittees(data *izar.AttestationData) *versioned.State {
-	if s := i.states[data.BeaconBlockRoot]; s != nil {
+	if s := i.states.whole[data.BeaconBlockRoot]; s != nil {
 		return s
 	}
 	target := data.Target.Epoch
-	settled, err := i.forkChoice.CheckpointRoot(data.BeaconBlockRoot, max(target, 1)-1)
+	before := max(target, 1) - 1
+	if i.config.ForkAt(before) != i.config.ForkAt(target) {
+		// The first state of a fork settles its own anew.
+		before = target
+	}
+	settled, err := i.forkChoice.CheckpointRoot(data.BeaconBlockRoot, before)
 	if err != nil {
 		return nil
 	}
-	for root, s := range i.states {
+	for root, s := range i.states.whole {
 		epoch := transition.ComputeEpochAtSlot(i.config, s.Slot())
 		if epoch+1 < target || epoch > target+1 || i.config.ForkAt(epoch) != i.config.ForkAt(target) {
 			continue
 		}
-		if own, err := i.forkChoice.CheckpointRoot(root, max(target, 1)-1); err == nil && own == settled {
+		if own, err := i.forkChoice.CheckpointRoot(root, before); err == nil && own == settled {
 			return s
 		}
 	}
@@ -784,50 +788,22 @@ func seatsOf(committee []types.ValidatorIndex, validator types.ValidatorIndex) [
 	return seats
 }
 
-// limitLists drops the oldest states until those held have few enough lists of validators. The head's stays, as messages
-// are checked with it, and so do those of its latest checkpoints, which are needed when they are justified and finalized.
-func (i *Importer) limitLists() {
-	lists := map[any]bool{}
-	head := i.forkChoice.Head().Root
-	epoch := transition.ComputeEpochAtSlot(i.config, i.newest)
-	keep := []types.Root{head}
-	for e := epoch - min(epoch, recentEpochs); e <= epoch; e++ {
-		if root, err := i.forkChoice.CheckpointRoot(head, e); err == nil {
-			keep = append(keep, root)
-		}
-	}
-	for _, root := range keep {
-		if s := i.states[root]; s != nil {
-			lists[s.ValidatorList()] = true
-		}
-	}
-	newestFirst := slices.SortedFunc(maps.Keys(i.states), func(a, b types.Root) int {
-		return cmp.Compare(i.states[b].Slot(), i.states[a].Slot())
-	})
-	for _, root := range newestFirst {
-		list := i.states[root].ValidatorList()
-		if !lists[list] && len(lists) >= maxValidatorLists {
-			delete(i.states, root)
-			continue
-		}
-		lists[list] = true
-	}
-}
-
 // prune drops what finality has settled, and states that are not recent.
 func (i *Importer) prune() error {
 	i.settleLightClients()
 	for _, root := range i.forkChoice.Prune() {
-		delete(i.states, root)
+		i.states.remove(root)
 		delete(i.requests, root)
 	}
 	if err := i.finalize(); err != nil {
 		return err
 	}
-	maps.DeleteFunc(i.states, func(_ types.Root, s *versioned.State) bool {
-		return s.Slot()+types.Slot(recentEpochs*i.config.SlotsPerEpoch) < i.newest
-	})
-	i.limitLists()
+	for root, slot := range i.states.bySlot() {
+		if slot+types.Slot(recentEpochs*i.config.SlotsPerEpoch) < i.newest {
+			i.states.remove(root)
+		}
+	}
+	i.states.limit(i.forkChoice.Head().Root)
 	finalized := transition.ComputeStartSlotAtEpoch(i.config, i.forkChoice.Finalized().Epoch)
 	maps.DeleteFunc(i.invalid, func(_ types.Root, of refused) bool { return of.slot <= finalized })
 	// Votes no longer come for a target before the previous epoch.

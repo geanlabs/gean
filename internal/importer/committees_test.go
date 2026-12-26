@@ -3,7 +3,6 @@ package importer
 import (
 	"maps"
 	"reflect"
-	"slices"
 	"testing"
 
 	"github.com/geanlabs/gean/internal/core/storage"
@@ -36,7 +35,9 @@ func TestCommitteesOfOtherStates(t *testing.T) {
 	}
 	trunk := extend(c.Genesis, 1, 2*perEpoch+3, 0)
 	extend(trunk, 2*perEpoch+3, 5*perEpoch, 1)
-	extend(trunk, 2*perEpoch+4, 5*perEpoch, 2)
+	late := extend(trunk, 2*perEpoch+4, 3*perEpoch+3, 2)
+	extend(late, 3*perEpoch+3, 5*perEpoch, 3)
+	extend(late, 3*perEpoch+4, 5*perEpoch, 2)
 	states := map[types.Root]*versioned.State{}
 	for _, b := range blocks {
 		if err := i.OnTick(i.forkChoice.SlotStartMs(max(b.Signed.Message.Slot, i.forkChoice.CurrentSlot()))); err != nil {
@@ -63,7 +64,7 @@ func TestCommitteesOfOtherStates(t *testing.T) {
 				if other == b {
 					continue
 				}
-				i.states = map[types.Root]*versioned.State{other.Root: states[other.Root]}
+				i.states = newHeldStates(map[types.Root]*versioned.State{other.Root: states[other.Root]})
 				s := i.withCommittees(&izar.AttestationData{BeaconBlockRoot: b.Root, Target: izar.Checkpoint{Epoch: target}})
 				if s == nil {
 					none++
@@ -93,29 +94,29 @@ func TestCommitteesOfOtherStates(t *testing.T) {
 	}
 	last, before := blocks[len(blocks)-1], blocks[len(blocks)-2]
 	data := &izar.AttestationData{BeaconBlockRoot: before.Root, Target: izar.Checkpoint{Epoch: 4}}
-	i.states = maps.Clone(states)
+	i.states = newHeldStates(maps.Clone(states))
 	if s, err := i.committeeState(data); err != nil || s != states[before.Root] {
 		t.Errorf("a block's own state does not serve: %v", err)
 	}
-	i.states = map[types.Root]*versioned.State{last.Root: states[last.Root]}
+	i.states = newHeldStates(map[types.Root]*versioned.State{last.Root: states[last.Root]})
 	if s, err := i.committeeState(data); err != nil || s != states[last.Root] {
 		t.Errorf("a state is rebuilt for a vote, though another serves: %v", err)
 	}
-
-	// The states of checkpoints stay, however many lists there are.
-	for root, s := range states {
-		own := *s.Izar
-		own.Validators = slices.Clone(own.Validators)
-		i.states[root] = &versioned.State{Izar: &own}
+	// At a fork, the same chain before it is not enough.
+	if i.config, err = types.ParseConfig(testchain.BLSConfigYAML(t, 0, 4)); err != nil {
+		t.Fatal(err)
 	}
-	i.limitLists()
-	head := i.forkChoice.Head().Root
-	for _, epoch := range []types.Epoch{2, 3, 4} {
-		if root, err := i.forkChoice.CheckpointRoot(head, epoch); err != nil || i.states[root] == nil {
-			t.Errorf("the state of the checkpoint of epoch %d is gone: %v", epoch, err)
+	if s := i.withCommittees(data); s != states[last.Root] {
+		t.Error("no state serves at a fork, though one is of the same chain")
+	}
+	other := map[types.Root]*versioned.State{}
+	for _, b := range blocks {
+		if b.Signed.Message.Body.Graffiti[0] == 3 {
+			other[b.Root] = states[b.Root]
 		}
 	}
-	if len(i.states) != maxValidatorLists {
-		t.Errorf("%d states are held, want %d", len(i.states), maxValidatorLists)
+	i.states = newHeldStates(other)
+	if s := i.withCommittees(data); s != nil {
+		t.Error("a state of a branch that left in the epoch before serves at a fork")
 	}
 }

@@ -13,7 +13,6 @@ import (
 	"github.com/geanlabs/gean/internal/store"
 	"github.com/geanlabs/gean/internal/transition/rules"
 	"github.com/geanlabs/gean/internal/types"
-	"github.com/geanlabs/gean/internal/types/fulu"
 	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
 	"github.com/geanlabs/gean/internal/types/versioned"
@@ -45,7 +44,7 @@ func newImporter(t *testing.T) (i *Importer, first, tip types.Root) {
 	i = &Importer{
 		config:           c,
 		verify:           newVerifier(func(xmss.PublicKey, xmss.Message, xmss.Signature) error { return errSignature }),
-		states:           map[types.Root]*versioned.State{first: at(0), tip: at(1)},
+		states:           newHeldStates(map[types.Root]*versioned.State{first: at(0), tip: at(1)}),
 		checkpointStates: map[izar.Checkpoint]*versioned.State{},
 		invalid:          map[types.Root]refused{},
 		rules:            rules.New(c),
@@ -149,42 +148,5 @@ func TestVotersBeforeIzar(t *testing.T) {
 	}
 	if err != nil || !slices.Equal(got, want) {
 		t.Errorf("voters %v, %v, want %v", got, err, want)
-	}
-}
-
-// However many blocks change a validator, few lists are held: the newest ones, the head's and its checkpoint's.
-func TestValidatorListsAreFew(t *testing.T) {
-	i, first, head := newImporter(t)
-	if got := i.forkChoice.Head().Root; got != head {
-		t.Fatalf("head %x, want %x", got, head)
-	}
-	add := func(slot types.Slot, validators []heze.Validator) types.Root {
-		root := types.Root{3, byte(slot)}
-		i.states[root] = &versioned.State{Fulu: &fulu.BeaconState{Slot: slot, Validators: validators}}
-		return root
-	}
-	var want []types.Root
-	for slot := types.Slot(10); slot < 30; slot++ {
-		root := add(slot, make([]heze.Validator, 2))
-		if slot >= 30-(maxValidatorLists-2) {
-			want = append(want, root)
-		}
-	}
-	// Those that share a list which is held anyway take nothing.
-	shared := i.states[want[0]].Fulu.Validators
-	for slot := types.Slot(2); slot < 10; slot++ {
-		want = append(want, add(slot, shared))
-	}
-	want = append(want, head, first)
-	if err := i.prune(); err != nil {
-		t.Fatal(err)
-	}
-	if len(i.states) != len(want) {
-		t.Errorf("%d states are held, want %d", len(i.states), len(want))
-	}
-	for _, root := range want {
-		if i.states[root] == nil {
-			t.Errorf("state %x is gone", root[:2])
-		}
 	}
 }
