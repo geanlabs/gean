@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -315,8 +316,126 @@ func TestNewChecksHistory(t *testing.T) {
 	if err := os.WriteFile(path, good, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if leaf := mustSign(t, open(t, dir, false, a), a, vote(1)); leaf != 3 {
-		t.Errorf("signature at leaf %d, want 3", leaf)
+	// What was put back may lack what was signed since.
+	if _, err := New(options); !errors.Is(err, ErrCopied) {
+		t.Errorf("a history that was put back: %v, want %v", err, ErrCopied)
+	}
+}
+
+// A history that was put back from a copy is refused, until it is said what it may lack.
+func TestCopiedHistory(t *testing.T) {
+	c := testchain.Config(t)
+	a, b, old, later := newKey(t, 1, 0, 15), newKey(t, 2, 0, 15), newBLSKey(t, 1), newBLSKey(t, 2)
+	dir := t.TempDir()
+	// The copy has a and old only.
+	options := Options{Config: c, Dir: dir, GenesisValidatorsRoot: chainRoot, Keys: []*keys.Key{a}, BLSKeys: []*keys.BLSKey{old}, NewKeys: true}
+	s, err := New(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustSign(t, s, a, attestation(1, 2))
+	path := filepath.Join(dir, historyFile)
+	backup, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustSign(t, s, a, vote(1))
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	export := &bytes.Buffer{}
+	if _, err := Export(dir, export, false); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(path, backup, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	refused := func(what string, err error) {
+		t.Helper()
+		if !errors.Is(err, ErrCopied) {
+			t.Errorf("%s: %v, want %v", what, err, ErrCopied)
+		}
+	}
+	_, err = New(options)
+	refused("signer", err)
+	// It stays in the command of those who once needed it.
+	options.FirstUnusedLeaf = 7
+	_, err = New(options)
+	refused("signer with a first leaf", err)
+	_, err = Export(dir, io.Discard, false)
+	refused("export", err)
+	_, err = Import(dir, export.Bytes())
+	refused("import", err)
+	for _, less := range []struct {
+		leaf  uint64
+		epoch types.Epoch
+	}{{1, 5}, {7, 1}} {
+		if _, err := AcceptCopy(c, dir, less.leaf, less.epoch); err == nil {
+			t.Errorf("accepted leaf %d and epoch %d, which the copy is past", less.leaf, less.epoch)
+		}
+	}
+
+	if n, err := AcceptCopy(c, dir, 7, 5); err != nil || n != 2 {
+		t.Fatalf("accepted %d keys: %v", n, err)
+	}
+	options.FirstUnusedLeaf = 0
+	options.Keys, options.BLSKeys = append(options.Keys, b), append(options.BLSKeys, later)
+	if s, err = New(options); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	// The epoch after the last may have a vote from the one before that.
+	for _, k := range []*keys.Key{a, b} {
+		if err := s.Sign(Request{k.PublicKey, attestation(4, 5)})[0].Err; !errors.Is(err, ErrSlashable) {
+			t.Errorf("a vote in the last epoch: %v, want %v", err, ErrSlashable)
+		}
+		if err := s.Sign(Request{k.PublicKey, &izar.BeaconBlock{Slot: types.Slot(6*c.SlotsPerEpoch - 1)}})[0].Err; !errors.Is(err, ErrSlashable) {
+			t.Errorf("a block in the last epoch: %v, want %v", err, ErrSlashable)
+		}
+		if leaf := mustSign(t, s, k, attestation(4, 6)); leaf != 7 {
+			t.Errorf("signature at leaf %d, want 7", leaf)
+		}
+	}
+	want := record{hasBlock: true, blockSlot: types.Slot(6*c.SlotsPerEpoch - 1), hasAttestation: true, source: 4, target: 5}
+	for _, k := range options.BLSKeys {
+		if r, err := s.history.get(keyID(k.PublicKey[:])); err != nil || r != want {
+			t.Errorf("a BLS key has %+v (%v), want %+v", r, err, want)
+		}
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// The keys move on with what they were held to, and a key that comes by import is held to it too.
+	export.Reset()
+	if e, err := Export(dir, export, true); err != nil || !e.Accepted {
+		t.Fatalf("exported %+v: %v", e, err)
+	}
+	if n, err := Import(t.TempDir(), export.Bytes()); err != nil || n != 2 {
+		t.Errorf("imported %d keys: %v", n, err)
+	}
+	third := newBLSKey(t, 3)
+	from := t.TempDir()
+	if err := openBLS(t, from, true, third).Close(); err != nil {
+		t.Fatal(err)
+	}
+	export.Reset()
+	if e, err := Export(from, export, true); err != nil || e.Accepted {
+		t.Fatalf("exported %+v: %v", e, err)
+	}
+	if _, err := Import(dir, export.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	h, err := openHistory(dir, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err := h.get(keyID(third.PublicKey[:])); err != nil || r != want {
+		t.Errorf("the imported key has %+v (%v), want %+v", r, err, want)
+	}
+	if err := h.close(); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -520,13 +639,13 @@ func TestInterchange(t *testing.T) {
 	mustSign(t, s, a, &izar.BeaconBlock{Slot: 70})
 	mustSign(t, s, a, vote(9))
 	var exported bytes.Buffer
-	if _, _, err := Export(from, &exported, false); err == nil {
+	if _, err := Export(from, &exported, false); err == nil {
 		t.Error("exported while a signer has it open")
 	}
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := Export(from, &exported, false); err != nil {
+	if _, err := Export(from, &exported, false); err != nil {
 		t.Fatal(err)
 	}
 	for _, part := range []string{`"interchange_format_version":"6"`, `"used_leaf_ranges":[{"first":"0","last":"3"}]`, `"signed_blocks":[{"slot":"70"}]`,
@@ -563,7 +682,7 @@ func TestInterchange(t *testing.T) {
 	if leaf := mustSign(t, open(t, to, false, a), a, vote(9)); leaf != 5 {
 		t.Errorf("signature at leaf %d after importing an older history, want 5", leaf)
 	}
-	if _, _, err := Export(filepath.Join(t.TempDir(), "none"), &exported, false); err == nil {
+	if _, err := Export(filepath.Join(t.TempDir(), "none"), &exported, false); err == nil {
 		t.Error("exported from a directory that is not there")
 	}
 }
@@ -604,7 +723,7 @@ func TestImportRefuses(t *testing.T) {
 			t.Errorf("%s: imported", name)
 		}
 	}
-	h, err := openHistory(dir, nil)
+	h, err := openHistory(dir, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}

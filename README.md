@@ -72,11 +72,22 @@ The data directory has the history of what the keys signed. A key that signs wit
 and its signatures forged. So `--new-keys` is only for keys that never signed anywhere, and keys that move take
 their history along, with `gean validator export-history` and `import-history`, in the EIP-8559
 interchange format. That of BLS keys, which sign before Izar, is in the EIP-3076 format, and `--bls` exports it.
-For XMSS keys whose history is lost or too old, `--first-unused-leaf`
+For XMSS keys whose history is lost, `--first-unused-leaf`
 gives a leaf before which none signs. It has to be past every leaf they may have signed at, and is only as safe
 as the number given. It does not know their votes and blocks either. To not be slashed, stop the keys everywhere
 else, wait for the end of the epoch after the last one they signed in, and start them only on a beacon node that
 is synced to the chain they voted for.
+
+A history that was put back from a backup may lack what the keys signed since, so it is refused. If nothing newer is
+left, keep the backup, stop the keys everywhere, and give `gean validator accept-copy` a leaf that none has reached and
+the last epoch they may have signed in. They sign only past both, and so do keys that are added later. If the epoch
+is far too high, they propose nothing until it has passed, and vote only once the chain has justified about that epoch.
+An export has only the keys that are in the history, so after a move, run it on the new data directory too if some may be
+missing.
+
+gean knows a copy by the time at which its file was made, on Linux and file systems that tell it. It does not notice a
+disk or virtual machine that is put back as a whole, nor a file or directory that was linked or moved away and then
+moved back. `accept-copy` is for those too.
 
 With `--enable-doppelganger-protection`, a validator signs nothing until the beacon node has seen no other client
 run it for an epoch in which it had to vote, and `gean validator` stops if it sees one. It costs the duties of two

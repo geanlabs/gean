@@ -195,6 +195,9 @@ func Run(ctx context.Context, cfg Config) (err error) {
 	if errors.Is(err, signer.ErrNoHistory) {
 		return fmt.Errorf("%w: import its history, or say that the keys are new if none of them ever signed, or from which leaf on they did not", err)
 	}
+	if errors.Is(err, signer.ErrCopied) {
+		return fmt.Errorf("%w: to move keys, export their history where they signed last. If this is all that is left of it, see gean validator accept-copy", err)
+	}
 	if err != nil {
 		return err
 	}

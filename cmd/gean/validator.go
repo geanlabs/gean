@@ -9,12 +9,14 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/geanlabs/gean/internal/crypto/keys"
 	"github.com/geanlabs/gean/internal/node"
 	"github.com/geanlabs/gean/internal/signer"
+	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/validator"
 )
 
@@ -32,6 +34,9 @@ func runValidator(ctx context.Context, args []string, stdout, stderr io.Writer) 
 				run = func() error { return importHistory(dataDir, file, stdout) }
 			}
 		}
+	} else if len(args) > 0 && args[0] == "accept-copy" {
+		name += " " + args[0]
+		run, err = parseAcceptCopy(name, args[1:], stdout, stderr)
 	} else {
 		var cfg *validator.Config
 		if cfg, err = parseValidator(name, args, stderr); err == nil {
@@ -155,13 +160,54 @@ func parseHistory(name string, args []string, stderr io.Writer) (dataDir, file s
 	return dataDir, file, ofBLS, checkFlags(flags, stderr, "data-dir", "file")
 }
 
+func parseAcceptCopy(name string, args []string, stdout, stderr io.Writer) (run func() error, err error) {
+	flags := flag.NewFlagSet(name, flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	networkDir := flags.String("network", "", "`directory` with the network's config.yaml (required)")
+	dataDir := flags.String("data-dir", "", "`directory` of the validator client, which must not be running (required)")
+	leaf := flags.String("first-unused-leaf", "", "`leaf` that no XMSS key has signed at here, nor at any after it. If the number is too low, signatures can be forged (required)")
+	epoch := flags.String("last-epoch", "", "`epoch` after which no key has signed here. If it is too low, validators may be slashed. If it is too high, they propose nothing until it has passed, and vote only once the chain has justified about that epoch (required)")
+	if err := flags.Parse(args); err != nil {
+		return nil, err
+	}
+	if err := checkFlags(flags, stderr, "network", "data-dir", "first-unused-leaf", "last-epoch"); err != nil {
+		return nil, err
+	}
+	firstUnusedLeaf, err := strconv.ParseUint(*leaf, 10, 32)
+	if err != nil {
+		fmt.Fprintf(stderr, "--first-unused-leaf: %v\n", err)
+		return nil, errUsage
+	}
+	lastEpoch, err := strconv.ParseUint(*epoch, 10, 32)
+	if err != nil {
+		fmt.Fprintf(stderr, "--last-epoch: %v\n", err)
+		return nil, errUsage
+	}
+	return func() error {
+		text, err := os.ReadFile(filepath.Join(*networkDir, "config.yaml"))
+		if err != nil {
+			return err
+		}
+		config, err := types.ParseConfig(text)
+		if err != nil {
+			return err
+		}
+		n, err := signer.AcceptCopy(config, validator.SigningDir(*dataDir), firstUnusedLeaf, types.Epoch(lastEpoch))
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "accepted the signing history of %d keys. Others that signed here since the copy was made are held to the same leaf and epoch when they are added\n", n)
+		return nil
+	}, nil
+}
+
 // exportHistory writes a new file. The keys must not sign here after it, unless they come back with a history.
 func exportHistory(dataDir, file string, ofBLS bool, stdout io.Writer) error {
 	f, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
-	written, left, err := signer.Export(validator.SigningDir(dataDir), f, ofBLS)
+	exported, err := signer.Export(validator.SigningDir(dataDir), f, ofBLS)
 	if err := errors.Join(err, f.Sync(), f.Close()); err != nil {
 		return errors.Join(err, os.Remove(file))
 	}
@@ -169,9 +215,12 @@ func exportHistory(dataDir, file string, ofBLS bool, stdout io.Writer) error {
 	if ofBLS {
 		kind, other, how = other, kind, "without --bls"
 	}
-	fmt.Fprintf(stdout, "exported the signing history of %d %s keys\n", written, kind)
-	if left > 0 {
-		fmt.Fprintf(stdout, "NOT exported: that of %d %s keys, which takes another export %s\n", left, other, how)
+	fmt.Fprintf(stdout, "exported the signing history of %d %s keys\n", exported.Written, kind)
+	if exported.Left > 0 {
+		fmt.Fprintf(stdout, "NOT exported: that of %d %s keys, which takes another export %s\n", exported.Left, other, how)
+	}
+	if exported.Accepted {
+		fmt.Fprintln(stdout, "NOT exported: the leaf and epoch that accept-copy holds keys to that are not in the history. If there are such keys, run it on the new data directory too, before they are added")
 	}
 	return nil
 }

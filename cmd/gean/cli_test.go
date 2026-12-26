@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -10,6 +12,7 @@ import (
 	"github.com/geanlabs/gean/internal/crypto/keys"
 	"github.com/geanlabs/gean/internal/node"
 	"github.com/geanlabs/gean/internal/validator"
+	"github.com/geanlabs/gean/testing/testchain"
 )
 
 var required = []string{"beacon", "--network", "net", "--data-dir", "data", "--execution-endpoint", "http://el:8551", "--execution-jwt-secret", "jwt"}
@@ -51,6 +54,8 @@ func TestRunCommand(t *testing.T) {
 		{"history help", []string{"validator", "export-history", "--help"}, 0, "", "-file"},
 		{"no history file", []string{"validator", "import-history", "--data-dir", "data"}, 2, "", "--file is required"},
 		{"no history", []string{"validator", "export-history", "--data-dir", t.TempDir(), "--file", filepath.Join(t.TempDir(), "out")}, 1, "", "gean validator export-history: "},
+		{"accept without an epoch", []string{"validator", "accept-copy", "--network", "net", "--data-dir", "data", "--first-unused-leaf", "7"}, 2, "", "--last-epoch is required"},
+		{"accept with a negative leaf", []string{"validator", "accept-copy", "--network", "net", "--data-dir", "data", "--first-unused-leaf", "-7", "--last-epoch", "5"}, 2, "", "--first-unused-leaf"},
 		{"no network", required, 1, "", "gean beacon: network files: "},
 	}
 	for _, tt := range tests {
@@ -94,5 +99,37 @@ func TestParseValidator(t *testing.T) {
 	copy(want.FeeRecipient[:], bytes.Repeat([]byte{5}, 20))
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("%+v, %v, want %+v", got, err, want)
+	}
+}
+
+func TestAcceptCopy(t *testing.T) {
+	dir := t.TempDir()
+	in, out := filepath.Join(dir, "in"), filepath.Join(dir, "out")
+	history := fmt.Sprintf(`{"metadata":{"interchange_format_version":"5","genesis_validators_root":"0x%064x"},`+
+		`"data":[{"pubkey":"0x%096x","signed_blocks":[],"signed_attestations":[]}]}`, 1, 2)
+	for name, content := range map[string][]byte{in: []byte(history), filepath.Join(dir, "config.yaml"): testchain.ConfigYAML(t)} {
+		if err := os.WriteFile(name, content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(want string, args ...string) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		if code := runCommand(t.Context(), append([]string{"validator"}, args...), &stdout, &stderr); code != 0 {
+			t.Fatalf("%v: exit code %d (%s)", args, code, stderr.String())
+		}
+		if !strings.Contains(stdout.String(), want) {
+			t.Errorf("%v: %q, want it to contain %q", args, stdout.String(), want)
+		}
+	}
+	run("of 1 keys", "import-history", "--data-dir", dir, "--file", in)
+	run("of 1 keys", "accept-copy", "--data-dir", dir, "--network", dir, "--first-unused-leaf", "7", "--last-epoch", "5")
+	run("NOT exported: the leaf and epoch", "export-history", "--bls", "--data-dir", dir, "--file", out)
+	moved, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(moved), `"target_epoch":"5"`) {
+		t.Errorf("the key was not held to epoch 5: %s", moved)
 	}
 }

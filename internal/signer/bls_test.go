@@ -281,8 +281,8 @@ func TestBLSInterchange(t *testing.T) {
 	}
 	var exported, ofXMSS bytes.Buffer
 	for out, ofBLS := range map[*bytes.Buffer]bool{&exported: true, &ofXMSS: false} {
-		if written, left, err := Export(from, out, ofBLS); err != nil || written != 1 || left != 1 {
-			t.Fatalf("exported %d keys and left %d, %v", written, left, err)
+		if e, err := Export(from, out, ofBLS); err != nil || e != (Exported{Written: 1, Left: 1}) {
+			t.Fatalf("exported %+v: %v", e, err)
 		}
 	}
 	want := fmt.Sprintf(`{"metadata":{"interchange_format_version":"5","genesis_validators_root":"0x%x"},"data":[{"pubkey":"0x%x",`+
@@ -304,8 +304,8 @@ func TestBLSInterchange(t *testing.T) {
 	if _, err := Import(only, []byte(want)); err != nil {
 		t.Fatal(err)
 	}
-	if _, left, err := Export(only, new(bytes.Buffer), false); err == nil || left != 1 {
-		t.Errorf("exported the XMSS keys of a history without any, and left %d", left)
+	if e, err := Export(only, new(bytes.Buffer), false); err == nil || e.Left != 1 {
+		t.Errorf("exported the XMSS keys of a history without any, and left %d", e.Left)
 	}
 	s = openBLS(t, to, false, a)
 	for _, object := range []any{attestation(2, 3), attestation(1, 4), blockOf(s.config, 80)} {
@@ -338,8 +338,8 @@ func TestHistoryOfAnotherVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := &history{dir: dir, root: chainRoot}
-	encoded := h.encode()
-	encoded = bytes.Replace(encoded[:len(encoded)-32], []byte("history 2"), []byte("history 1"), 1)
+	encoded := h.encode(0)
+	encoded = bytes.Replace(encoded[:len(encoded)-32], []byte("history 3"), []byte("history 2"), 1)
 	sum := sha256.Sum256(encoded)
 	if err := os.WriteFile(filepath.Join(dir, historyFile), append(encoded, sum[:]...), 0o600); err != nil {
 		t.Fatal(err)
