@@ -27,9 +27,10 @@ func computeWeakSubjectivityPeriod(c *types.Config, s *heze.BeaconState) (types.
 	if err != nil {
 		return 0, err
 	}
-	exit := getExitChurnLimit(c, total)
-	activation := min(c.MaxPerEpochActivationChurnLimitGloas, exit)
-	delta := 2*exit/3 + activation/3 + getConsolidationChurnLimit(c, total)
+	delta := 2*getExitChurnLimit(c, s, total)/3 + getActivationChurnLimit(c, s, total)/3 + getConsolidationChurnLimit(c, s, total)
+	if beforeGloas(c, s) {
+		delta = balanceChurnLimit(c, total, c.ChurnLimitQuotient)
+	}
 	if delta == 0 {
 		return math.MaxUint64, nil
 	}

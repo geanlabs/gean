@@ -29,6 +29,12 @@ type EpochStep = func(*types.Config, *heze.BeaconState) error
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/heze/beacon-chain.md#modified-process_epoch
 func processEpoch(c *types.Config, cache *CommitteeCache, s *heze.BeaconState, pendingDeposits EpochStep) error {
+	sinceGloas := func(step EpochStep) EpochStep {
+		if beforeGloas(c, s) {
+			return func(*types.Config, *heze.BeaconState) error { return nil }
+		}
+		return step
+	}
 	for _, step := range []EpochStep{
 		ProcessJustificationAndFinalization,
 		ProcessInactivityUpdates,
@@ -37,7 +43,7 @@ func processEpoch(c *types.Config, cache *CommitteeCache, s *heze.BeaconState, p
 		ProcessSlashings,
 		pendingDeposits,
 		ProcessPendingConsolidations,
-		ProcessBuilderPendingPayments,
+		sinceGloas(ProcessBuilderPendingPayments),
 		ProcessEffectiveBalanceUpdates,
 		ProcessSlashingsReset,
 		ProcessRandaoMixesReset,
@@ -45,7 +51,7 @@ func processEpoch(c *types.Config, cache *CommitteeCache, s *heze.BeaconState, p
 		ProcessParticipationFlagUpdates,
 		ProcessSyncCommitteeUpdates,
 		ProcessProposerLookahead,
-		func(c *types.Config, s *heze.BeaconState) error { return ProcessPTCWindow(c, cache, s) },
+		sinceGloas(func(c *types.Config, s *heze.BeaconState) error { return ProcessPTCWindow(c, cache, s) }),
 	} {
 		if err := step(c, s); err != nil {
 			return err
@@ -363,8 +369,8 @@ func ProcessPendingDeposits(c *types.Config, s *heze.BeaconState) error {
 	return processPendingDeposits(c, s, false)
 }
 
-// ProcessPendingDepositsOfGloas is ProcessPendingDeposits before Heze, when a deposit could still make a validator that
-// withdraws with a BLS key.
+// ProcessPendingDepositsOfGloas is ProcessPendingDeposits in Fulu and Gloas, when a deposit could still make a validator
+// that withdraws with a BLS key.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-process_pending_deposits
 func ProcessPendingDepositsOfGloas(c *types.Config, s *heze.BeaconState) error {
@@ -381,9 +387,7 @@ func processPendingDeposits(c *types.Config, s *heze.BeaconState, blsCredentials
 	if err != nil {
 		return err
 	}
-	// This is get_activation_churn_limit. Below its cap it is the exit churn.
-	churn := min(c.MaxPerEpochActivationChurnLimitGloas, getExitChurnLimit(c, active))
-	available, err := transition.CheckedAdd(s.DepositBalanceToConsume, churn, "deposit balance to consume")
+	available, err := transition.CheckedAdd(s.DepositBalanceToConsume, getActivationChurnLimit(c, s, active), "deposit balance to consume")
 	if err != nil {
 		return err
 	}

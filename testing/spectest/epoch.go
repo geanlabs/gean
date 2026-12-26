@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -17,9 +18,11 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/geanlabs/gean/internal/core/crypto/xmss"
+	"github.com/geanlabs/gean/internal/transition/fulu"
 	"github.com/geanlabs/gean/internal/transition/heze"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
+	fulutypes "github.com/geanlabs/gean/internal/types/fulu"
 	gloastypes "github.com/geanlabs/gean/internal/types/gloas"
 	hezetypes "github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
@@ -93,9 +96,51 @@ func gloasOperation[T any](file string, step func(*heze.BlockProcessor, *T) erro
 
 func sharedOfHeze(s *hezetypes.BeaconState) (*hezetypes.BeaconState, func()) { return s, func() {} }
 
+func sharedOfFulu(s *fulutypes.BeaconState) (*hezetypes.BeaconState, func()) {
+	shared := s.Heze()
+	return shared, func() { s.SetHeze(shared) }
+}
+
 func sharedOfGloas(s *gloastypes.BeaconState) (*hezetypes.BeaconState, func()) {
 	shared := s.Heze()
 	return shared, func() { s.SetHeze(shared) }
+}
+
+// fuluOperation is operation for a step of a Fulu block, which Heze's rules process.
+func fuluOperation[T any](file string, step func(*heze.BlockProcessor, *T) error) func(*testing.T, Case) {
+	return blockOperation(file, sharedOfFulu, step)
+}
+
+// fuluProcessing is processing for a step that Heze's rules make of a Fulu state.
+func fuluProcessing(step heze.EpochStep) func(*testing.T, Case) {
+	return processing(func(config *types.Config, s *fulutypes.BeaconState) error {
+		shared, done := sharedOfFulu(s)
+		defer done()
+		return step(config, shared)
+	})
+}
+
+// executionPayload runs process_execution_payload, with what the execution engine says from the case's execution.yaml.
+func executionPayload(t *testing.T, c Case) {
+	data, err := os.ReadFile(filepath.Join(c.Dir, "execution.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var engine struct {
+		Valid *bool `yaml:"execution_valid"`
+	}
+	if err := yaml.Unmarshal(data, &engine); err != nil || engine.Valid == nil {
+		t.Fatalf("execution.yaml: %v", err)
+	}
+	operation("body.ssz_snappy", func(config *types.Config, s *fulutypes.BeaconState, body *fulutypes.BeaconBlockBody) error {
+		if err := fulu.ProcessExecutionPayload(config, s, body); err != nil {
+			return err
+		}
+		if !*engine.Valid {
+			return errors.New("the execution engine refuses the payload")
+		}
+		return nil
+	})(t, c)
 }
 
 // blockOperation takes what returns the state that step changes, and what to do after it.
@@ -257,42 +302,33 @@ func checkDeltas(t *testing.T, config *types.Config, path string, rewards, penal
 	}
 }
 
-// laterValues are what gean requires of a config but only Heze or Izar has.
-var laterValues = []string{
-	"HEZE_FORK_VERSION", "HEZE_FORK_EPOCH",
-	"IZAR_FORK_VERSION", "IZAR_FORK_EPOCH", "CORE_SIZE", "ORBIT_SIZE", "ATTESTATION_SUBNET_COUNT_IZAR",
-	"UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY",
-}
-
-// caseConfig reads the case's config.yaml, or its preset's default config when it has none. A case of an
-// earlier fork takes later forks' values from the default, as its own config leaves them out.
+// caseConfig reads the case's config.yaml, or its preset's default config when it has none, on a network that starts with
+// the case's fork. A case of a fork before Izar takes what its own config leaves out, as only later forks have it, from
+// the default.
 func caseConfig(t *testing.T, c Case) *types.Config {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join("configs", c.Preset+".yaml"))
+	own, err := os.ReadFile(filepath.Join(c.Dir, "config.yaml"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return forkConfig(t, c, caseFork(t, c), 0)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
-	own, err := os.ReadFile(filepath.Join(c.Dir, "config.yaml"))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		t.Fatal(err)
-	}
-	if err == nil && c.Fork == "izar" {
-		data = own
-	} else if err == nil {
+	if c.Fork != "izar" {
+		data, err := os.ReadFile(filepath.Join("configs", c.Preset+".yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
 		var values, defaults map[string]yaml.Node
 		if err := errors.Join(yaml.Unmarshal(own, &values), yaml.Unmarshal(data, &defaults)); err != nil {
 			t.Fatal(err)
 		}
-		for _, name := range laterValues {
-			if _, ok := values[name]; !ok {
-				values[name] = defaults[name]
-			}
-		}
-		if data, err = yaml.Marshal(values); err != nil {
+		maps.Copy(defaults, values)
+		if own, err = yaml.Marshal(defaults); err != nil {
 			t.Fatal(err)
 		}
 	}
-	config, err := types.ParseConfig(data)
+	config, err := types.ParseConfig(own)
 	if err != nil {
 		t.Fatal(err)
 	}

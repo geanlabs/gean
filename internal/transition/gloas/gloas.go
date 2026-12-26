@@ -25,7 +25,7 @@ func ProcessSlots(c *types.Config, h *state.GloasHasher, cache *heze.CommitteeCa
 			return err
 		}
 		if (uint64(s.Slot)+1)%c.SlotsPerEpoch == 0 {
-			ProcessEth1DataReset(c, s)
+			ProcessEth1DataReset(c, s.Slot, &s.Eth1DataVotes)
 		}
 		shared := s.Heze()
 		if err := heze.ProcessSlot(c, cache, shared, root, heze.ProcessPendingDepositsOfGloas); err != nil {
@@ -36,12 +36,12 @@ func ProcessSlots(c *types.Config, h *state.GloasHasher, cache *heze.CommitteeCa
 	return nil
 }
 
-// ProcessEth1DataReset starts a new voting period with the next epoch. No other rule of an epoch reads the votes.
+// ProcessEth1DataReset starts a new voting period with the epoch after slot's. No other rule of an epoch reads the votes.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#eth1-data-votes-updates
-func ProcessEth1DataReset(c *types.Config, s *gloas.BeaconState) {
-	if (uint64(s.Slot)/c.SlotsPerEpoch+1)%c.EpochsPerEth1VotingPeriod == 0 {
-		s.Eth1DataVotes = nil
+func ProcessEth1DataReset(c *types.Config, slot types.Slot, votes *[]gloas.Eth1Data) {
+	if (uint64(slot)/c.SlotsPerEpoch+1)%c.EpochsPerEth1VotingPeriod == 0 {
+		*votes = nil
 	}
 }
 
@@ -72,7 +72,7 @@ func ApplyBlock(c *types.Config, h *state.GloasHasher, cache *heze.CommitteeCach
 		return err
 	}
 	s.SetHeze(shared)
-	processEth1Data(c, s, block.Body.Eth1Data)
+	ProcessEth1Data(c, &s.Eth1Data, &s.Eth1DataVotes, block.Body.Eth1Data)
 	post, err := h.Root(s)
 	if err != nil {
 		return err
@@ -100,23 +100,24 @@ func Seal(c *types.Config, h *state.GloasHasher, cache *heze.CommitteeCache, s *
 		return err
 	}
 	s.SetHeze(shared)
-	processEth1Data(c, s, block.Body.Eth1Data)
+	ProcessEth1Data(c, &s.Eth1Data, &s.Eth1DataVotes, block.Body.Eth1Data)
 	block.StateRoot, err = h.Root(s)
 	return err
 }
 
-// processEth1Data runs after the rest of the block, as nothing else in a block reads what it changes.
+// ProcessEth1Data runs after the rest of the block, as nothing else in a block reads what it changes: a state's Eth1 data
+// and the votes for it.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#eth1-data
-func processEth1Data(c *types.Config, s *gloas.BeaconState, vote gloas.Eth1Data) {
-	s.Eth1DataVotes = append(s.Eth1DataVotes, vote)
+func ProcessEth1Data(c *types.Config, data *gloas.Eth1Data, votes *[]gloas.Eth1Data, vote gloas.Eth1Data) {
+	*votes = append(*votes, vote)
 	count := uint64(0)
-	for _, v := range s.Eth1DataVotes {
+	for _, v := range *votes {
 		if v == vote {
 			count++
 		}
 	}
 	if count*2 > c.EpochsPerEth1VotingPeriod*c.SlotsPerEpoch {
-		s.Eth1Data = vote
+		*data = vote
 	}
 }

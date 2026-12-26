@@ -1,18 +1,20 @@
 // Package versioned holds a container as whichever fork it is of. One field of each type here is set. The BLS field of a
-// type is what Gloas and Heze have in common.
+// type is what the forks before Izar have in common.
 package versioned
 
 import (
 	"fmt"
 
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/fulu"
 	"github.com/geanlabs/gean/internal/types/gloas"
 	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
 )
 
-// State is a beacon state.
+// State is a beacon state. The node does not follow Fulu, so nothing here makes a state or a block of it.
 type State struct {
+	Fulu  *fulu.BeaconState
 	Gloas *gloas.BeaconState
 	Heze  *heze.BeaconState
 	Izar  *izar.BeaconState
@@ -20,6 +22,7 @@ type State struct {
 
 // Block is a signed block.
 type Block struct {
+	Fulu  *fulu.SignedBeaconBlock
 	Gloas *gloas.SignedBeaconBlock
 	Heze  *heze.SignedBeaconBlock
 	Izar  *izar.SignedBeaconBlock
@@ -200,6 +203,8 @@ func EnvelopeOf(container any) *Envelope {
 // Fork returns the fork that the state is of.
 func (s *State) Fork() types.Fork {
 	switch {
+	case s.Fulu != nil:
+		return types.Fulu
 	case s.Gloas != nil:
 		return types.Gloas
 	case s.Heze != nil:
@@ -211,6 +216,8 @@ func (s *State) Fork() types.Fork {
 // Value returns the pointer to the container, to encode or to hash.
 func (s *State) Value() any {
 	switch {
+	case s.Fulu != nil:
+		return s.Fulu
 	case s.Gloas != nil:
 		return s.Gloas
 	case s.Heze != nil:
@@ -219,8 +226,11 @@ func (s *State) Value() any {
 	return s.Izar
 }
 
-// AsHeze returns a state of Heze, or what Heze has of one of Gloas, to read. It returns nil for a state of Izar.
+// AsHeze returns a state of Heze, or what Heze has of one of an earlier fork, to read. It returns nil for a state of Izar.
 func (s *State) AsHeze() *heze.BeaconState {
+	if s.Fulu != nil {
+		return s.Fulu.Heze()
+	}
 	if s.Gloas != nil {
 		return s.Gloas.Heze()
 	}
@@ -230,6 +240,8 @@ func (s *State) AsHeze() *heze.BeaconState {
 // Slot returns the state's slot.
 func (s *State) Slot() types.Slot {
 	switch {
+	case s.Fulu != nil:
+		return s.Fulu.Slot
 	case s.Gloas != nil:
 		return s.Gloas.Slot
 	case s.Heze != nil:
@@ -241,6 +253,8 @@ func (s *State) Slot() types.Slot {
 // GenesisTime returns the Unix time of slot 0.
 func (s *State) GenesisTime() uint64 {
 	switch {
+	case s.Fulu != nil:
+		return s.Fulu.GenesisTime
 	case s.Gloas != nil:
 		return s.Gloas.GenesisTime
 	case s.Heze != nil:
@@ -252,6 +266,8 @@ func (s *State) GenesisTime() uint64 {
 // GenesisValidatorsRoot returns the root that sets the network apart from others.
 func (s *State) GenesisValidatorsRoot() types.Root {
 	switch {
+	case s.Fulu != nil:
+		return s.Fulu.GenesisValidatorsRoot
 	case s.Gloas != nil:
 		return s.Gloas.GenesisValidatorsRoot
 	case s.Heze != nil:
@@ -263,6 +279,8 @@ func (s *State) GenesisValidatorsRoot() types.Root {
 // ForkVersion returns the version of the fork that the state says it is of.
 func (s *State) ForkVersion() types.Version {
 	switch {
+	case s.Fulu != nil:
+		return s.Fulu.Fork.CurrentVersion
 	case s.Gloas != nil:
 		return s.Gloas.Fork.CurrentVersion
 	case s.Heze != nil:
@@ -274,6 +292,8 @@ func (s *State) ForkVersion() types.Version {
 // Checkpoints returns the current justified checkpoint and the finalized one.
 func (s *State) Checkpoints() (justified, finalized izar.Checkpoint) {
 	switch {
+	case s.Fulu != nil:
+		return s.Fulu.CurrentJustifiedCheckpoint, s.Fulu.FinalizedCheckpoint
 	case s.Gloas != nil:
 		return s.Gloas.CurrentJustifiedCheckpoint, s.Gloas.FinalizedCheckpoint
 	case s.Heze != nil:
@@ -312,9 +332,11 @@ func (s *State) RandaoMixes() [][32]byte {
 	return s.AsHeze().RandaoMixes
 }
 
-// LatestBid returns the bid that the state's latest block has.
+// LatestBid returns the bid that the state's latest block has, or nil for a state of Fulu.
 func (s *State) LatestBid() *izar.ExecutionPayloadBid {
 	switch {
+	case s.Fulu != nil:
+		return nil
 	case s.Gloas != nil:
 		return &s.Gloas.LatestExecutionPayloadBid
 	case s.Heze != nil:
@@ -326,6 +348,8 @@ func (s *State) LatestBid() *izar.ExecutionPayloadBid {
 // Value returns the pointer to the signed block, to encode.
 func (b *Block) Value() any {
 	switch {
+	case b.Fulu != nil:
+		return b.Fulu
 	case b.Gloas != nil:
 		return b.Gloas
 	case b.Heze != nil:
@@ -337,6 +361,8 @@ func (b *Block) Value() any {
 // Fork returns the fork that the block is of.
 func (b *Block) Fork() types.Fork {
 	switch {
+	case b.Fulu != nil:
+		return types.Fulu
 	case b.Gloas != nil:
 		return types.Gloas
 	case b.Heze != nil:
@@ -348,6 +374,8 @@ func (b *Block) Fork() types.Fork {
 // Message returns the pointer to the block without its signature, to hash.
 func (b *Block) Message() any {
 	switch {
+	case b.Fulu != nil:
+		return &b.Fulu.Message
 	case b.Gloas != nil:
 		return &b.Gloas.Message
 	case b.Heze != nil:
@@ -359,6 +387,9 @@ func (b *Block) Message() any {
 // Header returns the block's header, without the root of its body.
 func (b *Block) Header() izar.BeaconBlockHeader {
 	switch {
+	case b.Fulu != nil:
+		m := &b.Fulu.Message
+		return izar.BeaconBlockHeader{Slot: m.Slot, ProposerIndex: m.ProposerIndex, ParentRoot: m.ParentRoot, StateRoot: m.StateRoot}
 	case b.Gloas != nil:
 		m := &b.Gloas.Message
 		return izar.BeaconBlockHeader{Slot: m.Slot, ProposerIndex: m.ProposerIndex, ParentRoot: m.ParentRoot, StateRoot: m.StateRoot}
@@ -373,9 +404,11 @@ func (b *Block) Header() izar.BeaconBlockHeader {
 // Slot returns the block's slot.
 func (b *Block) Slot() types.Slot { return b.Header().Slot }
 
-// Bid returns the bid for the block's payload.
+// Bid returns the bid for the block's payload, or nil for a block of Fulu, which has the payload in it.
 func (b *Block) Bid() *izar.ExecutionPayloadBid {
 	switch {
+	case b.Fulu != nil:
+		return nil
 	case b.Gloas != nil:
 		return &b.Gloas.Message.Body.SignedExecutionPayloadBid.Message
 	case b.Heze != nil:
@@ -402,6 +435,9 @@ func (b *Block) Attestations() []Attestation {
 }
 
 func (b *Block) blsAttestations() []heze.Attestation {
+	if b.Fulu != nil {
+		return b.Fulu.Message.Heze().Body.Attestations
+	}
 	if b.Gloas != nil {
 		return b.Gloas.Message.Body.Attestations
 	}
@@ -419,9 +455,12 @@ func (b *Block) AttesterSlashings() []AttesterSlashing {
 		return all
 	}
 	var list []heze.AttesterSlashing
-	if b.Gloas != nil {
+	switch {
+	case b.Fulu != nil:
+		list = b.Fulu.Message.Heze().Body.AttesterSlashings
+	case b.Gloas != nil:
 		list = b.Gloas.Message.Body.AttesterSlashings
-	} else {
+	default:
 		list = b.Heze.Message.Body.AttesterSlashings
 	}
 	for i := range list {
@@ -430,7 +469,8 @@ func (b *Block) AttesterSlashings() []AttesterSlashing {
 	return all
 }
 
-// PayloadAttestations returns the votes on the parent's payload that the block has. Blocks of Izar have none.
+// PayloadAttestations returns the votes on the parent's payload that the block has. Only blocks of Gloas and Heze
+// have any.
 func (b *Block) PayloadAttestations() []heze.PayloadAttestation {
 	switch {
 	case b.Gloas != nil:

@@ -12,20 +12,19 @@ func TestEth1Data(t *testing.T) {
 	c := &types.Config{SlotsPerEpoch: 8, EpochsPerEth1VotingPeriod: 4}
 	vote, other := gloas.Eth1Data{DepositCount: 1}, gloas.Eth1Data{DepositCount: 2}
 	s := &gloas.BeaconState{}
-	processEth1Data(c, s, other)
+	ProcessEth1Data(c, &s.Eth1Data, &s.Eth1DataVotes, other)
 	for i := range 17 {
 		if s.Eth1Data == vote {
 			t.Fatalf("won with %d votes of 32 slots", i)
 		}
-		processEth1Data(c, s, vote)
+		ProcessEth1Data(c, &s.Eth1Data, &s.Eth1DataVotes, vote)
 	}
 	if s.Eth1Data != vote {
 		t.Error("did not win with 17 votes of 32 slots")
 	}
 	for slot, want := range map[types.Slot]int{7: 18, 31: 0} {
 		reset := *s
-		reset.Slot = slot
-		if ProcessEth1DataReset(c, &reset); len(reset.Eth1DataVotes) != want {
+		if ProcessEth1DataReset(c, slot, &reset.Eth1DataVotes); len(reset.Eth1DataVotes) != want {
 			t.Errorf("after slot %d: %d votes, want %d", slot, len(reset.Eth1DataVotes), want)
 		}
 	}

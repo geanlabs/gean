@@ -44,6 +44,7 @@ type Config struct {
 	MinValidatorWithdrawabilityDelay          uint64
 	UnregisteredValidatorWithdrawabilityDelay uint64
 	MinPerEpochChurnLimitElectra              Gwei
+	ChurnLimitQuotient                        uint64 // up to Fulu
 	ChurnLimitQuotientGloas                   uint64
 	EpochsPerHistoricalVector                 uint64
 	MinSeedLookahead                          uint64
@@ -56,6 +57,7 @@ type Config struct {
 	MaxCommitteesPerSlot                      uint64
 	MinAttestationInclusionDelay              uint64
 	MaxPendingDepositsPerEpoch                uint64
+	MaxPerEpochActivationExitChurnLimit       Gwei // up to Fulu
 	MaxPerEpochActivationChurnLimitGloas      Gwei
 	PTCSize                                   uint64
 	PTCSizeIzar                               uint64
@@ -301,6 +303,15 @@ func ParseConfig(data []byte) (*Config, error) {
 				fork, *epoch, previous, c.forks[previous].epoch)
 		}
 		previous = fork
+	}
+	// The configs of networks that start later may lack these.
+	if c.ForkAt(0) < Gloas {
+		if err := raw.decode("CHURN_LIMIT_QUOTIENT", &c.ChurnLimitQuotient); err != nil {
+			return nil, err
+		}
+		if err := raw.decode("MAX_PER_EPOCH_ACTIVATION_EXIT_CHURN_LIMIT", &c.MaxPerEpochActivationExitChurnLimit); err != nil {
+			return nil, err
+		}
 	}
 	if err := raw.decode("MAX_BLOBS_PER_BLOCK_ELECTRA", &c.maxBlobsPerBlockElectra); err != nil {
 		return nil, err

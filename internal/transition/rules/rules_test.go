@@ -7,6 +7,7 @@ import (
 
 	"github.com/geanlabs/gean/internal/core/crypto/xmss"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/fulu"
 	"github.com/geanlabs/gean/internal/types/gloas"
 	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
@@ -28,6 +29,50 @@ func testRules(t *testing.T) *Rules {
 		t.Fatal(err)
 	}
 	return New(c)
+}
+
+// A network may leave out Gloas. The state of Heze still comes after one of Fulu.
+func TestAdvanceWithoutGloas(t *testing.T) {
+	data, err := os.ReadFile("../../../testing/spectest/configs/minimal.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const never = "_FORK_EPOCH: 18446744073709551615"
+	config := strings.NewReplacer("\nGLOAS"+never, "\nGLOAS"+never, "\nHEZE"+never, "\nHEZE_FORK_EPOCH: 1", "\nIZAR"+never, "\nIZAR"+never,
+		never, "_FORK_EPOCH: 0").Replace(string(data))
+	c, err := types.ParseConfig([]byte(config))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &fulu.BeaconState{
+		Fork:        izar.Fork{CurrentVersion: c.ForkVersion(types.Fulu)},
+		BlockRoots:  make([]types.Root, c.SlotsPerHistoricalRoot),
+		StateRoots:  make([]types.Root, c.SlotsPerHistoricalRoot),
+		RandaoMixes: make([][32]byte, c.EpochsPerHistoricalVector),
+		Slashings:   make([]types.Gwei, c.EpochsPerSlashingsVector),
+
+		ProposerLookahead: make([]types.ValidatorIndex, 2*c.SlotsPerEpoch),
+	}
+	for range 64 {
+		s.Validators = append(s.Validators, heze.Validator{
+			EffectiveBalance: c.MaxEffectiveBalanceElectra, ExitEpoch: types.FarFutureEpoch, WithdrawableEpoch: types.FarFutureEpoch,
+		})
+		s.Balances = append(s.Balances, c.MaxEffectiveBalanceElectra)
+	}
+	s.InactivityScores = make([]uint64, len(s.Validators))
+	s.PreviousEpochParticipation = make([]types.ParticipationFlags, len(s.Validators))
+	s.CurrentEpochParticipation = make([]types.ParticipationFlags, len(s.Validators))
+	post, err := New(c).Advance(&versioned.State{Fulu: s}, types.Slot(c.SlotsPerEpoch)+1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if post.Heze == nil {
+		t.Fatalf("epoch 1 has a state of %s", post.Fork())
+	}
+	want := izar.Fork{PreviousVersion: c.ForkVersion(types.Fulu), CurrentVersion: c.ForkVersion(types.Heze), Epoch: 1}
+	if post.Heze.Fork != want {
+		t.Errorf("fork %v, want %v", post.Heze.Fork, want)
+	}
 }
 
 func TestApplyRefuses(t *testing.T) {

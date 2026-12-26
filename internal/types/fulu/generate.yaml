@@ -1,0 +1,14 @@
+package: github.com/geanlabs/gean/internal/types/fulu
+output: block_ssz.go
+types:
+  - Attestation
+  - IndexedAttestation
+  - AttesterSlashing
+  - ExecutionPayload
+  - ExecutionPayloadHeader
+  - ExecutionRequests
+  - BeaconBlockBody
+  - BeaconBlock
+  - SignedBeaconBlock
+  - name: BeaconState
+    output: state_ssz.go
