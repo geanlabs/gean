@@ -146,3 +146,26 @@ func TestSubscribe(t *testing.T) {
 		t.Errorf("sync committee: %s", got)
 	}
 }
+
+// Before Gloas starts, nobody knows who votes on payloads in its first epoch, but the other duties are known.
+func TestDutiesBeforeGloas(t *testing.T) {
+	config, err := types.ParseConfig(testchain.FuluConfigYAML(t, 8))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const none = `{"dependent_root":"0x2222222222222222222222222222222222222222222222222222222222222222","data":[]}`
+	for slot, want := range map[types.Slot]bool{60: false, 64: true} {
+		node := &recordingNode{answers: map[string]string{
+			"/eth/v2/validator/duties/proposer/8": none, "/eth/v1/validator/duties/attester/8": none, "/eth/v1/validator/duties/ptc/8": none,
+		}}
+		c := newBLSClient(t, slot, node)
+		c.config = config
+		duties, err := c.fetch(t.Context(), 8, []string{"7"})
+		if err != nil {
+			t.Fatalf("slot %d: %v", slot, err)
+		}
+		if _, asked := node.bodies["/eth/v1/validator/duties/ptc/8"]; asked != want || (duties.payload != nil) != want {
+			t.Errorf("slot %d: asked for payload duties: %t, known: %t, want %t", slot, asked, duties.payload != nil, want)
+		}
+	}
+}

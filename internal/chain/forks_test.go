@@ -245,8 +245,12 @@ func TestProduceFromFulu(t *testing.T) {
 	voters := testchain.Validators / int(perEpoch)
 	var parentHash types.Hash32
 	for slot := types.Slot(1); slot <= 5*perEpoch; slot++ {
-		p := n.propose(slot)
 		inFulu := slot < gloasEpoch*perEpoch
+		// Until the slot has a block, its votes are for the one before, and say in Gloas that its payload is there.
+		if data, err := n.AttestationData(t.Context(), slot); err != nil || (data.Index == 0) != (inFulu || slot == 1) {
+			t.Errorf("slot %d: a vote %+v without a block, %v", slot, data, err)
+		}
+		p := n.propose(slot)
 		if (p.Block.Fulu != nil) != inFulu || (p.Envelope == nil) != inFulu {
 			t.Fatalf("slot %d: block of %s, envelope %v", slot, p.Block.Fork(), p.Envelope)
 		}

@@ -307,8 +307,15 @@ func (c *client) run(ctx context.Context) error {
 	})
 	for slot := next; c.sleepUntil(ctx, c.startOf(slot)); slot = max(slot, c.currentSlot()) + 1 {
 		// Some nodes have no duties of a new fork before it starts.
-		if d := c.duties(c.epoch(slot)); d == nil || d.payload == nil && c.config.ForkAt(c.epoch(slot)) != types.Fulu {
+		votePayload := c.votePayload
+		if d := c.duties(c.epoch(slot)); d == nil {
 			refresh(slot)
+		} else if d.payload == nil && c.config.ForkAt(c.epoch(slot)) != types.Fulu {
+			// The other duties of the slot are known, and do not wait for these.
+			votePayload = func(ctx context.Context, slot types.Slot) error {
+				refresh(slot)
+				return c.votePayload(ctx, slot)
+			}
 		}
 		select {
 		case refreshes <- slot:
@@ -318,7 +325,7 @@ func (c *client) run(ctx context.Context) error {
 			continue // The genesis block is there already.
 		}
 		for name, duty := range map[string]func(context.Context, types.Slot) error{
-			"propose": c.propose, "attest": c.attest, "attest_payload": c.votePayload, "sync_committee": c.signHead,
+			"propose": c.propose, "attest": c.attest, "attest_payload": votePayload, "sync_committee": c.signHead,
 		} {
 			group.Go(func() {
 				limited, cancel := c.until(ctx, c.startOf(slot+1))

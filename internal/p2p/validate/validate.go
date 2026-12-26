@@ -112,7 +112,7 @@ type Checker struct {
 	// committees is of the last attestation.
 	committees slotCommittees
 
-	blocks              map[proposal]bool
+	blocks              map[proposal]types.Root
 	envelopes           map[types.Root]bool
 	payloads            map[types.Hash32]knownPayload
 	columns             map[blockColumn]bool
@@ -143,7 +143,7 @@ func New(c *types.Config, chain *importer.Importer, verify rules.Verifiers) *Che
 		chain:               chain,
 		rules:               chain.Rules(),
 		verify:              verify,
-		blocks:              map[proposal]bool{},
+		blocks:              map[proposal]types.Root{},
 		envelopes:           map[types.Root]bool{},
 		payloads:            map[types.Hash32]knownPayload{},
 		columns:             map[blockColumn]bool{},
@@ -174,7 +174,7 @@ func (c *Checker) Prune() {
 	epoch := transition.ComputeEpochAtSlot(c.config, slot)
 	// The clock disparity lets a message in for one slot or epoch more than its rule names.
 	old := func(s types.Slot) bool { return s+2 < slot }
-	maps.DeleteFunc(c.blocks, func(k proposal, _ bool) bool { return k.slot <= finalized })
+	maps.DeleteFunc(c.blocks, func(k proposal, _ types.Root) bool { return k.slot <= finalized })
 	maps.DeleteFunc(c.envelopes, func(root types.Root, _ bool) bool { return !store.Contains(root) })
 	// The next bid may still build on the finalized block's payload, however old that is.
 	last, _ := store.ExecutionHash(forkchoice.Node{Root: store.Finalized().Root, Status: forkchoice.Empty})

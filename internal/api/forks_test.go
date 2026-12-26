@@ -14,6 +14,7 @@ import (
 	"github.com/ethereum/go-ethereum/common/hexutil"
 
 	"github.com/geanlabs/gean/internal/core/clock"
+	"github.com/geanlabs/gean/internal/p2p/validate"
 	"github.com/geanlabs/gean/internal/transition"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/fulu"
@@ -28,6 +29,8 @@ import (
 type blsFixture struct {
 	*fixture
 	keys *testchain.BLS
+	// fulu is nil for a chain that starts with Gloas.
+	fulu *testchain.Fulu
 	// unsigned are the slots in which the sync committee does nothing.
 	unsigned map[types.Slot]bool
 }
@@ -39,7 +42,7 @@ func newBLSFixture(t *testing.T, izarEpoch types.Epoch) *blsFixture {
 
 func newFuluFixture(t *testing.T, gloasEpoch types.Epoch) *blsFixture {
 	f := testchain.NewFulu(t, gloasEpoch)
-	return &blsFixture{fixture: newFixtureOn(t, f.Config, f.Genesis, f.State, 1), keys: f.BLS}
+	return &blsFixture{fixture: newFixtureOn(t, f.Config, f.Genesis, f.State, 1), keys: f.BLS, fulu: f}
 }
 
 // ask returns the answer of a request that has to go well.
@@ -492,7 +495,7 @@ func TestDutiesFromFulu(t *testing.T) {
 	perEpoch := types.Slot(f.config.SlotsPerEpoch)
 	voters := testchain.Validators / int(perEpoch)
 	for slot := types.Slot(1); slot <= (gloasEpoch+1)*perEpoch; slot++ {
-		f.engine.SetBlobs(int(slot % 2))
+		f.engine.SetBlobs(int((slot + 1) % 2))
 		block := f.propose(slot)
 		if slot > 1 {
 			body := f.body(block)
@@ -505,14 +508,17 @@ func TestDutiesFromFulu(t *testing.T) {
 		}
 		f.attest(slot)
 		switch slot {
+		case 1:
+			f.secondBlock(block)
 		case 2:
 			f.refusals(slot)
 			if code, _ := f.get("GET", "/eth/v1/beacon/blob_sidecars/head", ""); code == 500 {
 				t.Error("the blobs of the head cannot be read")
 			}
 			for path, method := range map[string]string{"/eth/v4/validator/blocks/3": "POST", "/eth/v3/validator/blocks/16": "GET"} {
-				if code, _ := f.get(method, path+"?include_payload=true&randao_reveal=0x"+strings.Repeat("00", 96), ""); code != 400 {
-					t.Errorf("%s: status %d, want 400", path, code)
+				code, got := f.get(method, path, "")
+				if text, _ := at(t, got, "message").(string); code != 400 || !strings.Contains(text, "another version") {
+					t.Errorf("%s: status %d, %v", path, code, got)
 				}
 			}
 		case gloasEpoch*perEpoch - 1:
@@ -522,6 +528,31 @@ func TestDutiesFromFulu(t *testing.T) {
 			}
 		}
 		f.clock.Advance(f.untilSlot(slot + 1))
+	}
+}
+
+// secondBlock sends the first block of the chain again, and then other blocks of its proposer.
+func (f *blsFixture) secondBlock(head *versioned.Block) {
+	f.t.Helper()
+	const path = "/eth/v2/beacon/blocks?broadcast_validation=consensus_and_equivocation"
+	send := func(block *fulu.SignedBeaconBlock) (int, any) {
+		return f.get("POST", path, toJSON(f.t, &fulu.SignedBlockContents{SignedBlock: block}))
+	}
+	if code, got := send(head.Fulu); code != 200 {
+		f.t.Errorf("the same block: status %d, %v", code, got)
+	}
+	if code, got := send(f.fulu.Build(f.fulu.First(), head.Slot(), 0, 2).Signed); code != 400 || !strings.Contains(fmt.Sprint(got), validate.ErrSeen.Error()) {
+		f.t.Errorf("another valid block of the slot: status %d, %v", code, got)
+	}
+	future := *head.Fulu
+	future.Message.Slot += 10
+	if code, got := send(&future); code != 400 || !strings.Contains(fmt.Sprint(got), "future") {
+		f.t.Errorf("a block of a future slot: status %d, %v", code, got)
+	}
+	large := *head.Fulu
+	large.Message.Body.BlobKZGCommitments = make([]types.KZGCommitment, 50)
+	if code, got := send(&large); code != 400 || !strings.Contains(fmt.Sprint(got), "over the limit") {
+		f.t.Errorf("a block with 50 blobs: status %d, %v", code, got)
 	}
 }
 

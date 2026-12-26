@@ -225,9 +225,10 @@ func (a *api) gossipBlock(r *http.Request, block *versioned.Block, root types.Ro
 	}
 	if err := a.Gossip.Submit(r.Context(), block.Value()); err != nil {
 		// Of a proposer's blocks, only the first may be sent again.
-		known, hasErr := a.Chain.Has(r.Context(), root)
-		if !errors.Is(err, validate.ErrSeen) || !known {
-			return badRequest("%v", errors.Join(err, hasErr))
+		first, header := false, block.Header()
+		doErr := a.Chain.Do(r.Context(), func(c *validate.Checker) { first = c.IsFirst(header.Slot, header.ProposerIndex, root) })
+		if !errors.Is(err, validate.ErrSeen) || !first {
+			return badRequest("%v", errors.Join(err, doErr))
 		}
 	}
 	return nil
@@ -248,8 +249,13 @@ func (a *api) publishFulu(r *http.Request) (*answer, error) {
 		return nil, err
 	}
 	var columns []*izar.DataColumnSidecar
-	commitments := message.Body.BlobKZGCommitments
-	if len(in.Blobs) != len(commitments) {
+	commitments, epoch := message.Body.BlobKZGCommitments, types.Epoch(uint64(message.Slot)/a.config.SlotsPerEpoch)
+	switch limit := a.config.GetBlobParameters(epoch).MaxBlobsPerBlock; {
+	case message.Slot > a.Chain.CurrentSlot()+1:
+		return nil, badRequest("block of future slot %d", message.Slot)
+	case uint64(len(commitments)) > limit:
+		return nil, badRequest("%d blobs, over the limit of %d", len(commitments), limit)
+	case len(in.Blobs) != len(commitments):
 		return nil, badRequest("%d blobs for %d commitments", len(in.Blobs), len(commitments))
 	}
 	if len(commitments) > 0 {

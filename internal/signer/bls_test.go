@@ -135,12 +135,16 @@ func TestBLSProposerSigningRoot(t *testing.T) {
 	block := blockOf(chain.Config, perEpoch)
 	envelope := &izar.ExecutionPayloadEnvelope{Payload: izar.ExecutionPayload{SlotNumber: uint64(perEpoch)}}
 	older := gloas.NewBeaconBlock(blockOf(chain.Config, perEpoch-1), gloas.Eth1Data{})
+	oldest := fulu.NewBeaconBlock(blockOf(chain.Config, perEpoch-1), gloas.Eth1Data{}, &izar.ExecutionPayload{}, &izar.ExecutionRequests{}, nil)
+	aggregate := &fulu.AggregateAndProof{Aggregate: fulu.Attestation{AggregationBits: []byte{1}, CommitteeBits: make([]byte, 1)}}
+	aggregate.Aggregate.Data.Slot = perEpoch
 	epoch := types.Epoch(1)
 	for _, tt := range []struct {
 		object, signed any
 		domain         byte
 		epoch          types.Epoch
 	}{
+		{oldest, oldest, 0, 0}, {aggregate, aggregate, 6, 1},
 		{older, older, 0, 0}, {block, block, 0, 1}, {epoch, &epoch, 2, 1}, {envelope, envelope, 0x0b, 1},
 		{gloas.NewExecutionPayloadEnvelope(envelope), gloas.NewExecutionPayloadEnvelope(envelope), 0x0b, 1},
 	} {
