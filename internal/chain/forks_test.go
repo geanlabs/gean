@@ -1,7 +1,6 @@
 package chain
 
 import (
-	"encoding/binary"
 	"slices"
 	"testing"
 
@@ -59,12 +58,6 @@ func (n *blsNode) propose(slot types.Slot) *Produced {
 		n.t.Fatalf("slot %d: %v", slot, err)
 	}
 	return p
-}
-
-// epochRoot is the root of an epoch as a number.
-func epochRoot(epoch types.Epoch) (root types.Root) {
-	binary.LittleEndian.PutUint64(root[:], uint64(epoch))
-	return root
 }
 
 // attest sends the votes of everyone who has one in a slot.

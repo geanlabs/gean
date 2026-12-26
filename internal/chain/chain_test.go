@@ -34,6 +34,8 @@ type testEngine struct {
 	down    bool
 	invalid map[types.Hash32]bool
 	head    execution.ForkchoiceState
+	// heads has every head payload that it was told, in order.
+	heads []types.Hash32
 	// columns are what it has of public transactions.
 	columns []*izar.DataColumnSidecar
 	// blobs is how many blobs of zeros it has of them.
@@ -69,7 +71,7 @@ func (e *testEngine) ForkchoiceUpdated(ctx context.Context, state execution.Fork
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if !e.down {
-		e.head = state
+		e.head, e.heads = state, append(e.heads, state.Head)
 	}
 	status, err := e.status(state.Head)
 	if err != nil {

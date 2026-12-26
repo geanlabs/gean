@@ -321,7 +321,8 @@ func (c *Chain) tellEngine() {
 	}
 	store := c.Importer.ForkChoice()
 	head, ok := store.ExecutionHash(store.Head())
-	if !ok {
+	// The genesis block of Fulu has no payload, and there is nothing to tell until another has.
+	if !ok || head == (types.Hash32{}) {
 		return
 	}
 	state := c.forkchoiceState(head)

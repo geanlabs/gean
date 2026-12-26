@@ -7,6 +7,8 @@ import (
 
 	"github.com/geanlabs/gean/internal/p2p/validate"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/gloas"
+	"github.com/geanlabs/gean/internal/types/izar"
 	"github.com/geanlabs/gean/internal/types/versioned"
 	"github.com/geanlabs/gean/testing/testchain"
 )
@@ -56,7 +58,19 @@ func TestFuluWaitsForColumns(t *testing.T) {
 		t.Error("a column is stored before its block is imported")
 	}
 	n.sends(b.Signed)
-	n.eventually("the block waits", func() bool { return n.waiting() == 1 })
+	n.eventually("all but the columns is done", func() (done bool) {
+		if err := n.Do(t.Context(), func(*validate.Checker) {
+			// It must not have been imported by then.
+			p := n.payloads[b.Root]
+			done = n.Importer.ForkChoice().Contains(b.Root) || p != nil && p.status != nil && p.block.applied
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return done
+	})
+	if n.waiting() != 1 {
+		t.Error("the block does not wait for its columns")
+	}
 	n.sends(b.Columns[2])
 	if has, err := n.Has(t.Context(), b.Root); err != nil || has {
 		t.Errorf("imported without a column: %t, %v", has, err)
@@ -156,12 +170,21 @@ func TestFuluBadBlockDoesNotWait(t *testing.T) {
 	}
 }
 
-// Until there is a payload, the execution client's own genesis block is the head that it is told.
+// The genesis block of Fulu has no payload to tell the execution client of, but the first block does.
 func TestFuluGenesisHead(t *testing.T) {
 	f, n := newFuluNode(t, 1)
-	head, ok := n.Importer.ForkChoice().ExecutionHash(n.Importer.ForkChoice().Head())
-	if want := f.State.LatestBlockHash(); !ok || head != want || head == (types.Hash32{}) {
-		t.Errorf("head payload %x, %t, want %x", head, ok, want)
+	if err := n.Do(t.Context(), func(*validate.Checker) { n.tellEngine() }); err != nil {
+		t.Fatal(err)
+	}
+	b := f.Build(f.First(), 1, 0, 0)
+	n.sends(b.Signed)
+	n.eventually("the execution client is told", func() bool {
+		n.engine.mu.Lock()
+		defer n.engine.mu.Unlock()
+		return len(n.engine.heads) > 0
+	})
+	if head := n.engine.heads[0]; head != b.Signed.Message.Body.ExecutionPayload.BlockHash {
+		t.Errorf("the first head it is told is %x", head)
 	}
 }
 
@@ -189,4 +212,22 @@ func TestFuluToGloas(t *testing.T) {
 		n.nextSlot()
 	}
 	n.eventually("an epoch is justified", func() bool { return n.Summary().Justified.Epoch > 0 })
+}
+
+// What names a block of Fulu as only later forks do is refused, and does no harm.
+func TestMessagesOfGloasForFulu(t *testing.T) {
+	f, n := newFuluNode(t, 1)
+	b := f.Build(f.First(), 1, 1, 0)
+	n.engine.set(func() { n.engine.blobs = 1 })
+	n.sends(b.Signed)
+	n.eventually("the head", func() bool { return n.Status().HeadRoot == b.Root })
+	column := &izar.DataColumnSidecar{Slot: 1, BeaconBlockRoot: b.Root, Column: b.Columns[0].Column, KZGProofs: b.Columns[0].KZGProofs}
+	if err := n.gossip(column); !validate.Rejected(err) {
+		t.Errorf("a column: %v", err)
+	}
+	envelope := &gloas.SignedExecutionPayloadEnvelope{}
+	envelope.Message.BeaconBlockRoot, envelope.Message.Payload.SlotNumber = b.Root, 1
+	if err := n.ImportPayload(t.Context(), &versioned.Envelope{Gloas: envelope}); err != nil {
+		t.Errorf("an envelope of a payload that is here: %v", err)
+	}
 }
