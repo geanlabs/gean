@@ -282,3 +282,28 @@ func TestDeepReorg(t *testing.T) {
 		}
 	}
 }
+
+// States hold a list together with their parent's, and none changes by what comes after it.
+func TestStatesShareLists(t *testing.T) {
+	c := testchain.New(t)
+	i := newChain(t, c, storage.NewInMemoryBackend())
+	blocks := c.Extend(c.Genesis, 2*int(c.Config.SlotsPerEpoch)) //nolint:gosec // It is small.
+	follow(t, i, blocks...)
+	shared := 0
+	for n, b := range blocks[1:] {
+		s, parent := i.RecentState(b.Root).Izar, i.RecentState(blocks[n].Root).Izar
+		if &s.Validators[0] == &parent.Validators[0] {
+			shared++
+		} else if slices.Equal(s.Validators, parent.Validators) {
+			t.Errorf("the state of slot %d has its parent's validators once more", s.Slot)
+		}
+		root, err := c.Config.SSZ().HashTreeRoot(s)
+		check(t, err)
+		if root != b.Signed.Message.StateRoot {
+			t.Errorf("the state of slot %d changed after its block", s.Slot)
+		}
+	}
+	if shared == 0 {
+		t.Error("no state shares its validators")
+	}
+}
