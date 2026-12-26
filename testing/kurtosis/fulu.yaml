@@ -1,0 +1,73 @@
+# A chain that starts with Fulu and gets to Gloas in epoch 2. It has no post-quantum keys, so every client that can runs
+# validators of its own. The nodes with gean hold 96 of the 136, so the chain finalizes if a newcomer fails. Ethlambda only
+# follows, as in params.yaml. Silver is not here, as it does not know the topics of Fulu.
+participants:
+  - cl_type: prysm
+    cl_image: ethpandaops/prysm-beacon-chain:orb-devnet-1-minimal-940976c
+    vc_type: gean
+    vc_image: gean:ci
+    el_type: geth
+    el_image: ethpandaops/geth:hegota-devnet-1-137e737
+    validator_count: 32
+    supernode: true
+  - cl_type: gean
+    cl_image: gean:ci
+    el_type: geth
+    el_image: ethpandaops/geth:hegota-devnet-1-137e737
+    validator_count: 32
+    # It finds out from its validators how many columns to keep.
+    supernode: false
+  - cl_type: gean
+    cl_image: gean:ci
+    vc_type: prysm
+    vc_image: ethpandaops/prysm-validator:orb-devnet-1-minimal-940976c
+    el_type: geth
+    el_image: ethpandaops/geth:hegota-devnet-1-137e737
+    validator_count: 32
+    supernode: true
+  - cl_type: lighthouse
+    cl_image: ethpandaops/lighthouse:orb-devnet-1-fbd087d
+    el_type: geth
+    el_image: ethpandaops/geth:hegota-devnet-1-137e737
+    validator_count: 10
+    supernode: true
+  - cl_type: teku
+    cl_image: ethpandaops/teku:orb-devnet-1-b9d974a
+    el_type: geth
+    el_image: ethpandaops/geth:hegota-devnet-1-137e737
+    validator_count: 10
+    supernode: true
+  - cl_type: lodestar
+    cl_image: ethpandaops/lodestar:orb-devnet-1-d8f49b4
+    vc_type: lodestar
+    vc_image: ethpandaops/lodestar:orb-devnet-1-d8f49b4
+    el_type: geth
+    el_image: ethpandaops/geth:hegota-devnet-1-137e737
+    validator_count: 10
+    supernode: true
+  - cl_type: nimbus
+    cl_image: ethpandaops/nimbus-eth2:orb-devnet-1-minimal-91c2272
+    el_type: geth
+    el_image: ethpandaops/geth:hegota-devnet-1-137e737
+    validator_count: 10
+    supernode: true
+  - cl_type: ethlambda
+    cl_image: ethpandaops/ethlambda:orb-devnet-1-a835cfa
+    el_type: geth
+    el_image: ethpandaops/geth:hegota-devnet-1-137e737
+    validator_count: 0
+    supernode: true
+
+network_params:
+  preset: minimal
+  fulu_fork_epoch: 0
+  gloas_fork_epoch: 2
+  genesis_delay: 240
+  withdrawal_type: "0x02"
+
+ethereum_genesis_generator_params:
+  image: ethpandaops/ethereum-genesis-generator:spec-v1.7.3
+  extra_env:
+    IZAR_FORK_EPOCH: "18446744073709551615"
+
+additional_services: []

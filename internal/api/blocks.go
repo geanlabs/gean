@@ -122,6 +122,9 @@ func (a *api) headerJSON(b *foundBlock) (map[string]any, error) {
 	var err error
 	var header lazy
 	switch block := b.signed; {
+	case block.Fulu != nil:
+		message.BodyRoot, err = a.config.SSZ().HashTreeRoot(&block.Fulu.Message.Body)
+		header = lazy{&heze.SignedBeaconBlockHeader{Message: message, Signature: block.Fulu.Signature}}
 	case block.Gloas != nil:
 		message.BodyRoot, err = a.config.SSZ().HashTreeRoot(&block.Gloas.Message.Body)
 		header = lazy{&heze.SignedBeaconBlockHeader{Message: message, Signature: block.Gloas.Signature}}
@@ -228,6 +231,8 @@ func (a *api) blockAttestations(r *http.Request) (*answer, error) {
 	}
 	var attestations any
 	switch block := b.signed; {
+	case block.Fulu != nil:
+		attestations = block.Fulu.Message.Body.Attestations
 	case block.Gloas != nil:
 		attestations = block.Gloas.Message.Body.Attestations
 	case block.Heze != nil:

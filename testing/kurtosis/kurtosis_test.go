@@ -93,8 +93,22 @@ type block struct {
 					Hash       string `json:"block_hash"`
 				} `json:"message"`
 			} `json:"signed_execution_payload_bid"`
+			// Payload is there in Fulu, in place of the bid.
+			Payload *struct {
+				ParentHash string `json:"parent_hash"`
+				Hash       string `json:"block_hash"`
+			} `json:"execution_payload"`
 		} `json:"body"`
 	} `json:"message"`
+}
+
+// payload returns the hashes of the payload that a block has or commits to, and of the one before it.
+func (b *block) payload() (hash, parent string) {
+	if p := b.Message.Body.Payload; p != nil {
+		return p.Hash, p.ParentHash
+	}
+	bid := &b.Message.Body.Bid.Message
+	return bid.Hash, bid.ParentHash
 }
 
 // checkVotes checks that most validators of each node have votes in the chain.
@@ -207,15 +221,21 @@ func TestNetworkFinalizes(t *testing.T) {
 	checkCustody(t, names[1], urls[1], validators[1])
 
 	var spec struct {
-		HezeVersion string `json:"HEZE_FORK_VERSION"`
-		Izar        int    `json:"IZAR_FORK_EPOCH,string"`
-		IzarVersion string `json:"IZAR_FORK_VERSION"`
+		Gloas        uint64 `json:"GLOAS_FORK_EPOCH,string"`
+		GloasVersion string `json:"GLOAS_FORK_VERSION"`
+		Heze         uint64 `json:"HEZE_FORK_EPOCH,string"`
+		HezeVersion  string `json:"HEZE_FORK_VERSION"`
+		Izar         uint64 `json:"IZAR_FORK_EPOCH,string"`
+		IzarVersion  string `json:"IZAR_FORK_VERSION"`
 	}
 	if _, err := get(urls[1]+"/eth/v1/config/spec", &spec); err != nil {
 		t.Fatal(err)
 	}
-	// The network is past its last fork, unless that is Izar and comes after the test.
-	version := spec.HezeVersion
+	// The network is past the forks that do not come after the test.
+	version := spec.GloasVersion
+	if spec.Heze <= wantFinalized {
+		version = spec.HezeVersion
+	}
 	if spec.Izar <= wantFinalized {
 		version = spec.IzarVersion
 	}
@@ -254,7 +274,11 @@ func TestNetworkFinalizes(t *testing.T) {
 			t.Fatal(err)
 		}
 		sync := b.Message.Body.SyncAggregate
-		if isIzar := slot >= spec.Izar*slotsPerEpoch; isIzar != (sync == nil) {
+		epoch := uint64(slot / slotsPerEpoch)
+		if isFulu := epoch < spec.Gloas; isFulu != (b.Message.Body.Payload != nil) {
+			t.Errorf("slot %d: a block of Fulu: %t, want %t", slot, !isFulu, isFulu)
+		}
+		if isIzar := epoch >= spec.Izar; isIzar != (sync == nil) {
 			t.Errorf("slot %d: a block of Izar: %t, want %t", slot, sync == nil, isIzar)
 		}
 		if sync != nil {
@@ -268,8 +292,8 @@ func TestNetworkFinalizes(t *testing.T) {
 			}
 		}
 		// A block builds on the payload of its parent, if that was revealed in time.
-		bid, parentBid := b.Message.Body.Bid.Message, parent.Message.Body.Bid.Message
-		if parentBid.Hash != "" && bid.ParentHash != parentBid.Hash {
+		parentHash, _ := parent.payload()
+		if _, on := b.payload(); parentHash != "" && on != parentHash {
 			t.Logf("slot %d: the payload of the block before it is missing", slot)
 			withheld[node(parent.Message.Proposer)]++
 		}

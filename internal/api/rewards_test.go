@@ -20,7 +20,11 @@ func balances(s *versioned.State) []types.Gwei {
 	return s.AsHeze().Balances
 }
 
-func withdrawals(s *versioned.State) []izar.Withdrawal {
+// withdrawals returns those of a block. From Gloas on, only its post state has them.
+func withdrawals(b *versioned.Block, s *versioned.State) []izar.Withdrawal {
+	if b.Fulu != nil {
+		return b.Fulu.Message.Body.ExecutionPayload.Withdrawals
+	}
 	if s.Izar != nil {
 		return s.Izar.PayloadExpectedWithdrawals
 	}
@@ -57,7 +61,7 @@ func (f *fixture) checkBlockRewards(slot types.Slot, block *versioned.Block) (to
 		changes[i] = int64(balance) - int64(balances(before)[i]) //nolint:gosec // They are of some validators.
 	}
 
-	for _, w := range withdrawals(after) {
+	for _, w := range withdrawals(block, after) {
 		changes[int(w.ValidatorIndex)] += int64(w.Amount) //nolint:gosec // It is of a validator.
 	}
 

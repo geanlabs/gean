@@ -243,7 +243,7 @@ func TestAggregate(t *testing.T) {
 		ok, outdated      bool
 	}{
 		{"past epoch", 3, 2, 1, true, false},
-		{"far epoch", 3*perEpoch + 3, 2, 1, false, false},
+		{"far epoch", 4*perEpoch + 3, 2, 1, false, false},
 		{"no such committee", perEpoch + 3, 2, 2, false, false},
 		{"too many committees", perEpoch + 3, config.MaxCommitteesPerSlot + 1, 1, false, false},
 		{"next epoch", 2*perEpoch + 3, 2, 1, true, true},
@@ -265,6 +265,26 @@ func TestAggregate(t *testing.T) {
 	}
 	if err := g.Aggregate(3*perEpoch+3, 2, 1); err != nil || g.Outdated() {
 		t.Errorf("Izar has one subnet, but: %v, outdated %v", err, g.Outdated())
+	}
+}
+
+// Validators may know that an epoch started before the gossip does. What they ask for then is not lost.
+func TestAggregateBeforeUpdate(t *testing.T) {
+	config := configWith(t, map[string]string{"GLOAS": "0", "HEZE": "0", "IZAR": "9"})
+	g := NewGossip(config, newHosts(t, config)[0], genesisRoot, &testChain{}, clock.Real{}, nil)
+	if err := g.Update(1, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Aggregate(types.Slot(3*config.SlotsPerEpoch+3), 2, 1); err != nil {
+		t.Fatal(err)
+	}
+	for _, epoch := range []types.Epoch{1, 2} {
+		if err := g.Update(epoch, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !g.aggregated[3][7] || !g.joined[g.topicName(attestationTopic(7), 3)] {
+		t.Error("the node is not on the subnet")
 	}
 }
 

@@ -369,7 +369,12 @@ func (f *blsFixture) views(block *versioned.Block) {
 	if got := f.ask("GET", "/eth/v2/beacon/blocks/head/attestations", ""); at(f.t, got, "version") != fork.String() || (len(at(f.t, got, "data").([]any)) == 0) != (fork == types.Izar) {
 		f.t.Errorf("%s: attestations %.300v", name, got)
 	}
-	if got := f.ask("GET", "/eth/v1/beacon/execution_payload_envelopes/head", ""); at(f.t, got, "version") != fork.String() || at(f.t, got, "data.message.beacon_block_root") != hexRoot(root) {
+	if fork == types.Fulu {
+		// The payload is in the block.
+		if code, _ := f.get("GET", "/eth/v1/beacon/execution_payload_envelopes/head", ""); code != 404 {
+			f.t.Errorf("%s: envelope: status %d, want 404", name, code)
+		}
+	} else if got := f.ask("GET", "/eth/v1/beacon/execution_payload_envelopes/head", ""); at(f.t, got, "version") != fork.String() || at(f.t, got, "data.message.beacon_block_root") != hexRoot(root) {
 		f.t.Errorf("%s: envelope %.300v", name, got)
 	}
 	if got := f.ask("GET", "/eth/v1/beacon/states/head/root", ""); at(f.t, got, "data.root") != hexRoot(header.StateRoot) {
@@ -386,8 +391,12 @@ func (f *blsFixture) views(block *versioned.Block) {
 	if got := f.ask("GET", "/eth/v1/beacon/states/head/fork", ""); at(f.t, got, "data.epoch") != decimal(f.config.ForkEpoch(fork)) {
 		f.t.Errorf("%s: fork %v", name, got)
 	}
-	for _, path := range []string{"finality_checkpoints", "randao", "pending_deposits", "proposer_lookahead", "ptc", "validator_balances?id=5"} {
+	for _, path := range []string{"finality_checkpoints", "randao", "pending_deposits", "proposer_lookahead", "validator_balances?id=5"} {
 		f.ask("GET", "/eth/v1/beacon/states/head/"+path, "")
+	}
+	// Fulu has no votes on payloads.
+	if code, _ := f.get("GET", "/eth/v1/beacon/states/head/ptc", ""); (code == 400) != (fork == types.Fulu) || (code != 200 && code != 400) {
+		f.t.Errorf("%s: payload committee: status %d", name, code)
 	}
 	epoch := f.epoch(header.Slot)
 	if got := f.ask("GET", "/eth/v1/beacon/states/head/committees", ""); at(f.t, got, "data.0.slot") != decimal(uint64(epoch)*f.config.SlotsPerEpoch) {
@@ -511,7 +520,13 @@ func TestDutiesFromFulu(t *testing.T) {
 				t.Errorf("slot %d: sync committee bits %x", slot, bits)
 			}
 		}
+		if total, _ := f.checkBlockRewards(slot, block); (total > 0) != (slot > 1) {
+			t.Errorf("slot %d: %d for the proposer", slot, total)
+		}
 		f.attest(slot)
+		if slot == perEpoch || slot == gloasEpoch*perEpoch {
+			f.views(block)
+		}
 		switch slot {
 		case 1:
 			f.secondBlock(block)
@@ -622,7 +637,7 @@ func TestSubscribe(t *testing.T) {
 	}{
 		{"no aggregator", entry(3, 1, 0, false), 200, false},
 		{"no such committee", entry(3, 1, 1, true), 400, false},
-		{"a late epoch", entry(16, 1, 0, true), 400, false},
+		{"a late epoch", entry(24, 1, 0, true), 400, false},
 		{"a bad slot", `[{"slot":"x","committee_index":"0","committees_at_slot":"1"}]`, 400, false},
 		{"an aggregator", entry(9, 1, 0, true), 200, true},
 	} {

@@ -141,7 +141,7 @@ func TestNextNodeAnswers(t *testing.T) {
 			return n.name, n.json(ctx, "GET", path, nil, nil)
 		})
 	}
-	if _, err := get(t.Context(), "/none"); err == nil || !refused(err) || strings.Count(err.Error(), "404") != 2 {
+	if _, err := get(t.Context(), "/none"); err == nil || !refused(err) || strings.Count(err.Error(), "status 404") != 2 {
 		t.Errorf("both say no: %v", err)
 	}
 	if got := nodes.order(query{}); !slices.Equal(got, []int{0, 1}) {
