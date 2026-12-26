@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 
@@ -65,11 +66,15 @@ func (c *client) subscribe(ctx context.Context, slot types.Slot) error {
 			})
 		}
 	}
+	everywhere := func(path string, body any) error {
+		_, err := c.nodes.everywhere(ctx, func(ctx context.Context, n *beaconNode) error { return n.json(ctx, "POST", path, body, nil) })
+		return err
+	}
 	if len(attesters) > 0 {
-		errs = append(errs, c.node.json(ctx, "POST", "/eth/v1/validator/beacon_committee_subscriptions", attesters, nil))
+		errs = append(errs, everywhere("/eth/v1/validator/beacon_committee_subscriptions", attesters))
 	}
 	if len(syncs) > 0 {
-		errs = append(errs, c.node.json(ctx, "POST", "/eth/v1/validator/sync_committee_subscriptions", syncs, nil))
+		errs = append(errs, everywhere("/eth/v1/validator/sync_committee_subscriptions", syncs))
 	}
 	return errors.Join(errs...)
 }
@@ -103,15 +108,17 @@ func (c *client) aggregate(ctx context.Context, slot types.Slot, data *izar.Atte
 	for _, one := range attesters {
 		aggregate, asked := aggregates[one.Committee]
 		if !asked {
-			aggregate = new(hezetypes.Attestation)
 			path := fmt.Sprintf("/eth/v2/validator/aggregate_attestation?attestation_data_root=0x%x&slot=%d&committee_index=%d", root, slot, one.Committee)
-			ok, err := c.node.container(ctx, "GET", path, aggregate)
-			if err == nil && (!ok || aggregate.Data != *data) {
-				err = fmt.Errorf("the node has no aggregate of committee %d", one.Committee)
-			}
+			aggregate, err = ask(ctx, c.nodes, query{toSign: true}, func(ctx context.Context, n *beaconNode) (*hezetypes.Attestation, error) {
+				aggregate := new(hezetypes.Attestation)
+				ok, err := n.container(ctx, "GET", path, aggregate)
+				if err == nil && (!ok || aggregate.Data != *data) {
+					err = &statusError{"GET " + path, http.StatusNoContent, "no aggregate of the committee"}
+				}
+				return aggregate, err
+			})
 			if err != nil {
 				errs = append(errs, err)
-				aggregate = nil
 			}
 			aggregates[one.Committee] = aggregate
 		}
@@ -146,8 +153,8 @@ func (c *client) signHead(ctx context.Context, slot types.Slot) error {
 	if duties == nil || len(duties.sync) == 0 {
 		return nil
 	}
-	c.await(ctx, "head", slot, c.dueAt(slot, c.config.SyncMessageDueBPSGloas))
-	head, err := c.node.head(ctx)
+	wait := func(n *beaconNode) { c.await(ctx, n, "head", slot, c.dueAt(slot, c.config.SyncMessageDueBPSGloas)) }
+	head, err := ask(ctx, c.nodes, query{toSign: true, wait: wait}, func(ctx context.Context, n *beaconNode) (types.Root, error) { return n.head(ctx) })
 	if err != nil {
 		return err
 	}
@@ -215,15 +222,18 @@ func (c *client) contribute(ctx context.Context, slot types.Slot, head types.Roo
 		part := message.Message.Contribution.SubcommitteeIndex
 		contribution, asked := contributions[part]
 		if !asked {
-			contribution = new(hezetypes.SyncCommitteeContribution)
 			path := fmt.Sprintf("/eth/v1/validator/sync_committee_contribution?slot=%d&subcommittee_index=%d&beacon_block_root=0x%x", slot, part, head)
-			ok, err := c.node.container(ctx, "GET", path, contribution)
-			if err == nil && (!ok || contribution.Slot != slot || contribution.SubcommitteeIndex != part || contribution.BeaconBlockRoot != head) {
-				err = fmt.Errorf("the node has no contribution of part %d of the sync committee", part)
-			}
+			var err error
+			contribution, err = ask(ctx, c.nodes, query{toSign: true}, func(ctx context.Context, n *beaconNode) (*hezetypes.SyncCommitteeContribution, error) {
+				contribution := new(hezetypes.SyncCommitteeContribution)
+				ok, err := n.container(ctx, "GET", path, contribution)
+				if err == nil && (!ok || contribution.Slot != slot || contribution.SubcommitteeIndex != part || contribution.BeaconBlockRoot != head) {
+					err = &statusError{"GET " + path, http.StatusNoContent, "no contribution of the part"}
+				}
+				return contribution, err
+			})
 			if err != nil {
 				errs = append(errs, err)
-				contribution = nil
 			}
 			contributions[part] = contribution
 		}
@@ -250,7 +260,7 @@ func (c *client) send(ctx context.Context, kind, path string, fork types.Fork, m
 	if len(messages) == 0 {
 		return nil
 	}
-	if err := submit(ctx, c.node, path, fork, messages); err != nil {
+	if err := tell(ctx, c.nodes, query{}, func(ctx context.Context, n *beaconNode) error { return submit(ctx, n, path, fork, messages) }); err != nil {
 		return err
 	}
 	c.metrics.signed.WithLabelValues(kind).Add(float64(len(messages)))

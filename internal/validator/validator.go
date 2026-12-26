@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -34,8 +35,8 @@ type Config struct {
 	NetworkDir string
 	// DataDir is where the signing history is, which has to stay with the keys.
 	DataDir string
-	// BeaconNode is the URL of the Beacon API to use.
-	BeaconNode          string
+	// BeaconNodes has the URLs of the Beacon APIs to use, the preferred first.
+	BeaconNodes         []string
 	KeysDir, SecretsDir string
 	// BLSKeysDir and BLSSecretsDir have the keys that sign before Izar, or are empty.
 	BLSKeysDir, BLSSecretsDir string
@@ -83,7 +84,7 @@ const (
 type client struct {
 	Config
 	config    *types.Config
-	node      *beaconNode
+	nodes     *beaconNodes
 	signer    *signer.Signer
 	metrics   *metrics
 	telemetry *telemetry.Recorder
@@ -107,9 +108,10 @@ type client struct {
 	watched map[types.ValidatorIndex]*watch
 	// looked is the last slot in which the node was asked for them.
 	looked types.Slot
-	// changed is closed and replaced with each event, of which seen has the latest slot by topic.
+	// witness is the node whose word on them counts.
+	witness *beaconNode
+	// changed is closed and replaced with each event of a node.
 	changed chan struct{}
-	seen    map[string]types.Slot
 
 	// preferences belongs to refresh, which is not called twice at once.
 	preferences map[preference]*signedPreference
@@ -127,12 +129,12 @@ func Run(ctx context.Context, cfg Config) (err error) {
 	c := &client{
 		Config: cfg, keys: map[string]*keys.Key{}, blsKeys: map[string]*keys.BLSKey{}, byIndex: map[types.ValidatorIndex]account{},
 		found: map[string]bool{}, cannotPropose: map[types.ValidatorIndex]bool{},
-		changed: make(chan struct{}), seen: map[string]types.Slot{}, watched: map[types.ValidatorIndex]*watch{},
+		changed: make(chan struct{}), watched: map[types.ValidatorIndex]*watch{},
 	}
 	if c.config, err = types.ParseConfig(text); err != nil {
 		return err
 	}
-	if c.node, err = newBeaconNode(c.config, cfg.BeaconNode); err != nil {
+	if c.nodes, err = newBeaconNodes(c.config, cfg.BeaconNodes, cfg.Clock); err != nil {
 		return err
 	}
 	c.metrics = newMetrics()
@@ -210,22 +212,29 @@ func Run(ctx context.Context, cfg Config) (err error) {
 	return c.run(ctx)
 }
 
-// waitForGenesis returns the genesis validators root, once the node answers.
+// waitForGenesis returns the genesis validators root, once a node of the network answers.
 func (c *client) waitForGenesis(ctx context.Context) (types.Root, error) {
 	for {
-		request, cancel := context.WithTimeout(ctx, requestTime)
-		g, err := c.node.genesis(request)
-		cancel()
-		if err == nil {
-			// Nodes differ in which they give if the chain starts with a later fork.
-			configured, first := c.config.ForkVersion(types.Phase0), c.config.ComputeForkVersion(0)
-			if g.ForkVersion != hexString(configured[:]) && g.ForkVersion != hexString(first[:]) {
-				return types.Root{}, fmt.Errorf("the beacon node is on a network with genesis fork version %s, not %x", g.ForkVersion, first)
+		var failed nodeErrors
+		others := 0
+		for _, n := range c.nodes.list {
+			request, cancel := context.WithTimeout(ctx, requestTime)
+			g, err := n.genesis(request)
+			cancel()
+			if err == nil && !slices.Contains(c.nodes.forkVersions, g.ForkVersion) {
+				others++
+				err = fmt.Errorf("the node is on a network with genesis fork version %s, not %s", g.ForkVersion, c.nodes.forkVersions[0])
 			}
-			c.genesisMs = g.Time * 1000
-			return parseRoot(g.ValidatorsRoot)
+			if err == nil {
+				c.nodes.genesis, c.genesisMs = g, g.Time*1000
+				return parseRoot(g.ValidatorsRoot)
+			}
+			failed = append(failed, nodeError{n, err})
 		}
-		logger.Warn(logger.Validator, "ask the beacon node for the genesis: %v", err)
+		if others == len(c.nodes.list) {
+			return types.Root{}, failed
+		}
+		logger.Warn(logger.Validator, "ask for the genesis: %v", failed)
 		if !c.sleep(ctx, retry) {
 			return types.Root{}, ctx.Err()
 		}
@@ -238,7 +247,21 @@ func (c *client) run(ctx context.Context) error {
 	defer group.Close()
 	ctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
-	group.Go(func() { c.follow(ctx) })
+	var checks sync.WaitGroup
+	for _, n := range c.nodes.list {
+		checks.Go(func() { c.nodes.check(ctx, n) })
+	}
+	checks.Wait()
+	for _, n := range c.nodes.list {
+		group.Go(func() { c.follow(ctx, n) })
+		group.Go(func() {
+			// The duties of the slot are done by then, and there is time to answer before the next.
+			const late = 8333
+			for slot := c.currentSlot(); c.sleepUntil(ctx, c.dueAt(slot, late)); slot = max(slot, c.currentSlot()) + 1 {
+				c.nodes.check(ctx, n)
+			}
+		})
+	}
 	if c.Doppelganger {
 		group.Go(func() {
 			if err := c.watchOthers(ctx); err != nil {
@@ -350,12 +373,18 @@ func (c *client) publishBlock(ctx context.Context, slot types.Slot, proposer typ
 	if err != nil {
 		return nil, none, telemetry.Construction, err
 	}
-	made, err := c.node.produceBlock(ctx, fork, slot, reveal, c.Graffiti, c.Bids)
+	made, err := ask(ctx, c.nodes, query{toSign: true}, func(ctx context.Context, n *beaconNode) (*contents, error) {
+		made, err := n.produceBlock(ctx, fork, slot, reveal, c.Graffiti, c.Bids)
+		if err != nil {
+			return nil, err
+		}
+		if header := made.block.Header(); header.Slot != slot || header.ProposerIndex != proposer || made.reveal() != reveal {
+			return nil, fmt.Errorf("the node made a block of slot %d for validator %d, or with another reveal", header.Slot, header.ProposerIndex)
+		}
+		return made, nil
+	})
 	if err != nil {
 		return nil, none, telemetry.Construction, err
-	}
-	if header := made.block.Header(); header.Slot != slot || header.ProposerIndex != proposer || made.reveal() != reveal {
-		return nil, none, telemetry.Construction, fmt.Errorf("the node made a block of slot %d for validator %d, or with another reveal", header.Slot, header.ProposerIndex)
 	}
 	root, err := c.config.SSZ().HashTreeRoot(made.block.Message())
 	if err != nil {
@@ -365,7 +394,10 @@ func (c *client) publishBlock(ctx context.Context, slot types.Slot, proposer typ
 	if signed.err != nil {
 		return nil, none, telemetry.Signing, signed.err
 	}
-	err = c.node.publish(ctx, "/eth/v2/beacon/blocks", fork, map[string]string{}, made.signed(signed))
+	block := made.signed(signed)
+	err = tell(ctx, c.nodes, query{first: made.node}, func(ctx context.Context, n *beaconNode) error {
+		return n.publish(ctx, "/eth/v2/beacon/blocks", fork, map[string]string{}, block)
+	})
 	if err != nil && !refused(err) {
 		return made, root, telemetry.Unconfirmed, err
 	}
@@ -398,8 +430,11 @@ func (c *client) revealPayload(ctx context.Context, made *contents, root types.R
 	if signed.err != nil {
 		return signed.err
 	}
-	headers := map[string]string{"Eth-Blob-Data-Included": "true"}
-	if err := c.node.publish(ctx, "/eth/v1/beacon/execution_payload_envelopes", fork, headers, made.signedPayload(signed)); err != nil {
+	payload := made.signedPayload(signed)
+	// The node that made the block is the surest to have it.
+	if err := tell(ctx, c.nodes, query{first: made.node}, func(ctx context.Context, n *beaconNode) error {
+		return n.publish(ctx, "/eth/v1/beacon/execution_payload_envelopes", fork, map[string]string{"Eth-Blob-Data-Included": "true"}, payload)
+	}); err != nil {
 		return err
 	}
 	c.metrics.signed.WithLabelValues("payload").Inc()
@@ -413,13 +448,19 @@ func (c *client) attest(ctx context.Context, slot types.Slot) error {
 	if duties == nil || len(duties.attesters[slot]) == 0 {
 		return nil
 	}
-	c.await(ctx, "head", slot, c.dueAt(slot, c.config.AttestationDueBPSGloas))
-	data := new(izar.AttestationData)
-	if _, err := c.node.container(ctx, "GET", fmt.Sprintf("/eth/v1/validator/attestation_data?committee_index=0&slot=%d", slot), data); err != nil {
+	wait := func(n *beaconNode) { c.await(ctx, n, "head", slot, c.dueAt(slot, c.config.AttestationDueBPSGloas)) }
+	data, err := ask(ctx, c.nodes, query{toSign: true, wait: wait}, func(ctx context.Context, n *beaconNode) (*izar.AttestationData, error) {
+		data := new(izar.AttestationData)
+		if _, err := n.container(ctx, "GET", fmt.Sprintf("/eth/v1/validator/attestation_data?committee_index=0&slot=%d", slot), data); err != nil {
+			return nil, err
+		}
+		if data.Slot != slot || data.Target.Epoch != epoch {
+			return nil, fmt.Errorf("the node wants a vote of slot %d with target epoch %d", data.Slot, data.Target.Epoch)
+		}
+		return data, nil
+	})
+	if err != nil {
 		return err
-	}
-	if data.Slot != slot || data.Target.Epoch != epoch {
-		return fmt.Errorf("the node wants a vote of slot %d with target epoch %d", data.Slot, data.Target.Epoch)
 	}
 	attesters := duties.attesters[slot]
 	requests := make([]request, len(attesters))
@@ -457,22 +498,34 @@ func (c *client) votePayload(ctx context.Context, slot types.Slot) error {
 	}
 	due := c.dueAt(slot, c.config.PayloadAttestationDueBPS)
 	path := fmt.Sprintf("/eth/v1/validator/payload_attestation_data?slot=%d", slot)
-	early := c.await(ctx, "execution_payload_available", slot, due)
-	data := new(izar.PayloadAttestationData)
-	ok, err := c.node.container(ctx, "GET", path, data)
-	if early && (err != nil || !ok || !data.PayloadPresent || !data.BlobDataAvailable) {
+	early := false
+	wait := func(n *beaconNode) { early = c.await(ctx, n, "execution_payload_available", slot, due) }
+	// A node has nothing if it has no block.
+	read := func(ctx context.Context, n *beaconNode) (*izar.PayloadAttestationData, error) {
+		data := new(izar.PayloadAttestationData)
+		if ok, err := n.container(ctx, "GET", path, data); err != nil {
+			return nil, err
+		} else if !ok {
+			return nil, errNothing
+		}
+		if data.Slot != slot {
+			return nil, fmt.Errorf("the node wants a payload vote of slot %d", data.Slot)
+		}
+		return data, nil
+	}
+	data, err := ask(ctx, c.nodes, query{toSign: true, wait: wait}, read)
+	if early && (err != nil || !data.PayloadPresent || !data.BlobDataAvailable) {
 		// Only a vote that all is there can be cast before the deadline.
 		if !c.sleepUntil(ctx, due) {
 			return ctx.Err()
 		}
-		data = new(izar.PayloadAttestationData)
-		ok, err = c.node.container(ctx, "GET", path, data)
+		data, err = ask(ctx, c.nodes, query{toSign: true}, read)
 	}
-	if err != nil || !ok {
-		return err // Without a block there is nothing to vote on.
+	if errors.Is(err, errNothing) {
+		return nil
 	}
-	if data.Slot != slot {
-		return fmt.Errorf("the node wants a payload vote of slot %d", data.Slot)
+	if err != nil {
+		return err
 	}
 	fork := c.config.ForkAt(c.epoch(slot))
 	var votes []any
@@ -532,13 +585,15 @@ func (c *client) sign(fork types.Fork, requests ...request) []signature {
 	return signed
 }
 
-// follow notes the node's events. Without them the duties are done at their deadlines.
-func (c *client) follow(ctx context.Context) {
+// follow notes a node's events. Without them the duties are done at their deadlines.
+func (c *client) follow(ctx context.Context, n *beaconNode) {
+	warned := false
 	for {
-		err := c.node.events(ctx, func(e event) {
+		err := n.events(ctx, func(e event) {
+			warned = false
 			c.mu.Lock()
 			defer c.mu.Unlock()
-			c.seen[e.topic] = max(c.seen[e.topic], e.slot)
+			n.seen[e.topic] = max(n.seen[e.topic], e.slot)
 			close(c.changed)
 			c.changed = make(chan struct{})
 		})
@@ -548,20 +603,23 @@ func (c *client) follow(ctx context.Context) {
 		if errors.Is(err, io.EOF) {
 			err = errors.New("the stream ended")
 		}
-		logger.Warn(logger.Validator, "events of the beacon node: %v", err)
+		if !warned {
+			logger.Warn(logger.Validator, "events of beacon node %s: %v", n.name, err)
+			warned = true
+		}
 		if !c.sleep(ctx, retry) {
 			return
 		}
 	}
 }
 
-// await waits for an event of a slot, until due. It returns whether the event came.
-func (c *client) await(ctx context.Context, topic string, slot types.Slot, due time.Time) bool {
+// await waits for a node's event of a slot, until due. It returns whether the event came.
+func (c *client) await(ctx context.Context, n *beaconNode, topic string, slot types.Slot, due time.Time) bool {
 	timer := c.Clock.TimerAt(due)
 	defer timer.Stop()
 	for {
 		c.mu.Lock()
-		seen, changed := c.seen[topic], c.changed
+		seen, changed := n.seen[topic], c.changed
 		c.mu.Unlock()
 		if seen >= slot {
 			return true

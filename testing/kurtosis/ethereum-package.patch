@@ -514,7 +514,7 @@ index 0000000..2401cf9
 +        "validator",
 +        "--network=" + constants.GENESIS_CONFIG_MOUNT_PATH_ON_CONTAINER,
 +        "--data-dir=/data/gean/validator-data",
-+        "--beacon-node=" + beacon_http_urls[0],
++        "--beacon-nodes=" + beacon_http_urls[0],
 +        "--keys-dir=" + validator_keys_dirpath,
 +        "--secrets-dir=" + validator_secrets_dirpath,
 +        # The keys are made for this network.

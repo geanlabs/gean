@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"sync"
 
 	"github.com/geanlabs/gean/internal/core/logger"
 	"github.com/geanlabs/gean/internal/types"
@@ -117,30 +118,59 @@ func (c *client) lookForOthers(ctx context.Context, slot types.Slot) error {
 	if len(asked) == 0 {
 		return nil
 	}
-	seen, err := c.node.live(ctx, epoch, asked)
-	// unknown is the last epoch whose silence tells nothing, if there is an error.
-	unknown := epoch
-	if err == nil {
-		err = c.node.connected(ctx, types.Slot(c.config.SlotsPerEpoch))
-	}
-	if len(askedBefore) > 0 {
-		before, errBefore := c.node.live(ctx, epoch-1, askedBefore)
-		seen = append(seen, before...)
-		if err == nil && errBefore != nil {
-			err, unknown = errBefore, epoch-1
+	var all sync.Mutex
+	var seen []types.ValidatorIndex
+	// unknown is the last epoch in which a node's silence tells nothing, if it has an error.
+	unknown := map[*beaconNode]types.Epoch{}
+	results, err := c.nodes.everywhere(ctx, func(ctx context.Context, n *beaconNode) error {
+		live, err := n.live(ctx, epoch, asked)
+		last := epoch
+		if err == nil {
+			err = n.connected(ctx, types.Slot(c.config.SlotsPerEpoch))
 		}
-	}
+		if len(askedBefore) > 0 {
+			before, errBefore := n.live(ctx, epoch-1, askedBefore)
+			live = append(live, before...)
+			if err == nil && errBefore != nil {
+				err, last = errBefore, epoch-1
+			}
+		}
+		all.Lock()
+		defer all.Unlock()
+		seen = append(seen, live...)
+		unknown[n] = last
+		return err
+	})
 	if len(seen) > 0 {
 		slices.Sort(seen)
 		return fmt.Errorf("validators %d: %w", slices.Compact(seen), ErrDoppelganger)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if err != nil {
+	if c.witness == nil {
+		c.witness = c.nodes.list[0]
+	}
+	if known, asked := results[c.witness]; asked && known == nil {
+		err = nil
+	} else {
 		// A node that cannot answer may not have seen what there was either.
-		for _, w := range c.watched {
-			w.whole = max(w.whole, unknown+1)
+		silent, answered := unknown[c.witness]
+		if !answered {
+			silent = epoch
 		}
+		for _, n := range c.nodes.list {
+			if known, asked := results[n]; asked && known == nil {
+				// This one may not have run for as long, so its silence counts from the next epoch on.
+				logger.Warn(logger.Validator, "beacon node %s now tells of other clients with these validators, which takes a whole epoch again", n.name)
+				c.witness, silent, err = n, epoch, nil
+				break
+			}
+		}
+		for _, w := range c.watched {
+			w.whole = max(w.whole, silent+1)
+		}
+	}
+	if err != nil {
 		return err
 	}
 	if c.epoch(slot+1) == epoch {

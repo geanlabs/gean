@@ -11,6 +11,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -25,11 +26,16 @@ import (
 // maxAnswer is more than the answer with the largest block.
 const maxAnswer = 64 << 20
 
-// beaconNode is the Beacon API of the node that the validators follow.
+// beaconNode is the Beacon API of a node that the validators can follow.
 type beaconNode struct {
 	config *types.Config
 	url    string
+	// name is its host and port.
+	name   string
 	client http.Client
+	standing
+	// seen has the latest slot of its events by topic. The client's mu guards it.
+	seen map[string]types.Slot
 }
 
 func newBeaconNode(c *types.Config, address string) (*beaconNode, error) {
@@ -40,7 +46,7 @@ func newBeaconNode(c *types.Config, address string) (*beaconNode, error) {
 	if u.Scheme != "http" && u.Scheme != "https" || u.Host == "" {
 		return nil, fmt.Errorf("beacon node %q is not an http or https URL", address)
 	}
-	return &beaconNode{config: c, url: strings.TrimSuffix(address, "/")}, nil
+	return &beaconNode{config: c, url: strings.TrimSuffix(address, "/"), name: u.Host, seen: map[string]types.Slot{}}, nil
 }
 
 const (
@@ -87,8 +93,11 @@ func (e *statusError) Error() string {
 	return fmt.Sprintf("%s: status %d: %s", e.request, e.status, e.text)
 }
 
-// refused reports whether the node said that it did not take a request, rather than fail at an unknown point.
+// refused reports whether every node said that it did not take a request, rather than fail at an unknown point.
 func refused(err error) bool {
+	if all := (nodeErrors)(nil); errors.As(err, &all) {
+		return !slices.ContainsFunc(all, func(one nodeError) bool { return !refused(one.err) })
+	}
 	answer := (*statusError)(nil)
 	return errors.As(err, &answer) && (answer.status < 500 || answer.status == http.StatusServiceUnavailable)
 }
@@ -242,16 +251,11 @@ func (b *beaconNode) live(ctx context.Context, epoch types.Epoch, validators []s
 // connected returns an error if the node may not see what the network sends: if it has no peers, or if its head is
 // more than some slots old.
 func (b *beaconNode) connected(ctx context.Context, slots types.Slot) error {
-	var sync struct {
-		Data struct {
-			Distance *types.Slot `json:"sync_distance,string"`
-			Syncing  bool        `json:"is_syncing"`
-		} `json:"data"`
-	}
-	if err := b.json(ctx, "GET", "/eth/v1/node/syncing", nil, &sync); err != nil {
+	health, err := b.health(ctx)
+	if err != nil {
 		return err
 	}
-	if sync.Data.Distance == nil || sync.Data.Syncing || *sync.Data.Distance > slots {
+	if health.Distance == nil || health.Syncing || *health.Distance > slots {
 		return errors.New("the node is not synced")
 	}
 	var peers struct {
@@ -369,6 +373,7 @@ func (b *beaconNode) events(ctx context.Context, f func(event)) error {
 
 // contents is a block with the payload that the node made for it, if it did.
 type contents struct {
+	node     *beaconNode
 	block    *versioned.Block
 	envelope *versioned.Envelope
 	proofs   []types.KZGProof
@@ -393,13 +398,13 @@ func (b *beaconNode) produceBlock(ctx context.Context, fork types.Fork, slot typ
 		return nil, err
 	}
 	if response.Header.Get("Eth-Execution-Payload-Included") != "true" {
-		return &contents{block: block}, b.decode(response, data, block.Message())
+		return &contents{node: b, block: block}, b.decode(response, data, block.Message())
 	}
 	envelope, err := versioned.NewEnvelope(fork)
 	if err != nil {
 		return nil, err
 	}
-	made := &contents{block: block, envelope: envelope}
+	made := &contents{node: b, block: block, envelope: envelope}
 	switch fork {
 	case types.Gloas:
 		in := &gloas.BlockContents{Block: new(gloas.BeaconBlock), ExecutionPayloadEnvelope: new(gloas.ExecutionPayloadEnvelope)}

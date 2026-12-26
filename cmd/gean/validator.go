@@ -64,7 +64,7 @@ func parseValidator(name string, args []string, stderr io.Writer) (*validator.Co
 	flags.SetOutput(stderr)
 	flags.StringVar(&cfg.NetworkDir, "network", "", "`directory` with the network's config.yaml (required)")
 	flags.StringVar(&cfg.DataDir, "data-dir", "", "`directory` for what the keys have signed, which has to stay with them (required)")
-	flags.StringVar(&cfg.BeaconNode, "beacon-node", "http://127.0.0.1:5052", "`URL` of the beacon node's API")
+	beaconNodes := flags.String("beacon-nodes", "http://127.0.0.1:5052", "comma-separated `URLs` of the beacon nodes' APIs, the preferred first. The first of the fittest is used, and the next if it fails")
 	flags.StringVar(&cfg.KeysDir, "keys-dir", "", "`directory` with a keystore per key, at 0x<public key>/voting-keystore.json (required)")
 	flags.StringVar(&cfg.SecretsDir, "secrets-dir", "", "`directory` with the keystores' passwords, in files named 0x<public key> (required)")
 	flags.StringVar(&cfg.BLSKeysDir, "bls-keys-dir", "", "`directory` with the keystores of the BLS keys that sign before Izar, laid out as that of --keys-dir. Without them nothing is signed until then")
@@ -108,6 +108,7 @@ func parseValidator(name string, args []string, stderr io.Writer) (*validator.Co
 	if err := flags.Parse(args); err != nil {
 		return nil, err
 	}
+	cfg.BeaconNodes = strings.Split(*beaconNodes, ",")
 	if err := checkFlags(flags, stderr, "network", "data-dir", "keys-dir", "secrets-dir", "fee-recipient"); err != nil {
 		return nil, err
 	}
