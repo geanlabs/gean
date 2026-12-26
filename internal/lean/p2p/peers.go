@@ -57,10 +57,14 @@ func (s *Service) Peers() []Peer {
 	return known
 }
 
-// Failed is told of a request to a peer that failed. It disconnects one that broke the protocol.
+// Failed is told of a request to a peer that failed. It bans one that broke the protocol.
 func (s *Service) Failed(id peer.ID, err error) {
-	if errors.Is(err, exchange.ErrBadResponse) {
-		s.disconnect(id, err)
+	if !errors.Is(err, exchange.ErrBadResponse) {
+		return
+	}
+	logger.Info(logger.Network, "banning %s for a while: %v", id, err)
+	if err := s.host.Ban(id); err != nil {
+		logger.Warn(logger.Network, "disconnect %s: %v", id, err)
 	}
 }
 

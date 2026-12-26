@@ -75,12 +75,16 @@ func (s *Service) Peers() []Peer {
 	return known
 }
 
-// Disconnect tells a peer why, and closes its connections.
+// Disconnect tells a peer why, and closes its connections. One at fault is kept out for a while.
 func (s *Service) Disconnect(ctx context.Context, id peer.ID, reason GoodbyeReason) {
 	ctx, cancel := context.WithTimeout(ctx, s.timing.goodbye)
 	defer cancel()
 	_ = s.Goodbye(ctx, id, reason) // It goes either way.
-	if err := s.host.Disconnect(id); err != nil {
+	disconnect := s.host.Disconnect
+	if reason == GoodbyeFault {
+		disconnect = s.host.Ban
+	}
+	if err := disconnect(id); err != nil {
 		logger.Warn(logger.Network, "disconnect %s: %v", id, err)
 	}
 }

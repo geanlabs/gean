@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/network"
@@ -48,6 +49,11 @@ func (h *Host) redialBootnodes(ctx context.Context, bootnodes []peer.AddrInfo) {
 	}
 }
 
+var errBanned = errors.New("the peer was banned a moment ago")
+
 func (h *Host) ConnectPeer(ctx context.Context, info peer.AddrInfo) error {
+	if h.isBanned(info.ID) {
+		return errBanned
+	}
 	return h.host.Connect(ctx, info)
 }

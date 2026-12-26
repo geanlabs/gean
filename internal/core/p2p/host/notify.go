@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"time"
 
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -45,10 +46,37 @@ func (h *Host) Disconnect(id peer.ID) error {
 	return h.host.Network().ClosePeer(id)
 }
 
+// refusal is how long a banned peer is kept out. It is short, as this node may be the one that is wrong.
+const refusal = time.Minute
+
+// Ban disconnects a peer that broke the protocol or does not answer, and keeps it out for a minute.
+func (h *Host) Ban(id peer.ID) error {
+	now := time.Now()
+	h.connectedMu.Lock()
+	for other, until := range h.banned {
+		if now.After(until) {
+			delete(h.banned, other)
+		}
+	}
+	h.banned[id] = now.Add(refusal)
+	h.connectedMu.Unlock()
+	return h.Disconnect(id)
+}
+
+func (h *Host) isBanned(id peer.ID) bool {
+	h.connectedMu.Lock()
+	defer h.connectedMu.Unlock()
+	return time.Now().Before(h.banned[id])
+}
+
 func (h *Host) installPeerNotifier() {
 	h.host.Network().Notify(&network.NotifyBundle{
 		ConnectedF: func(_ network.Network, conn network.Conn) {
 			peerID := conn.RemotePeer()
+			if h.isBanned(peerID) {
+				h.tasks.Go(func() { _ = conn.Close() })
+				return
+			}
 			h.addPeer(peerID, conn.Stat().Direction == network.DirOutbound)
 			count := h.peerStore.Count()
 
