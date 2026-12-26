@@ -96,9 +96,34 @@ func TestSignerSignsOneMessageAtEachSlot(t *testing.T) {
 		t.Error(err)
 	}
 
+	// A slot that the key does not have changes nothing.
+	if _, err := s.Propose(3, 1<<40, types.Root{1}); err == nil {
+		t.Error("signed at a slot that the key does not have")
+	}
+	if _, err := s.Propose(3, 9, types.Root{2}); err != nil {
+		t.Error(err)
+	}
+
+	// A key made again from its seed, for more slots, is the same one.
+	longer, err := xmss.NewKey([32]byte{2}, 0, 31)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.validators[0].Proposal = longer
+	if _, err := s.Propose(3, 9, types.Root{3}); err == nil {
+		t.Error("signed another block at the slot with a longer key")
+	}
+
+	// What a node reads at its start may not be on disk yet, so it saves that before it signs again.
+	restarted := newSigner(t, dir)
+	restarted.history.dir = filepath.Join(dir, "gone")
+	if _, err := restarted.Propose(3, 9, types.Root{2}); err == nil {
+		t.Error("signed what an earlier run signed without saving it")
+	}
+
 	// One key that may not sign does not stop the other.
-	s.history.last[s.validators[0].Attestation.Public()] = signed{Slot: 9}
-	votes, err := s.Attest(&types.AttestationData{Slot: 9})
+	s.history.last[leavesOf(s.validators[0].Attestation.Public())] = signed{Slot: 10, Message: types.Root{1}}
+	votes, err := s.Attest(&types.AttestationData{Slot: 10})
 	if len(votes) != 1 || votes[0].ValidatorIndex != 5 || err == nil || !strings.Contains(err.Error(), "validator 3") {
 		t.Errorf("%d votes: %v", len(votes), err)
 	}
@@ -107,11 +132,13 @@ func TestSignerSignsOneMessageAtEachSlot(t *testing.T) {
 func TestSignerNeedsItsHistory(t *testing.T) {
 	dir := t.TempDir()
 	s := newSigner(t, dir)
-	if err := os.WriteFile(filepath.Join(dir, "signed.json"), []byte("{"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := NewSigner(nil, dir); err == nil {
-		t.Error("started with a history that cannot be read")
+	for _, history := range []string{"", "{", "null", `{"0x01":{}}`, `{"0x` + strings.Repeat("01", 16) + `":{}}`} {
+		if err := os.WriteFile(filepath.Join(dir, "signed.json"), []byte(history), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := NewSigner(nil, dir); err == nil {
+			t.Errorf("started with history %q", history)
+		}
 	}
 	s.history.dir = filepath.Join(dir, "gone")
 	for range 2 {

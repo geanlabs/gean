@@ -41,7 +41,7 @@ func Load(path, dir, node string, registry []types.Validator) ([]Validator, erro
 
 	var validators []Validator
 	places := make(map[types.ValidatorIndex]int)
-	seen := make(map[types.Pubkey]bool)
+	seen := make(map[leaves]bool)
 	for _, e := range entries {
 		if uint64(e.Index) >= uint64(len(registry)) {
 			return nil, fmt.Errorf("the network has no validator %d", e.Index)
@@ -65,10 +65,10 @@ func Load(path, dir, node string, registry []types.Validator) ([]Validator, erro
 		if public := (*key).Public(); public != want {
 			return nil, fmt.Errorf("%s has key %x, but the network has %x for validator %d", e.File, public, want, e.Index)
 		}
-		if seen[want] {
+		if seen[leavesOf(want)] {
 			return nil, fmt.Errorf("%s has a key that another duty has too", e.File)
 		}
-		seen[want] = true
+		seen[leavesOf(want)] = true
 	}
 	for _, v := range validators {
 		if v.Attestation == nil || v.Proposal == nil {
