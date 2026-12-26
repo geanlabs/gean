@@ -123,3 +123,25 @@ func Connect(t testing.TB, from, to *host.Host) {
 	t.Helper()
 	must(t, from.ConnectPeer(t.Context(), peer.AddrInfo{ID: to.PeerID(), Addrs: to.Addrs()}))
 }
+
+// Finalize has the chain go on, with the votes of all validators in each block, until a block is finalized.
+func (n *Network) Finalize(t testing.TB, c *chain.Chain) (blocks []*types.SignedBlock) {
+	t.Helper()
+	for c.Status().Finalized.Slot == 0 {
+		slot := c.Status().Head.Slot
+		for i := range n.Attesters {
+			must(t, c.AddVote(n.Vote(t, c, slot, types.ValidatorIndex(i)), true))
+		}
+		jobs, err := c.Jobs(slot, 1, chain.Subnets{Count: 1})
+		must(t, err)
+		for _, job := range jobs {
+			proof, err := job.Run()
+			must(t, err)
+			must(t, c.AddOwnProof(proof))
+		}
+		must(t, c.Tick(uint64(slot)*types.IntervalsPerSlot+3))
+		Tick(t, slot+1, c)
+		blocks = append(blocks, n.Propose(t, c, slot+1))
+	}
+	return blocks
+}

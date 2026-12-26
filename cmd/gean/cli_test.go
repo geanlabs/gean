@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/geanlabs/gean/internal/crypto/keys"
+	leannode "github.com/geanlabs/gean/internal/lean/node"
 	"github.com/geanlabs/gean/internal/node"
 	"github.com/geanlabs/gean/internal/validator"
 	"github.com/geanlabs/gean/testing/testchain"
@@ -44,7 +45,13 @@ func TestRunCommand(t *testing.T) {
 		{"bad telemetry slots", append(required[:len(required):len(required)], "--telemetry-ptc-slots", "1,"), 2, "", `"" is not a slot`},
 		{"telemetry without metrics", append(required[:len(required):len(required)], "--telemetry-events", "cl", "--metrics-port", "0"), 2, "", "needs a --metrics-port"},
 		{"validator telemetry without metrics", append(requiredValidator[:len(requiredValidator):len(requiredValidator)], "--telemetry-events", "orbit", "--metrics-port", "0"), 2, "", "needs a --metrics-port"},
-		{"lean alone", []string{"lean"}, 2, "", "Commands:"},
+		{"lean help", []string{"lean", "--help"}, 0, "", "-aggregate-subnets"},
+		{"lean without a network", []string{"lean", "--data-dir", "data"}, 2, "", "--network is required"},
+		{"lean with a wrong command", []string{"lean", "--network", "net", "--data-dir", "data", "keys"}, 2, "", `unexpected argument "keys"`},
+		{"lean with one port for two", []string{"lean", "--network", "net", "--data-dir", "data", "--discovery-port", "9000"}, 2, "", "are both 9000"},
+		{"lean subnets for nothing", []string{"lean", "--network", "net", "--data-dir", "data", "--aggregate-subnets", "1"}, 2, "", "are for an --aggregator"},
+		{"lean subnets that are none", []string{"lean", "--network", "net", "--data-dir", "data", "--aggregator", "--aggregate-subnets", "1,x"}, 2, "", "not a list of numbers"},
+		{"lean without its files", []string{"lean", "--network", "net", "--data-dir", "data"}, 1, "", "gean lean: network files: "},
 		{"keygen help", []string{"lean", "keygen", "--help"}, 0, "", "-validators"},
 		{"keygen without a directory", []string{"lean", "keygen"}, 2, "", "--output is required"},
 		{"keygen that fails", []string{"lean", "keygen", "--output", ".", "--slots", "1"}, 1, "", ". is not empty"},
@@ -84,6 +91,20 @@ func TestParseBeacon(t *testing.T) {
 	want := &node.Config{
 		NetworkDir: "net", DataDir: "data", ExecutionURL: "http://el:8551", JWTSecretFile: "jwt",
 		Port: 9000, DiscoveryPort: 9001, Bootnodes: []string{"a", "b", "c"}, APIAddress: "127.0.0.1:5052",
+	}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("%+v, %v, want %+v", got, err, want)
+	}
+}
+
+func TestParseLean(t *testing.T) {
+	got, err := parseLean([]string{
+		"--network", "net", "--data-dir", "data", "--node", "gean_0", "--checkpoint-sync-url", "http://a,http://b", "--aggregator",
+		"--aggregate-subnets", "2,0", "--http-port", "0", "--metrics-address", "0.0.0.0",
+	}, t.Output())
+	want := &leannode.Config{
+		NetworkDir: "net", DataDir: "data", Name: "gean_0", CheckpointURLs: []string{"http://a", "http://b"}, Port: 9000,
+		MetricsAddress: "0.0.0.0:5054", Aggregator: true, AggregateSubnets: []uint64{2, 0}, MaxProofs: 3,
 	}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("%+v, %v, want %+v", got, err, want)

@@ -25,6 +25,7 @@ import (
 
 // runners has the code for each kind of test, by the name of its directory.
 var runners = map[string]func(t *testing.T, raw json.RawMessage){
+	"api_endpoint":     runAPI,
 	"fork_choice":      runForkChoice,
 	"justifiability":   runJustifiability,
 	"slot_clock":       runSlotClock,
@@ -32,11 +33,16 @@ var runners = map[string]func(t *testing.T, raw json.RawMessage){
 	"state_transition": runStateTransition,
 }
 
-func TestSpec(t *testing.T) {
-	root := os.Getenv("GEAN_LEAN_SPEC_TESTS")
-	if root == "" {
-		root = "../../../spectests/lean"
+// testsDir is where the tests are.
+func testsDir() string {
+	if root := os.Getenv("GEAN_LEAN_SPEC_TESTS"); root != "" {
+		return root
 	}
+	return "../../../spectests/lean"
+}
+
+func TestSpec(t *testing.T) {
+	root := testsDir()
 	if _, err := os.Stat(root); err != nil {
 		if os.Getenv("GEAN_REQUIRE_SPEC_TESTS") != "" {
 			t.Fatal(err)
