@@ -55,7 +55,7 @@ type Options struct {
 
 // New opens the signing history of keys. The keys stay the caller's to close, after the signer.
 func New(o Options) (_ *Signer, err error) {
-	h, err := openHistory(o.Dir, &o.GenesisValidatorsRoot)
+	h, err := openHistory(o.Dir, &o.GenesisValidatorsRoot, false)
 	if err != nil {
 		return nil, err
 	}
@@ -80,7 +80,7 @@ func New(o Options) (_ *Signer, err error) {
 		r, err := h.get(id)
 		isNew := errors.Is(err, ErrNoHistory) && o.NewKeys
 		if isNew {
-			r, err = record{nextLeaf: firstUnused}, nil
+			r, err = h.start(id).merge(record{nextLeaf: firstUnused}), nil
 		}
 		if err != nil {
 			return nil, err
@@ -94,7 +94,7 @@ func New(o Options) (_ *Signer, err error) {
 		s.blsKeys[k.PublicKey] = k.Secret
 		id := keyID(k.PublicKey[:])
 		if _, err := h.get(id); errors.Is(err, ErrNoHistory) && o.NewKeys {
-			changed[id] = record{}
+			changed[id] = h.start(id)
 		} else if err != nil {
 			return nil, err
 		}

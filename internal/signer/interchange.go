@@ -53,13 +53,22 @@ const (
 	blsVersion  = "5"
 )
 
-// Export writes the signing history in dir, of the XMSS or of the BLS keys, and returns how many keys that is and how many
-// are of the other kind. It fails if there are none to write, and while a signer has the history open. The keys must not
+// Exported is what Export wrote, and what it did not.
+type Exported struct {
+	Written int
+	// Left is how many keys are of the other kind.
+	Left int
+	// Accepted is set if the history was once taken from a copy. The format has no place for what holds keys that are not
+	// in it.
+	Accepted bool
+}
+
+// Export writes the signing history in dir, of the XMSS or of the BLS keys. It fails if there are none to write, and while a signer has the history open. The keys must not
 // sign here again if they go on to sign elsewhere.
-func Export(dir string, w io.Writer, ofBLS bool) (written, left int, err error) {
-	h, err := openHistory(dir, nil)
+func Export(dir string, w io.Writer, ofBLS bool) (e Exported, err error) {
+	h, err := openHistory(dir, nil, false)
 	if err != nil {
-		return 0, 0, err
+		return e, err
 	}
 	defer func() { err = errors.Join(err, h.close()) }()
 	out := interchange{Data: []interchangeKey{}}
@@ -70,12 +79,12 @@ func Export(dir string, w io.Writer, ofBLS bool) (written, left int, err error) 
 	}
 	for _, publicKey := range h.keys() {
 		if len(publicKey) != size {
-			left++
+			e.Left++
 			continue
 		}
 		r, err := h.get(publicKey)
 		if err != nil {
-			return 0, 0, err
+			return e, err
 		}
 		k := interchangeKey{
 			Pubkey: "0x" + publicKey.String(), SignedBlocks: []signedBlock{}, SignedAttestations: []signedAttestation{},
@@ -95,9 +104,10 @@ func Export(dir string, w io.Writer, ofBLS bool) (written, left int, err error) 
 		out.Data = append(out.Data, k)
 	}
 	if len(out.Data) == 0 {
-		return 0, left, fmt.Errorf("the history has none of these keys, and %d of the other kind", left)
+		return e, fmt.Errorf("the history has none of these keys, and %d of the other kind", e.Left)
 	}
-	return len(out.Data), left, json.NewEncoder(w).Encode(out)
+	e.Written, e.Accepted = len(out.Data), h.floor != record{}
+	return e, json.NewEncoder(w).Encode(out)
 }
 
 func decimal(n uint64) string { return strconv.FormatUint(n, 10) }
@@ -142,14 +152,17 @@ func Import(dir string, data []byte) (keys int, err error) {
 		records[id] = records[id].merge(r)
 	}
 
-	h, err := openHistory(dir, &root)
+	h, err := openHistory(dir, &root, false)
 	if err != nil {
 		return 0, err
 	}
 	defer func() { err = errors.Join(err, h.close()) }()
 	for publicKey, r := range records {
 		known, err := h.get(publicKey)
-		if err != nil && !errors.Is(err, ErrNoHistory) {
+		if errors.Is(err, ErrNoHistory) {
+			known, err = h.start(publicKey), nil
+		}
+		if err != nil {
 			return 0, err
 		}
 		records[publicKey] = known.merge(r)

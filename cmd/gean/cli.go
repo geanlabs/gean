@@ -21,6 +21,7 @@ Commands:
   validator                   propose and attest with keys, through a beacon node
   validator export-history    write what the keys have signed to a file, to move them
   validator import-history    add what the keys have signed from a file
+  validator accept-copy       sign on with a history that was put back from a copy
 
 gean <command> --help lists the flags of a command.
 `
