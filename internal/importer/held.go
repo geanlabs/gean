@@ -16,7 +16,7 @@ import (
 // maxValidatorLists is how many lists of validators the states held may have in all, besides those that others are told
 // by. A state has its parent's unless its block changed a validator, and on a large network each takes as much memory as
 // all else of ten states. One operator that leaves with many validators has all blocks for hours change some.
-const maxValidatorLists = 8
+const maxValidatorLists = 4
 
 // maxChanges is how many validators may differ from the list that a state's are told by, before a newer list serves. On a
 // small network it is half of them.
