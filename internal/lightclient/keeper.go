@@ -52,7 +52,7 @@ func NewKeeper(c *types.Config, st *store.Store) *Keeper {
 // Add notes a stored block. It takes the post state of its parent.
 func (k *Keeper) Add(r *rules.Rules, root types.Root, b *versioned.Block, parent *versioned.State) error {
 	aggregate := SyncAggregate(b)
-	if parent.Izar != nil {
+	if parent.Fulu != nil || parent.Izar != nil {
 		return nil
 	}
 	s := &signature{parent: b.Header().ParentRoot}

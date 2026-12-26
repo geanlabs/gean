@@ -26,7 +26,10 @@ var supported = registry{
 			"bls/eth_fast_aggregate_verify": blsFastAggregateVerify,
 		},
 		"fulu": {
-			"ssz_static": sszStatic,
+			"fork_choice":       forkChoice,
+			"fast_confirmation": forkChoice,
+			"sync/optimistic":   forkChoice,
+			"ssz_static":        sszStatic,
 			"epoch_processing/eth1_data_reset": processing(func(c *types.Config, s *fulutypes.BeaconState) error {
 				gloas.ProcessEth1DataReset(c, s.Slot, &s.Eth1DataVotes)
 				return nil

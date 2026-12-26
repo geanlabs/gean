@@ -13,10 +13,11 @@ import (
 
 // forkChoiceBlock returns what fork choice reads of a block.
 func forkChoiceBlock(signed *versioned.Block) *forkchoice.Block {
-	b, bid := signed.Header(), signed.Bid()
+	b := signed.Header()
+	own, parent := signed.ExecutionHashes()
 	return &forkchoice.Block{
-		Slot: b.Slot, Proposer: b.ProposerIndex, ParentRoot: b.ParentRoot, ParentHash: bid.ParentBlockHash, BlockHash: bid.BlockHash,
-		HasAttesterSlashings: len(signed.AttesterSlashings()) > 0,
+		Slot: b.Slot, Proposer: b.ProposerIndex, ParentRoot: b.ParentRoot, ParentHash: parent, BlockHash: own,
+		HasPayload: signed.Fulu != nil, HasAttesterSlashings: len(signed.AttesterSlashings()) > 0,
 	}
 }
 
@@ -26,9 +27,12 @@ func (i *Importer) settled(s *versioned.State, slot types.Slot) (*forkchoice.Pos
 	if err != nil {
 		return nil, err
 	}
-	size := i.config.PTCSizeIzar
-	if s.Izar == nil {
-		size = i.config.PTCSize
+	size := i.config.PTCSize
+	switch {
+	case s.Fulu != nil:
+		size = 0
+	case s.Izar != nil:
+		size = i.config.PTCSizeIzar
 	}
 	justified, finalized := s.Checkpoints()
 	return &forkchoice.PostState{

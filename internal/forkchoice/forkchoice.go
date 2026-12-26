@@ -85,6 +85,7 @@ type block struct {
 	committee     []types.ValidatorIndex // the attesters of the block's slot
 	attestTimely  bool                   // arrived before the attestation deadline of its slot
 	ptcTimely     bool                   // arrived before the payload attestation deadline of its slot
+	hasPayload    bool                   // its payload is in it, as in Fulu, so it has no empty node
 	imported      bool                   // its payload arrived and was checked, whatever became of it since
 	timeliness    []PayloadVote          // by payload timeliness committee seat
 	dataAvailable []PayloadVote
@@ -116,7 +117,9 @@ type Block struct {
 	ParentRoot types.Root
 	// ParentHash is the payload that the block builds on, and BlockHash its own.
 	ParentHash, BlockHash types.Hash32
-	HasAttesterSlashings  bool
+	// HasPayload is whether the payload is in the block, as in Fulu. From Gloas on it comes by itself.
+	HasPayload           bool
+	HasAttesterSlashings bool
 }
 
 // PostState is what fork choice reads of a block's post state.
@@ -126,7 +129,7 @@ type PostState struct {
 	UnrealizedJustified, UnrealizedFinalized izar.Checkpoint
 	// Committee has every attester of the block's slot.
 	Committee []types.ValidatorIndex
-	// PTCSize is how many seats the payload timeliness committee has.
+	// PTCSize is how many seats the payload timeliness committee has. Fulu has none.
 	PTCSize uint64
 }
 
@@ -208,6 +211,7 @@ func New(c *types.Config, genesisTime uint64, stateSlot types.Slot, anchorRoot t
 func newBlock(root types.Root, b *Block, post *PostState) block {
 	return block{
 		root: root, slot: b.Slot, proposer: b.Proposer, parentHash: b.ParentHash, blockHash: b.BlockHash,
+		hasPayload: b.HasPayload, imported: b.HasPayload,
 		justified: post.Justified, finalized: post.Finalized, unrealized: post.UnrealizedJustified, committee: post.Committee,
 		timeliness: make([]PayloadVote, post.PTCSize), dataAvailable: make([]PayloadVote, post.PTCSize),
 	}
@@ -438,11 +442,12 @@ func (s *Store) CouldBeCheckpoint(checkpoint izar.Checkpoint) bool {
 	return leaf || s.blocks[at].slot == start
 }
 
-// parentStatus returns whether b builds on its parent's payload.
+// parentStatus returns whether b builds on its parent's payload. The spec does not say what that is for the first block of
+// Gloas. Its parent has the payload in it, so there is no other choice.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#new-get_parent_payload_status
 func parentStatus(parent *block, b *Block) PayloadStatus {
-	if b.ParentHash == parent.blockHash {
+	if parent.hasPayload || b.ParentHash == parent.blockHash {
 		return Full
 	}
 	return Empty
@@ -482,7 +487,8 @@ func (s *Store) CheckBlock(root types.Root, b *Block) error {
 	return nil
 }
 
-// AddBlock adds a block that CheckBlock accepted, with its post state. The votes that the block carries come after it.
+// AddBlock adds a block that CheckBlock accepted, with its post state. The votes that the block carries come after it. A
+// payload that is in the block counts as one that the execution client could not judge yet, until ValidatePayload.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/fork-choice.md#modified-on_block
 func (s *Store) AddBlock(root types.Root, b *Block, post *PostState) error {
@@ -503,6 +509,9 @@ func (s *Store) AddBlock(root types.Root, b *Block, post *PostState) error {
 	added := newBlock(root, b, post)
 	added.parent, added.parentStatus = parent, parentStatus(&s.blocks[parent], b)
 	added.attestTimely, added.ptcTimely = s.blockTimeliness(b.Slot)
+	if b.HasPayload && s.payloads[b.BlockHash] == 0 {
+		s.payloads[b.BlockHash] = optimistic
+	}
 	index := len(s.blocks)
 	s.blocks = append(s.blocks, added)
 	s.indices[root] = index
@@ -542,6 +551,11 @@ func (s *Store) timeIntoSlotMs() uint64 { return s.timeMs - s.slotStartMs(s.Curr
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-record_block_timeliness
 func (s *Store) blockTimeliness(slot types.Slot) (attestation, ptc bool) {
 	into, current := s.timeIntoSlotMs(), s.CurrentSlot() == slot
+	if s.beforeGloas(slot) {
+		// Fulu has this deadline only. A block of Gloas on one of Fulu asks for the other.
+		timely := current && into < s.dueMs(s.config.AttestationDueBPS)
+		return timely, timely
+	}
 	return current && into < s.dueMs(s.config.AttestationDueBPSGloas),
 		current && into < s.dueMs(s.config.PayloadAttestationDueBPS)
 }
@@ -582,6 +596,11 @@ func (s *Store) OnPayload(root types.Root, validated bool) error {
 	return nil
 }
 
+// beforeGloas reports whether a slot is of Fulu.
+func (s *Store) beforeGloas(slot types.Slot) bool {
+	return s.config.ForkAt(transition.ComputeEpochAtSlot(s.config, slot)) < types.Gloas
+}
+
 // hasFull reports whether block i's payload is imported and not known to be invalid.
 func (s *Store) hasFull(i int) bool {
 	return s.blocks[i].imported && s.payloads[s.blocks[i].blockHash] != invalid
@@ -589,6 +608,11 @@ func (s *Store) hasFull(i int) bool {
 
 // restsOnInvalid reports whether block i builds on an invalid payload.
 func (s *Store) restsOnInvalid(i int) bool { return s.payloads[s.blocks[i].parentHash] == invalid }
+
+// dead reports whether block i can never be in the chain. A block of Fulu falls with its payload, but a later one does not.
+func (s *Store) dead(i int) bool {
+	return s.restsOnInvalid(i) || s.blocks[i].hasPayload && s.payloads[s.blocks[i].blockHash] == invalid
+}
 
 // payloadParent returns the hash of the payload that another builds on. Only an imported payload has
 // one: before that its hash is only what a bid claims, and a bid may claim another chain's payload.
@@ -642,27 +666,50 @@ func (s *Store) OnInvalidPayload(root types.Root, latestValid types.Hash32) erro
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/optimistic-sync.md#how-to-apply-latestvalidhash-when-payload-status-is-invalid
 func (s *Store) InvalidatePayload(hash types.Hash32, latestValid *types.Hash32) error {
-	s.head = nil
 	bad := []types.Hash32{hash}
 	if latestValid != nil {
-		found := *latestValid == types.Hash32{}
-		for at := hash; ; {
-			parent, ok := s.payloadParent(at)
-			if ok && parent == *latestValid {
-				found = true
-				break
-			}
-			// Without a state, the payload is from before the first one that fork choice knows of.
-			if !ok || s.payloads[parent] == 0 {
-				break
-			}
-			bad = append(bad, parent)
-			at = parent
-		}
-		if !found {
-			bad = bad[:1]
+		if after, found := s.payloadsAfter(hash, *latestValid); found {
+			bad = after
 		}
 	}
+	return s.invalidate(bad)
+}
+
+// RefusePayload is InvalidatePayload for the payload of a block that was not imported for it. It takes the payload that
+// this one builds on, which may be the last valid one.
+func (s *Store) RefusePayload(hash, parent, latestValid types.Hash32) error {
+	var bad []types.Hash32
+	// Another block may have the same payload.
+	if s.payloads[hash] != 0 {
+		bad = append(bad, hash)
+	}
+	// Without a state, the parent is the one that the store started from, which counts as valid.
+	if parent != latestValid && s.payloads[parent] != 0 {
+		if after, found := s.payloadsAfter(parent, latestValid); found {
+			bad = append(bad, after...)
+		}
+	}
+	return s.invalidate(bad)
+}
+
+// payloadsAfter returns a payload and those before it, back to the one after latestValid, or false if that is none of them.
+func (s *Store) payloadsAfter(hash, latestValid types.Hash32) (after []types.Hash32, found bool) {
+	for {
+		after = append(after, hash)
+		parent, ok := s.payloadParent(hash)
+		if ok && parent == latestValid {
+			return after, true
+		}
+		// Without a state, the payload is from before the first one that fork choice knows of.
+		if !ok || s.payloads[parent] == 0 {
+			return after, latestValid == types.Hash32{}
+		}
+		hash = parent
+	}
+}
+
+func (s *Store) invalidate(bad []types.Hash32) error {
+	s.head = nil
 	var err error
 	for _, hash := range bad {
 		if s.payloads[hash] == valid {
@@ -704,7 +751,7 @@ func (s *Store) blockedByInvalid(i int) bool {
 }
 
 func (s *Store) executionHash(i int, status PayloadStatus) types.Hash32 {
-	if status == Full {
+	if status == Full || s.blocks[i].hasPayload {
 		return s.blocks[i].blockHash
 	}
 	return s.blocks[i].parentHash
@@ -801,7 +848,7 @@ func (s *Store) CheckAttestation(data *izar.AttestationData, fromBlock bool) err
 }
 
 // OnAttestation counts the votes of an attestation that CheckAttestation accepted and whose
-// signatures are verified.
+// signatures are verified. In Fulu a validator's first vote of an epoch counts, and later its last one.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-update_latest_messages
 func (s *Store) OnAttestation(data *izar.AttestationData, attesters []types.ValidatorIndex) error {
@@ -812,8 +859,12 @@ func (s *Store) OnAttestation(data *izar.AttestationData, attesters []types.Vali
 	s.voted = true
 	s.readLateVoters()
 	s.head = nil
+	later := func(m *message) bool { return data.Slot > m.slot }
+	if s.beforeGloas(data.Slot) {
+		later = func(m *message) bool { return data.Target.Epoch > transition.ComputeEpochAtSlot(s.config, m.slot) }
+	}
 	for _, index := range attesters {
-		if m := s.message(index); !m.equivocating && (!m.voted || data.Slot > m.slot) {
+		if m := s.message(index); !m.equivocating && (!m.voted || later(m)) {
 			*m = message{voted: true, payloadPresent: data.Index == 1, slot: data.Slot, block: i}
 		}
 	}
@@ -859,6 +910,9 @@ func (s *Store) attestationScores(voters []Voter) weights {
 	for i := len(s.blocks) - 1; i >= 0; i-- {
 		if s.payloads[s.blocks[i].blockHash] == invalid {
 			w[i][Full] = 0
+			if s.blocks[i].hasPayload {
+				w[i][Pending] = 0
+			}
 		}
 		w[i][Pending] += w[i][Empty] + w[i][Full]
 		if b := &s.blocks[i]; b.parent >= 0 {
@@ -876,7 +930,7 @@ func (s *Store) supportedStatus(m *message) PayloadStatus {
 	switch {
 	case s.blocks[m.block].slot >= m.slot:
 		return Pending
-	case m.payloadPresent:
+	case m.payloadPresent, s.blocks[m.block].hasPayload:
 		return Full
 	default:
 		return Empty
@@ -888,7 +942,7 @@ func (s *Store) supportedStatus(m *message) PayloadStatus {
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-get_weight
 func (s *Store) addProposerBoost(w weights) {
 	i, ok := s.indices[s.proposerBoost]
-	if !ok || s.restsOnInvalid(i) || !s.shouldApplyProposerBoost(w, i) {
+	if !ok || s.dead(i) || !s.shouldApplyProposerBoost(w, i) {
 		return
 	}
 	score := s.committeeFraction(s.config.ProposerScoreBoost)
@@ -907,7 +961,7 @@ func (s *Store) addProposerBoost(w weights) {
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#new-should_apply_proposer_boost
 func (s *Store) shouldApplyProposerBoost(w weights, boosted int) bool {
 	b := &s.blocks[boosted]
-	if b.parent < 0 {
+	if b.parent < 0 || b.hasPayload {
 		return true
 	}
 	parent := &s.blocks[b.parent]
@@ -973,10 +1027,10 @@ func (s *Store) viable() [][3]bool {
 	finalized := s.onFinalized()
 	for i := len(s.blocks) - 1; i >= 0; i-- {
 		b := &s.blocks[i]
-		if s.restsOnInvalid(i) {
+		if s.dead(i) {
 			continue
 		}
-		emptyLeaf, fullLeaf := !hasChild[i][Empty], s.hasFull(i) && !hasChild[i][Full]
+		emptyLeaf, fullLeaf := !b.hasPayload && !hasChild[i][Empty], s.hasFull(i) && !hasChild[i][Full]
 		if (emptyLeaf || fullLeaf) && finalized[i] && s.currentVotingSource(i) {
 			v[i][Empty] = v[i][Empty] || emptyLeaf
 			v[i][Full] = v[i][Full] || fullLeaf
@@ -1042,6 +1096,9 @@ func (s *Store) computeHead() Node {
 	}
 	viable := s.viable()
 	if !viable[at][Pending] {
+		if s.blocks[at].hasPayload {
+			return Node{Root: s.justified.Root, Status: Full}
+		}
 		return Node{Root: s.justified.Root, Status: Empty}
 	}
 	w := s.attestationScores(s.voters)
@@ -1207,7 +1264,7 @@ func (s *Store) ViableLeaves() []Leaf {
 	s.addProposerBoost(w)
 	hasChild := make([][2]bool, len(s.blocks))
 	for i := range s.blocks {
-		if b := &s.blocks[i]; b.parent >= 0 {
+		if b := &s.blocks[i]; b.parent >= 0 && !s.dead(i) {
 			hasChild[b.parent][b.parentStatus] = true
 		}
 	}
@@ -1221,7 +1278,9 @@ func (s *Store) ViableLeaves() []Leaf {
 				continue
 			}
 			weight := w[i][status]
-			if s.blocks[i].slot+1 == s.CurrentSlot() {
+			if b := &s.blocks[i]; b.hasPayload {
+				weight = w[i][Pending]
+			} else if b.slot+1 == s.CurrentSlot() {
 				weight = 0
 			}
 			leaves = append(leaves, Leaf{Node{s.blocks[i].root, status}, weight})
@@ -1246,8 +1305,8 @@ type TreeNode struct {
 	Voted, Present, DataAvailable int
 }
 
-// Tree returns every node, each after the one it builds on: a block's pending node, its empty one, and
-// its full one once its payload is here.
+// Tree returns every node, each after the one it builds on: a block's pending node, its empty one unless its payload is in
+// it, and its full one once its payload is here.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-get_node_children
 func (s *Store) Tree() []TreeNode {
@@ -1256,9 +1315,11 @@ func (s *Store) Tree() []TreeNode {
 	var nodes []TreeNode
 	for i := range s.blocks {
 		b := &s.blocks[i]
-		statuses := []PayloadStatus{Pending, Empty}
-		if b.imported {
-			statuses = append(statuses, Full)
+		statuses := []PayloadStatus{Pending, Empty, Full}
+		if b.hasPayload {
+			statuses = []PayloadStatus{Pending, Full}
+		} else if !b.imported {
+			statuses = statuses[:2]
 		}
 		for _, status := range statuses {
 			n := TreeNode{

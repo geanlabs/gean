@@ -12,7 +12,7 @@ import (
 	"github.com/geanlabs/gean/internal/types/izar"
 )
 
-// State is a beacon state. The node does not follow Fulu, so nothing here makes a state or a block of it.
+// State is a beacon state.
 type State struct {
 	Fulu  *fulu.BeaconState
 	Gloas *gloas.BeaconState
@@ -86,6 +86,8 @@ func unsupported(fork types.Fork) error { return fmt.Errorf("gean does not run %
 // NewState returns an empty state of a fork, to decode into.
 func NewState(fork types.Fork) (*State, error) {
 	switch fork {
+	case types.Fulu:
+		return &State{Fulu: new(fulu.BeaconState)}, nil
 	case types.Gloas:
 		return &State{Gloas: new(gloas.BeaconState)}, nil
 	case types.Heze:
@@ -96,9 +98,12 @@ func NewState(fork types.Fork) (*State, error) {
 	return nil, unsupported(fork)
 }
 
-// NewBlock returns an empty block of a fork, to decode into. What decodes one of Gloas has to call CheckLimits on its body.
+// NewBlock returns an empty block of a fork, to decode into. What decodes one of Fulu or Gloas has to call
+// CheckLimits on its body.
 func NewBlock(fork types.Fork) (*Block, error) {
 	switch fork {
+	case types.Fulu:
+		return &Block{Fulu: new(fulu.SignedBeaconBlock)}, nil
 	case types.Gloas:
 		return &Block{Gloas: new(gloas.SignedBeaconBlock)}, nil
 	case types.Heze:
@@ -149,10 +154,14 @@ func UnmarshalBlock(c *types.Config, fork types.Fork, data []byte) (*Block, erro
 	if err := c.SSZ().UnmarshalSSZ(b.Value(), data); err != nil {
 		return nil, err
 	}
-	if b.Gloas != nil {
-		if err := b.Gloas.Message.Body.CheckLimits(); err != nil {
-			return nil, err
-		}
+	switch {
+	case b.Fulu != nil:
+		err = b.Fulu.Message.Body.CheckLimits()
+	case b.Gloas != nil:
+		err = b.Gloas.Message.Body.CheckLimits()
+	}
+	if err != nil {
+		return nil, err
 	}
 	return b, nil
 }
@@ -177,6 +186,8 @@ func UnmarshalEnvelope(c *types.Config, fork types.Fork, data []byte) (*Envelope
 // BlockOf returns the block that a pointer to a fork's container is of, or nil if it is to anything else.
 func BlockOf(container any) *Block {
 	switch m := container.(type) {
+	case *fulu.SignedBeaconBlock:
+		return &Block{Fulu: m}
 	case *gloas.SignedBeaconBlock:
 		return &Block{Gloas: m}
 	case *heze.SignedBeaconBlock:
@@ -403,6 +414,16 @@ func (b *Block) Header() izar.BeaconBlockHeader {
 
 // Slot returns the block's slot.
 func (b *Block) Slot() types.Slot { return b.Header().Slot }
+
+// ExecutionHashes returns the hash of the payload that the block has or commits to, and of the one that this builds on.
+func (b *Block) ExecutionHashes() (own, parent types.Hash32) {
+	if b.Fulu != nil {
+		payload := &b.Fulu.Message.Body.ExecutionPayload
+		return payload.BlockHash, payload.ParentHash
+	}
+	bid := b.Bid()
+	return bid.BlockHash, bid.ParentBlockHash
+}
 
 // Bid returns the bid for the block's payload, or nil for a block of Fulu, which has the payload in it.
 func (b *Block) Bid() *izar.ExecutionPayloadBid {

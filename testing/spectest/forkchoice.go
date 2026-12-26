@@ -27,6 +27,7 @@ import (
 	hezerules "github.com/geanlabs/gean/internal/transition/heze"
 	"github.com/geanlabs/gean/internal/transition/rules"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/fulu"
 	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
 	"github.com/geanlabs/gean/internal/types/versioned"
@@ -41,7 +42,12 @@ type step struct {
 	ExecutionPayload          string  `yaml:"execution_payload"`
 	PayloadAttestationMessage string  `yaml:"payload_attestation_message"`
 	Valid                     *bool   `yaml:"valid"`
-	Checks                    *checks `yaml:"checks"`
+	// Columns are the blob data of a block of Fulu.
+	Columns *[]string `yaml:"columns"`
+	// BlockHash and PayloadStatus are what the execution client says of the payload in a later block.
+	BlockHash     *string        `yaml:"block_hash"`
+	PayloadStatus *payloadStatus `yaml:"payload_status"`
+	Checks        *checks        `yaml:"checks"`
 }
 
 type checks struct {
@@ -54,6 +60,7 @@ type checks struct {
 	Leaves     []leaf  `yaml:"viable_for_head_roots_and_weights"`
 	Timeliness *votes  `yaml:"payload_timeliness_vote"`
 	Available  *votes  `yaml:"payload_data_availability_vote"`
+	Proposer   *string `yaml:"get_proposer_head"`
 
 	PreviousObserved   *check  `yaml:"previous_epoch_observed_justified_checkpoint"`
 	CurrentObserved    *check  `yaml:"current_epoch_observed_justified_checkpoint"`
@@ -62,6 +69,36 @@ type checks struct {
 	CurrentHead        *string `yaml:"current_slot_head"`
 	Confirmed          *string `yaml:"confirmed_root"`
 	SafeHash           *string `yaml:"safe_execution_block_hash"`
+}
+
+type payloadStatus struct {
+	Status          string  `yaml:"status"`
+	LatestValidHash *string `yaml:"latest_valid_hash"`
+	ValidationError *string `yaml:"validation_error"`
+}
+
+func (s *payloadStatus) status(t *testing.T) execution.PayloadStatus {
+	t.Helper()
+	validity, ok := map[string]execution.Validity{
+		"VALID": execution.Valid, "INVALID": execution.Invalid, "SYNCING": execution.Unknown, "ACCEPTED": execution.Unknown,
+	}[s.Status]
+	if !ok {
+		t.Fatalf("payload status %q", s.Status)
+	}
+	status := execution.PayloadStatus{Validity: validity}
+	if s.LatestValidHash != nil {
+		hash := types.Hash32(parseRoot(t, *s.LatestValidHash))
+		status.LatestValidHash = &hash
+	}
+	return status
+}
+
+func parseRoot(t *testing.T, s string) (root types.Root) {
+	t.Helper()
+	if n, err := hex.Decode(root[:], []byte(strings.TrimPrefix(s, "0x"))); err != nil || n != len(root) {
+		t.Fatalf("root %q: %v", s, err)
+	}
+	return root
 }
 
 type leaf struct {
@@ -116,7 +153,15 @@ func forkChoice(t *testing.T, c Case) {
 	if err := decoder.Decode(&steps); err != nil {
 		t.Fatalf("steps.yaml: %v", err)
 	}
+	if fork == types.Fulu && slices.ContainsFunc(steps, func(s step) bool { return s.Columns != nil }) {
+		t.Skip("gean does not take the blob data of Fulu")
+	}
+	judged := map[types.Hash32]execution.PayloadStatus{}
 	for n, s := range steps {
+		if s.PayloadStatus != nil {
+			judged[types.Hash32(parseRoot(t, *s.BlockHash))] = s.PayloadStatus.status(t)
+			continue
+		}
 		if s.Checks != nil {
 			// These checks follow each run of the rule, which has no step of its own.
 			if s.Checks.Confirmed != nil {
@@ -125,10 +170,10 @@ func forkChoice(t *testing.T, c Case) {
 				}
 				s.Checks.compareConfirmation(t, n, i)
 			}
-			s.Checks.compare(t, n, anchor.GenesisTime(), i.ForkChoice())
+			s.Checks.compare(t, n, anchor.GenesisTime(), fork, i.ForkChoice())
 			continue
 		}
-		err := s.run(t, config, c, fork, i, anchor.GenesisTime())
+		err := s.run(t, config, c, fork, i, anchor.GenesisTime(), judged)
 		if want := s.Valid == nil || *s.Valid; (err == nil) != want {
 			t.Fatalf("step %d: err = %v, want valid %t", n, err, want)
 		}
@@ -137,7 +182,9 @@ func forkChoice(t *testing.T, c Case) {
 	// The states of the mainnet preset take long to store and compare, and show nothing more.
 	if c.Preset == "minimal" {
 		restart(t, config, st, i)
-		checkAnchor(t, config, block, anchor)
+		if fork != types.Fulu {
+			checkAnchor(t, config, block, anchor)
+		}
 	}
 }
 
@@ -244,6 +291,10 @@ func restart(t *testing.T, config *types.Config, st *store.Store, before *import
 				before.ForkChoice().Contains(entry.Root), after.ForkChoice().Contains(entry.Root))
 			continue
 		}
+		// The execution client is asked again about one that it judged invalid.
+		if before.ForkChoice().PayloadInvalid(entry.Root) {
+			continue
+		}
 		if a, b := before.ForkChoice().PayloadVerified(entry.Root), after.ForkChoice().PayloadVerified(entry.Root); a != b {
 			t.Errorf("payload of block %x is imported: %t before, %t after the restart", entry.Root, a, b)
 		}
@@ -264,7 +315,8 @@ func restart(t *testing.T, config *types.Config, st *store.Store, before *import
 	}
 }
 
-func (s *step) run(t *testing.T, config *types.Config, c Case, fork types.Fork, i *importer.Importer, genesis uint64) error {
+func (s *step) run(t *testing.T, config *types.Config, c Case, fork types.Fork, i *importer.Importer, genesis uint64,
+	judged map[types.Hash32]execution.PayloadStatus) error {
 	switch {
 	case s.Tick != nil:
 		return i.OnTick((genesis + *s.Tick) * 1000)
@@ -276,11 +328,30 @@ func (s *step) run(t *testing.T, config *types.Config, c Case, fork types.Fork, 
 		if err := config.SSZ().UnmarshalSSZ(block.Value(), readSnappy(t, filepath.Join(c.Dir, s.Block+".ssz_snappy"))); err != nil {
 			return err
 		}
-		return i.OnBlock(block)
+		pending, err := i.CheckBlock(block)
+		if err != nil || pending == nil {
+			return err
+		}
+		if fork == types.Fulu {
+			own, _ := block.ExecutionHashes()
+			var ok bool
+			if pending.Payload, ok = judged[own]; !ok {
+				pending.Payload.Validity = execution.Valid
+			}
+		}
+		err = i.AddBlock(pending, pending.Transition())
+		if pending.Payload.Validity == execution.Invalid && !i.Invalid(pending.Root) {
+			t.Errorf("block %x is not kept as invalid", pending.Root)
+		}
+		return err
 	case s.Attestation != "":
 		if fork < types.Izar {
 			var attestation heze.Attestation
-			readSSZ(t, config, c, s.Attestation, &attestation)
+			if fork == types.Fulu {
+				readSSZ(t, config, c, s.Attestation, (*fulu.Attestation)(&attestation))
+			} else {
+				readSSZ(t, config, c, s.Attestation, &attestation)
+			}
 			forged := attestation
 			forged.Signature[5] ^= 1
 			if err := i.OnAttestation(&versioned.Attestation{BLS: &forged}); err == nil && readMeta(t, c).BLSSetting != signaturesIgnored {
@@ -294,7 +365,13 @@ func (s *step) run(t *testing.T, config *types.Config, c Case, fork types.Fork, 
 	case s.AttesterSlashing != "":
 		if fork < types.Izar {
 			var slashing heze.AttesterSlashing
-			readSSZ(t, config, c, s.AttesterSlashing, &slashing)
+			if fork == types.Fulu {
+				var older fulu.AttesterSlashing
+				readSSZ(t, config, c, s.AttesterSlashing, &older)
+				slashing = *older.Heze()
+			} else {
+				readSSZ(t, config, c, s.AttesterSlashing, &slashing)
+			}
 			return i.OnAttesterSlashing(&versioned.AttesterSlashing{BLS: &slashing})
 		}
 		var slashing izar.AttesterSlashing
@@ -325,8 +402,23 @@ func (s *step) run(t *testing.T, config *types.Config, c Case, fork types.Fork, 
 	return nil
 }
 
-func (want *checks) compare(t *testing.T, n int, genesis uint64, store *forkchoice.Store) {
+func (want *checks) compare(t *testing.T, n int, genesis uint64, fork types.Fork, store *forkchoice.Store) {
 	t.Helper()
+	// A case of Fulu has no payload status, as each block has its payload.
+	status := func(node forkchoice.Node) forkchoice.PayloadStatus {
+		if fork != types.Fulu {
+			return node.Status
+		}
+		if node.Status != forkchoice.Full {
+			t.Errorf("step %d: block %x has status %d", n, node.Root, node.Status)
+		}
+		return 0
+	}
+	if want.Proposer != nil {
+		if got := store.ProposerHead(store.Head(), store.CurrentSlot()); hexRoot(got.Root) != *want.Proposer {
+			t.Errorf("step %d: proposer head %x, want %s", n, got.Root, *want.Proposer)
+		}
+	}
 	if want.Time != nil && store.TimeMs()/1000 != *want.Time {
 		t.Errorf("step %d: time %d, want %d", n, store.TimeMs()/1000, *want.Time)
 	}
@@ -336,7 +428,7 @@ func (want *checks) compare(t *testing.T, n int, genesis uint64, store *forkchoi
 	if want.Head != nil {
 		head := store.Head()
 		slot, _ := store.Slot(head.Root)
-		if got := (leaf{Slot: slot, Root: hexRoot(head.Root), Status: head.Status}); got != *want.Head {
+		if got := (leaf{Slot: slot, Root: hexRoot(head.Root), Status: status(head)}); got != *want.Head {
 			t.Errorf("step %d: head %+v, want %+v", n, got, *want.Head)
 		}
 	}
@@ -348,7 +440,7 @@ func (want *checks) compare(t *testing.T, n int, genesis uint64, store *forkchoi
 	if want.Leaves != nil {
 		var got []leaf
 		for _, l := range store.ViableLeaves() {
-			got = append(got, leaf{Root: hexRoot(l.Root), Status: l.Status, Weight: l.Weight})
+			got = append(got, leaf{Root: hexRoot(l.Root), Status: status(l.Node), Weight: l.Weight})
 		}
 		byNode := func(a, b leaf) int {
 			return strings.Compare(fmt.Sprint(a.Root, a.Status), fmt.Sprint(b.Root, b.Status))
@@ -401,10 +493,7 @@ func (want *votes) compare(t *testing.T, n int, name string, store *forkchoice.S
 	if want == nil {
 		return
 	}
-	var root types.Root
-	if _, err := hex.Decode(root[:], []byte(strings.TrimPrefix(want.BlockRoot, "0x"))); err != nil {
-		t.Fatal(err)
-	}
+	root := parseRoot(t, want.BlockRoot)
 	var wantVotes []forkchoice.PayloadVote
 	for _, vote := range want.Votes {
 		switch {
