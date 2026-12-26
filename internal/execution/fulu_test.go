@@ -1,15 +1,12 @@
 package execution
 
 import (
+	"encoding/hex"
 	"encoding/json"
-	"math/big"
 	"os"
 	"reflect"
 	"strings"
 	"testing"
-
-	"github.com/ethereum/go-ethereum/common"
-	gethtypes "github.com/ethereum/go-ethereum/core/types"
 
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
@@ -123,7 +120,8 @@ func TestGetBlobs(t *testing.T) {
 	}
 }
 
-// A block hash of Fulu is that of go-ethereum's header, which leaves out the fields of later forks if they are not set.
+// A block hash of Fulu leaves out the fields of later forks. The wanted one is from go-ethereum, for a types.Header of the
+// same payload.
 func TestBlockHashOfFulu(t *testing.T) {
 	p := testPayload()
 	p.SlotNumber, p.BlockAccessList, p.Transactions, p.Withdrawals = 15, nil, nil, nil
@@ -132,15 +130,7 @@ func TestBlockHashOfFulu(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	blobGas, excess, root := p.BlobGasUsed, p.ExcessBlobGas, common.Hash(parent)
-	header := &gethtypes.Header{
-		ParentHash: common.Hash(p.ParentHash), UncleHash: gethtypes.EmptyUncleHash, Coinbase: common.Address(p.FeeRecipient),
-		Root: p.StateRoot, TxHash: gethtypes.EmptyTxsHash, ReceiptHash: p.ReceiptsRoot, Bloom: p.LogsBloom, Difficulty: new(big.Int),
-		Number: new(big.Int).SetUint64(p.BlockNumber), GasLimit: p.GasLimit, GasUsed: p.GasUsed, Time: p.Timestamp, Extra: p.ExtraData,
-		MixDigest: p.PrevRandao, BaseFee: big.NewInt(256), WithdrawalsHash: &gethtypes.EmptyWithdrawalsHash, BlobGasUsed: &blobGas, ExcessBlobGas: &excess,
-		ParentBeaconRoot: &root, RequestsHash: &gethtypes.EmptyRequestsHash,
-	}
-	if want := header.Hash(); common.Hash(got) != want {
-		t.Errorf("block hash %x, want %x", got, want)
+	if want := "f0f87c22fc73ff38c7f2e7dd3f3a4766f1f043ba737fb2c50a50cf9d82ad532a"; hex.EncodeToString(got[:]) != want {
+		t.Errorf("block hash %x, want %s", got, want)
 	}
 }
