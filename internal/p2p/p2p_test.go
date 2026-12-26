@@ -244,11 +244,17 @@ func (n *testNode) ColumnsByRoot(ids []izar.DataColumnsByRootIdentifier) Objects
 	}, "columns")
 }
 
-// newHosts returns two hosts that are not connected yet.
-func newHosts(t testing.TB, config *types.Config) (hosts [2]*host.Host) {
+// newHosts returns two hosts in memory that are not connected yet.
+func newHosts(t testing.TB, config *types.Config) [2]*host.Host {
 	t.Helper()
 	net := memnet.New()
 	t.Cleanup(func() { _ = net.Close() })
+	return newHostsOn(t, config, net)
+}
+
+// newHostsOn returns two hosts on a network, or on this machine's if it is nil.
+func newHostsOn(t testing.TB, config *types.Config, net host.Network) (hosts [2]*host.Host) {
+	t.Helper()
 	for i, key := range []string{"01", "02"} {
 		path := filepath.Join(t.TempDir(), "node.key")
 		if err := os.WriteFile(path, []byte(strings.Repeat(key, 32)), 0o600); err != nil {
@@ -447,6 +453,41 @@ func TestBadResponses(t *testing.T) {
 			}
 			if kept, err := tt.request(); !errors.Is(err, ErrBadResponse) || kept != tt.kept {
 				t.Errorf("%d kept, %v, want %d and %v", kept, err, tt.kept, ErrBadResponse)
+			}
+		})
+	}
+}
+
+// A peer has more time for a longer answer, but does not get it by sending one slowly. In memory, reads
+// have no deadline.
+func TestSlowAnswer(t *testing.T) {
+	for name, tt := range map[string]struct {
+		rate int
+		slow bool
+	}{"too slow": {1 << 30, true}, "fast enough": {1, false}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			config := testConfig(t)
+			node := newTestNode(t, config)
+			hosts := newHostsOn(t, config, nil)
+			client := New(t.Context(), config, hosts[0], genesisRoot, newTestNode(t, config))
+			client.timing.answer, client.timing.answerRate = time.Second, tt.rate
+			node.override = func(yield func(Object, error) bool) {
+				for _, block := range node.blocks {
+					// Each block comes in time, but not all of them do.
+					time.Sleep(client.timing.answer / time.Duration(len(node.blocks)-1))
+					if !yield(node.object(block.Slot(), block), nil) {
+						return
+					}
+				}
+			}
+			New(t.Context(), config, hosts[1], genesisRoot, node)
+			if err := hosts[0].ConnectPeer(t.Context(), peer.AddrInfo{ID: hosts[1].PeerID(), Addrs: hosts[1].Addrs()}); err != nil {
+				t.Fatal(err)
+			}
+			blocks, err := client.BlocksByRange(t.Context(), hosts[1].PeerID(), 1, uint64(node.blocks[len(node.blocks)-1].Slot()))
+			if reqresp.IsStreamTimeout(err) != tt.slow || !tt.slow && (err != nil || len(blocks) != len(node.blocks)) {
+				t.Errorf("%d of %d blocks, %v", len(blocks), len(node.blocks), err)
 			}
 		})
 	}

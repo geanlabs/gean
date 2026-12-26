@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	libp2pprotocol "github.com/libp2p/go-libp2p/core/protocol"
@@ -82,12 +83,15 @@ func (s *Service) request(ctx context.Context, id peer.ID, p *protocol, request 
 		chunkContext = digest[:]
 	}
 	reader := bufio.NewReader(stream)
+	deadline := time.Now().Add(s.timing.answer)
 	for chunks, size := uint64(0), 0; chunks < maxChunks && size < maxReadSize; chunks++ {
-		reqresp.ArmReadDeadline(stream)
+		if err := stream.SetReadDeadline(deadline); err != nil {
+			return err
+		}
 		if _, err := reader.Peek(1); err == io.EOF {
 			return nil
 		}
-		code, payload, err := reqresp.ReadChunk(stream, reader, p.name, chunkContext, reqresp.MaxPayloadSize)
+		code, payload, err := reqresp.ReadChunk(reader, p.name, chunkContext, reqresp.MaxPayloadSize)
 		if err != nil {
 			return err
 		}
@@ -98,6 +102,7 @@ func (s *Service) request(ctx context.Context, id peer.ID, p *protocol, request 
 			return err
 		}
 		size += len(payload)
+		deadline = deadline.Add(time.Duration(len(payload)) * time.Second / time.Duration(s.timing.answerRate))
 	}
 	return nil
 }
