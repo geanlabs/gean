@@ -4,6 +4,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -16,6 +17,7 @@ import (
 	"github.com/geanlabs/gean/internal/core/httpapi"
 	"github.com/geanlabs/gean/internal/core/logger"
 	"github.com/geanlabs/gean/internal/core/p2p/host"
+	"github.com/geanlabs/gean/internal/execution"
 	"github.com/geanlabs/gean/internal/p2p"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/heze"
@@ -32,6 +34,8 @@ type Options struct {
 	Behind func() bool
 	// Version names the client and its build.
 	Version string
+	// ExecutionVersion asks the execution client for its own. It may be nil.
+	ExecutionVersion func(context.Context, execution.ClientVersion) ([]execution.ClientVersion, error)
 }
 
 type api struct {
@@ -47,6 +51,7 @@ func Handler(o Options) http.Handler {
 	mux := http.NewServeMux()
 	for route, handle := range map[string]func(*http.Request) (*answer, error){
 		"GET /eth/v1/node/version":            a.version,
+		"GET /eth/v2/node/version":            a.versions,
 		"GET /eth/v1/node/identity":           a.identity,
 		"GET /eth/v1/node/syncing":            a.syncing,
 		"GET /eth/v1/node/health":             a.health,
@@ -73,6 +78,14 @@ func Handler(o Options) http.Handler {
 
 		"POST /eth/v2/beacon/blocks":                        a.synced(a.publishBlock),
 		"POST /eth/v1/beacon/execution_payload_envelopes":   a.synced(a.publishEnvelope),
+		"GET /eth/v2/beacon/pool/attestations":              a.poolAttestations,
+		"GET /eth/v1/beacon/pool/payload_attestations":      a.poolPayloadVotes,
+		"GET /eth/v1/beacon/pool/proposer_slashings":        a.poolProposerSlashings,
+		"GET /eth/v2/beacon/pool/attester_slashings":        a.poolAttesterSlashings,
+		"GET /eth/v1/beacon/pool/voluntary_exits":           a.poolExits,
+		"GET /eth/v1/beacon/pool/bls_to_execution_changes":  a.poolCredentialChanges,
+		"GET /eth/v1/beacon/proposer_preferences":           a.proposerPreferences,
+		"POST /eth/v1/beacon/execution_payload_bids":        a.publishBid,
 		"POST /eth/v2/beacon/pool/attestations":             a.synced(a.submitAll(kind{of[heze.SingleAttestation](), of[izar.SingleAttestation]()})),
 		"POST /eth/v1/beacon/pool/payload_attestations":     a.synced(a.submitAll(kind{of[heze.PayloadAttestationMessage](), of[izar.PayloadAttestationMessage]()})),
 		"POST /eth/v1/beacon/pool/proposer_slashings":       a.submitOne(kind{of[heze.ProposerSlashing](), of[izar.ProposerSlashing]()}),

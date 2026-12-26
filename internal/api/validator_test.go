@@ -295,13 +295,20 @@ func TestProduceBlockWithBid(t *testing.T) {
 	path := "/eth/v4/validator/blocks/43?include_payload=true&randao_reveal=" + reveal
 	parent := f.blocks[len(f.blocks)-1]
 	epoch := uint64(parent.State.Slot) / f.config.SlotsPerEpoch
-	if err := f.node.Do(t.Context(), func(*validate.Checker) {
-		f.node.Receive("", &izar.SignedExecutionPayloadBid{Message: izar.ExecutionPayloadBid{
-			ParentBlockHash: parent.Envelope.Message.Payload.BlockHash, ParentBlockRoot: parent.Root, BlockHash: types.Hash32{0xb1},
-			PrevRandao: parent.State.RandaoMixes[epoch], Slot: 43, Value: 7,
-		}})
-	}); err != nil {
+	bid := izar.SignedExecutionPayloadBid{Message: izar.ExecutionPayloadBid{
+		ParentBlockHash: parent.Envelope.Message.Payload.BlockHash, ParentBlockRoot: parent.Root, BlockHash: types.Hash32{0xb1},
+		PrevRandao: parent.State.RandaoMixes[epoch], Slot: 43, Value: 7,
+	}}
+	if err := f.node.Do(t.Context(), func(*validate.Checker) { f.node.Receive("", &bid) }); err != nil {
 		t.Fatal(err)
+	}
+	// A builder may send its bid again, but another one has to pass the checks.
+	other := bid
+	other.Message.Value++
+	for body, want := range map[string]int{toJSON(t, &bid): 200, toJSON(t, &other): 400, "{}": 400} {
+		if code, got := f.get("POST", "/eth/v1/beacon/execution_payload_bids", body); code != want {
+			t.Errorf("bid %.80s: status %d, want %d: %v", body, code, want, got)
+		}
 	}
 	const text, ssz = "application/json", "application/octet-stream"
 	binary := func(least, boost byte) string {

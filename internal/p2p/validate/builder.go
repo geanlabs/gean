@@ -118,10 +118,11 @@ func (c *Checker) beatsBest(parent bidParent, value types.Gwei) error {
 // checkPreferences checks a bid against what the slot's proposer asked for.
 func (c *Checker) checkPreferences(bid *izar.ExecutionPayloadBid, epoch types.Epoch) error {
 	dependent, _ := c.chain.ForkChoice().DependentRoot(bid.ParentBlockRoot, epoch)
-	preferences := c.preferences[preferencesKey{bid.Slot, dependent}]
-	if preferences == nil {
+	signed := c.preferences[preferencesKey{bid.Slot, dependent}]
+	if signed == nil {
 		return fmt.Errorf("no preferences for slot %d", bid.Slot)
 	}
+	preferences := signed.Message()
 	if bid.FeeRecipient != preferences.FeeRecipient {
 		return fmt.Errorf("bid pays %x, not %x", bid.FeeRecipient, preferences.FeeRecipient)
 	}
@@ -136,6 +137,16 @@ func (c *Checker) checkPreferences(bid *izar.ExecutionPayloadBid, epoch types.Ep
 		return fmt.Errorf("bid has gas limit %d, want %d", bid.GasLimit, want)
 	}
 	return nil
+}
+
+// KnownPreferences returns the preferences that were accepted for a slot and later ones.
+func (c *Checker) KnownPreferences(from types.Slot) (all []*versioned.Preferences) {
+	for key, signed := range c.preferences {
+		if key.slot >= from {
+			all = append(all, signed)
+		}
+	}
+	return all
 }
 
 // ProposerPreferences checks a message of the proposer_preferences topic.
@@ -192,7 +203,7 @@ func (c *Checker) ProposerPreferences(signed *versioned.Preferences, nowMs uint6
 			if c.preferences[key] != nil {
 				return ErrSeen
 			}
-			c.preferences[key] = preferences
+			c.preferences[key] = signed
 			return nil
 		},
 	}, nil

@@ -1,6 +1,7 @@
 package chain
 
 import (
+	"bytes"
 	"math/big"
 
 	"github.com/geanlabs/gean/internal/execution"
@@ -35,6 +36,23 @@ func (c *Chain) addBid(signed *versioned.Bid) {
 		}
 	}
 	c.proposals.bids[bidParent{bid.Slot, bid.ParentBlockHash, bid.ParentBlockRoot}] = signed
+}
+
+// HasBid reports whether a bid is the best one for its parent.
+func (c *Chain) HasBid(signed *versioned.Bid) (bool, error) {
+	bid := signed.Message()
+	c.proposals.mu.Lock()
+	best := c.proposals.bids[bidParent{bid.Slot, bid.ParentBlockHash, bid.ParentBlockRoot}]
+	c.proposals.mu.Unlock()
+	if best == nil {
+		return false, nil
+	}
+	known, err := c.Config.SSZ().MarshalSSZ(best.Value())
+	if err != nil {
+		return false, err
+	}
+	sent, err := c.Config.SSZ().MarshalSSZ(signed.Value())
+	return bytes.Equal(known, sent), err
 }
 
 // bidFor returns the best bid for a proposal, or nil if there is none that pays the minimum.

@@ -526,11 +526,27 @@ func (s *AttesterSlashing) Attesters() (first, second []types.ValidatorIndex) {
 	return s.Izar.Attestation1.AttestingIndices, s.Izar.Attestation2.AttestingIndices
 }
 
+// Value returns the signed bid of its fork.
+func (b *Bid) Value() any {
+	if b.BLS != nil {
+		return b.BLS
+	}
+	return b.Izar
+}
+
 func (b *Bid) Message() *izar.ExecutionPayloadBid {
 	if b.BLS != nil {
 		return &b.BLS.Message
 	}
 	return &b.Izar.Message
+}
+
+// Value returns the signed preferences of their fork.
+func (p *Preferences) Value() any {
+	if p.BLS != nil {
+		return p.BLS
+	}
+	return p.Izar
 }
 
 func (p *Preferences) Message() *izar.ProposerPreferences {

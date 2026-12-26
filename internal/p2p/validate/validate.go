@@ -15,7 +15,6 @@ import (
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/transition/rules"
 	"github.com/geanlabs/gean/internal/types"
-	"github.com/geanlabs/gean/internal/types/izar"
 	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
@@ -121,7 +120,7 @@ type Checker struct {
 	payloadAttestations map[slotVote]bool
 	bidCounts           map[builderBids]uint64
 	bestBids            map[bidParent]types.Gwei
-	preferences         map[preferencesKey]*izar.ProposerPreferences
+	preferences         map[preferencesKey]*versioned.Preferences
 	slashedProposers    map[types.ValidatorIndex]bool
 	slashedAttesters    map[types.ValidatorIndex]bool
 
@@ -151,7 +150,7 @@ func New(c *types.Config, chain *importer.Importer, verify rules.Verifiers) *Che
 		payloadAttestations: map[slotVote]bool{},
 		bidCounts:           map[builderBids]uint64{},
 		bestBids:            map[bidParent]types.Gwei{},
-		preferences:         map[preferencesKey]*izar.ProposerPreferences{},
+		preferences:         map[preferencesKey]*versioned.Preferences{},
 		slashedProposers:    map[types.ValidatorIndex]bool{},
 		slashedAttesters:    map[types.ValidatorIndex]bool{},
 
@@ -183,7 +182,7 @@ func (c *Checker) Prune() {
 	maps.DeleteFunc(c.payloadAttestations, func(k slotVote, _ bool) bool { return old(k.slot) })
 	maps.DeleteFunc(c.bidCounts, func(k builderBids, _ uint64) bool { return old(k.slot) })
 	maps.DeleteFunc(c.bestBids, func(k bidParent, _ types.Gwei) bool { return old(k.slot) })
-	maps.DeleteFunc(c.preferences, func(k preferencesKey, _ *izar.ProposerPreferences) bool { return old(k.slot) })
+	maps.DeleteFunc(c.preferences, func(k preferencesKey, _ *versioned.Preferences) bool { return old(k.slot) })
 	maps.DeleteFunc(c.aggregators, func(k epochVote, _ bool) bool { return k.epoch+2 < epoch })
 	maps.DeleteFunc(c.aggregates, func(k committeeVote, _ seenBits) bool { return k.data.Target.Epoch+2 < epoch })
 	maps.DeleteFunc(c.syncMessages, func(k syncVote, _ bool) bool { return old(k.slot) })
