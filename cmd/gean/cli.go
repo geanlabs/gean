@@ -22,6 +22,7 @@ Commands:
   validator export-history    write what the keys have signed to a file, to move them
   validator import-history    add what the keys have signed from a file
   validator accept-copy       sign on with a history that was put back from a copy
+  lean keygen                 make a lean network: its config, and keys for its validators and nodes
 
 gean <command> --help lists the flags of a command.
 `
@@ -54,6 +55,8 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		return 0
 	case "validator":
 		return runValidator(ctx, args[1:], stdout, stderr)
+	case "lean":
+		return runLean(args[1:], stdout, stderr)
 	}
 	fmt.Fprintf(stderr, "unknown command %q\n\n%s", args[0], usage)
 	return 2
