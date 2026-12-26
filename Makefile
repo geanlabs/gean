@@ -1,4 +1,4 @@
-.PHONY: build clean docker-build fmt generate help lint loc presets spec-links spec-tests spectest test
+.PHONY: build clean docker-build fmt generate help lean-xmss lint loc presets spec-links spec-tests spectest test
 
 include pins.env
 
@@ -13,9 +13,32 @@ help: ## Show this help
 DOCKER_IMAGE ?= ghcr.io/geanlabs/gean
 DOCKER_TAG ?= local
 
-build: ## Build bin/gean
+LEAN_XMSS := internal/lean/xmss
+
+# leanVM multiplies binary fields with carryless multiplication, which neither architecture has by
+# default. Without it, proving is many times slower.
+LEAN_XMSS_RUSTFLAGS := $(if $(filter x86_64,$(shell uname -m)),-Ctarget-cpu=haswell,-Ctarget-feature=+aes)
+
+LEAN_XMSS_LIB := $(LEAN_XMSS)/lib/liblean_xmss.a
+
+build: $(LEAN_XMSS_LIB) ## Build bin/gean
 	@mkdir -p bin
 	go build -o bin/gean ./cmd/gean
+
+lean-xmss: $(LEAN_XMSS_LIB) ## Build lean's signature library, which needs Rust
+
+# The beacon chain's signatures are a Rust library too, and one program cannot hold two copies of
+# Rust's runtime. So this one becomes a single object that shows only the functions Go calls. Go
+# refuses a library that has LLVM bitcode in it, and does not notice when a library changes, so
+# bin/gean goes too.
+$(LEAN_XMSS_LIB): $(addprefix $(LEAN_XMSS)/rust/,Cargo.toml Cargo.lock rust-toolchain.toml src/lib.rs)
+	cd $(LEAN_XMSS)/rust && RUSTFLAGS="$(LEAN_XMSS_RUSTFLAGS)" cargo build --release --locked
+	@mkdir -p $(@D)
+	ld -r --whole-archive $(LEAN_XMSS)/rust/target/release/liblean_xmss.a -o $(@D)/lean_xmss.o
+	objcopy --wildcard --keep-global-symbol='lean_*' --remove-section=.llvmbc --remove-section=.llvmcmd $(@D)/lean_xmss.o
+	rm -f $@ bin/gean
+	ar rcs $@ $(@D)/lean_xmss.o
+	rm $(@D)/lean_xmss.o
 
 docker-build: ## Build the Docker image DOCKER_IMAGE:DOCKER_TAG
 	docker build \
@@ -25,7 +48,7 @@ docker-build: ## Build the Docker image DOCKER_IMAGE:DOCKER_TAG
 
 ##@ Test
 
-test: ## Run unit tests
+test: $(LEAN_XMSS_LIB) ## Run unit tests
 	go test ./... -v -count=1
 
 spectest: ## Run the reference tests (make spec-tests, or GEAN_SPEC_TESTS_DIR)
@@ -90,7 +113,7 @@ presets: $(SPECS_DIR)/.done ## Copy the pinned consensus-specs presets and defau
 generate: ## Regenerate the SSZ code from the containers
 	go generate ./internal/types/... ./internal/lean/types
 
-lint: ## Run linters; any finding fails
+lint: $(LEAN_XMSS_LIB) ## Run linters; any finding fails
 	@command -v golangci-lint >/dev/null || { echo "golangci-lint not found: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest"; exit 1; }
 	go vet -tags spectests,geth,kurtosis ./...
 	golangci-lint run ./...
@@ -99,7 +122,7 @@ fmt: ## Format Go code
 	gofmt -w .
 
 clean: ## Remove build artifacts
-	rm -rf bin
+	rm -rf bin $(LEAN_XMSS)/lib $(LEAN_XMSS)/rust/target
 
 loc: ## Count lines of code per package; BASE=<ref> compares with that ref
 	@scripts/loc.sh $(BASE)

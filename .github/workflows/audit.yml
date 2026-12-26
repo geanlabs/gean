@@ -1,11 +1,11 @@
-# Known vulnerabilities in gean's Go dependencies and in the Rust ones leanVM's prebuilt library
-# links into gean. It runs when they change, and weekly for advisories published since, so a new
-# advisory does not turn unrelated pull requests red.
+# Known vulnerabilities in gean's Go dependencies and in the Rust ones that the two leanVMs link into
+# gean. It runs when they change, and weekly for advisories published since, so a new advisory does
+# not turn unrelated pull requests red.
 name: audit
 
 on:
   pull_request:
-    paths: [go.mod, go.sum, .github/workflows/audit.yml]
+    paths: [go.mod, go.sum, internal/lean/xmss/rust/Cargo.lock, .github/workflows/audit.yml]
   schedule:
     - cron: "0 4 * * 1"
   workflow_dispatch:
@@ -25,11 +25,12 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      - uses: $/.github/actions/lean-xmss
       # Reports only vulnerabilities in code gean calls.
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
 
-  # govulncheck reads only Go, so leanVM's Rust dependencies are audited from the Cargo.lock at the
-  # tag of the leanvm.org/go version go.mod requires.
+  # govulncheck reads only Go. The beacon chain's leanVM comes built, so its Rust dependencies are
+  # audited from the Cargo.lock at the tag of the leanvm.org/go version go.mod requires.
   rust:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -49,3 +50,6 @@ jobs:
           curl --fail --silent --show-error --location --retry 3 --output Cargo.lock \
             "https://raw.githubusercontent.com/leanEthereum/leanVM/bindings-$version/Cargo.lock"
           cargo audit --file Cargo.lock
+      # Cargo.lock names crypto-bigint for a feature that nothing turns on, so it is not in the library.
+      - if: always()
+        run: cargo audit --file internal/lean/xmss/rust/Cargo.lock --ignore RUSTSEC-2026-0387

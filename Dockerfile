@@ -1,3 +1,11 @@
+# Lean's signature library
+FROM rust:1.92.0-bookworm AS lean-xmss
+
+WORKDIR /app
+COPY Makefile pins.env ./
+COPY internal/lean/xmss/rust internal/lean/xmss/rust
+RUN make lean-xmss
+
 # Build stage
 FROM golang:1.26-bookworm AS builder
 
@@ -9,6 +17,10 @@ RUN go mod download
 
 # Copy all source code
 COPY . .
+
+# A cached library can be older than the sources copied above, which make would build again.
+COPY --from=lean-xmss /app/internal/lean/xmss/lib internal/lean/xmss/lib
+RUN touch internal/lean/xmss/lib/liblean_xmss.a
 
 # Build Go binaries
 RUN make build
