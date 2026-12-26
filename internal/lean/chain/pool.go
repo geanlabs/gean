@@ -1,0 +1,165 @@
+package chain
+
+import (
+	"bytes"
+
+	"github.com/geanlabs/gean/internal/lean/types"
+)
+
+// The most that the pools hold, for when finality stops and does not empty them.
+const (
+	maxSignatures = 8192 // 10 MB
+	maxFresh      = 64   // proofs, each of up to half a megabyte
+	maxKnown      = 512
+)
+
+// vote is the data that a validator voted for, with its root.
+type vote struct {
+	root types.Root
+	data *types.AttestationData
+}
+
+// replaces reports whether v is a later vote than old. Of two at one slot it is the one with the higher
+// root, so that all nodes take the same one, whichever came first.
+func (v vote) replaces(old vote) bool {
+	if old.data == nil || v.data.Slot != old.data.Slot {
+		return old.data == nil || v.data.Slot > old.data.Slot
+	}
+	return bytes.Compare(v.root[:], old.root[:]) > 0
+}
+
+// Votes are the proofs there are that validators voted for Data.
+type Votes struct {
+	Root   types.Root // of Data
+	Data   types.AttestationData
+	Proofs []types.SingleMessageAggregate
+}
+
+// votePool has each validator's latest vote, and the proofs of votes, oldest first.
+type votePool struct {
+	latest []vote // by validator
+	votes  []Votes
+}
+
+func (p *votePool) count(v vote, voters []types.ValidatorIndex) {
+	for _, i := range voters {
+		if n := int(i) + 1; n > len(p.latest) { //nolint:gosec // the caller has checked that i is a validator
+			p.latest = append(p.latest, make([]vote, n-len(p.latest))...)
+		}
+		if v.replaces(p.latest[i]) {
+			p.latest[i] = v
+		}
+	}
+}
+
+// heads returns the block that each validator's latest vote names as the head.
+func (p *votePool) heads() []types.Root {
+	heads := make([]types.Root, 0, len(p.latest))
+	for _, v := range p.latest {
+		if v.data != nil {
+			heads = append(heads, v.data.Head.Root)
+		}
+	}
+	return heads
+}
+
+// add keeps proof, unless another one has all its voters. It drops those whose voters proof has.
+func (p *votePool) add(v vote, proof types.SingleMessageAggregate, limit int) {
+	p.count(v, proof.Participants.Indices())
+	i := 0
+	for i < len(p.votes) && p.votes[i].Root != v.root {
+		i++
+	}
+	if i == len(p.votes) {
+		p.votes = append(p.votes, Votes{Root: v.root, Data: *v.data})
+	}
+	// A new list, as Votes that were returned share the old one.
+	proofs := []types.SingleMessageAggregate{}
+	for _, other := range p.votes[i].Proofs {
+		if proof.Participants.IsSubsetOf(other.Participants) {
+			return
+		}
+		if !other.Participants.IsSubsetOf(proof.Participants) {
+			proofs = append(proofs, other)
+		}
+	}
+	p.votes[i].Proofs = append(proofs, proof)
+
+	total := 0
+	for _, v := range p.votes {
+		total += len(v.Proofs)
+	}
+	for ; total > limit; p.votes = p.votes[1:] {
+		total -= len(p.votes[0].Proofs)
+	}
+}
+
+// take moves all of other into p.
+func (p *votePool) take(other *votePool) {
+	for i, v := range other.latest {
+		if v.data != nil {
+			p.count(v, []types.ValidatorIndex{types.ValidatorIndex(i)}) //nolint:gosec // an index
+		}
+	}
+	for i := range other.votes {
+		v := &other.votes[i]
+		for _, proof := range v.Proofs {
+			p.add(vote{v.Root, &v.Data}, proof, maxKnown)
+		}
+	}
+	*other = votePool{}
+}
+
+func (p *votePool) prune(old func(*types.AttestationData) bool) {
+	kept := p.votes[:0:0]
+	for _, v := range p.votes {
+		if !old(&v.Data) {
+			kept = append(kept, v)
+		}
+	}
+	p.votes = kept
+}
+
+// Signatures are signatures of Data that no proof stands for yet.
+type Signatures struct {
+	Root types.Root // of Data
+	Data types.AttestationData
+	By   map[types.ValidatorIndex]types.Signature
+}
+
+// signaturePool has signatures for this node to make proofs from, the oldest data first.
+type signaturePool struct {
+	votes []*Signatures
+	total int
+}
+
+func (p *signaturePool) add(v vote, by types.ValidatorIndex, signature types.Signature) {
+	var s *Signatures
+	for _, other := range p.votes {
+		if other.Root == v.root {
+			s = other
+		}
+	}
+	if s == nil {
+		s = &Signatures{Root: v.root, Data: *v.data, By: make(map[types.ValidatorIndex]types.Signature)}
+		p.votes = append(p.votes, s)
+	}
+	p.total -= len(s.By)
+	s.By[by] = signature
+	p.total += len(s.By)
+	for ; p.total > maxSignatures; p.votes = p.votes[1:] {
+		p.total -= len(p.votes[0].By)
+	}
+}
+
+func (p *signaturePool) prune(old func(*types.AttestationData) bool) {
+	kept := p.votes[:0:0]
+	p.total = 0
+	for _, s := range p.votes {
+		if !old(&s.Data) {
+			kept = append(kept, s)
+			p.total += len(s.By)
+		}
+	}
+	p.votes = kept
+}

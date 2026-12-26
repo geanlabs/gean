@@ -85,3 +85,13 @@ func (b Bitlist) Resize(from, n int) Bitlist {
 
 func (b Bitlist) MarshalText() ([]byte, error)     { return hexutil.Bytes(b).MarshalText() }
 func (b *Bitlist) UnmarshalText(text []byte) error { return (*hexutil.Bytes)(b).UnmarshalText(text) }
+
+// IsSubsetOf reports whether every bit that is set in b is set in other.
+func (b Bitlist) IsSubsetOf(other Bitlist) bool {
+	for _, i := range b.Indices() {
+		if !other.Get(int(i)) { //nolint:gosec // an index of b
+			return false
+		}
+	}
+	return true
+}
