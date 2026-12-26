@@ -35,7 +35,7 @@ type Engine interface {
 	NewPayload(context.Context, *izar.NewPayloadRequest) (execution.PayloadStatus, error)
 	ForkchoiceUpdated(context.Context, execution.ForkchoiceState, *execution.PayloadAttributes, *[16]byte) (
 		execution.PayloadStatus, *execution.PayloadID, error)
-	GetPayload(context.Context, execution.PayloadID) (*execution.BuiltPayload, error)
+	GetPayload(context.Context, execution.PayloadID, types.Slot) (*execution.BuiltPayload, error)
 	GetColumns(context.Context, []types.VersionedHash, []types.ColumnIndex) ([]*izar.DataColumnSidecar, error)
 	GetBlobs(context.Context, []types.VersionedHash) (blobs [][]byte, proofs []types.KZGProof, err error)
 }

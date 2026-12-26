@@ -219,7 +219,7 @@ func TestGetPayload(t *testing.T) {
 			payload, commitment, proof, proof, blobs)
 	}
 	client, last := newTestClient(t, answer(`"0xabcd"`))
-	built, err := client.GetPayload(context.Background(), PayloadID{1})
+	built, err := client.GetPayload(context.Background(), PayloadID{1}, 22)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +231,7 @@ func TestGetPayload(t *testing.T) {
 		t.Errorf("built %+v", built)
 	}
 	client, _ = newTestClient(t, answer(""))
-	if _, err := client.GetPayload(context.Background(), PayloadID{1}); err == nil {
+	if _, err := client.GetPayload(context.Background(), PayloadID{1}, 22); err == nil {
 		t.Error("took a commitment without its blob")
 	}
 }

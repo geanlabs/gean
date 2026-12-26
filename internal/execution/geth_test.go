@@ -55,7 +55,7 @@ func TestGeth(t *testing.T) {
 		if err != nil || status.Validity != Valid || id == nil {
 			t.Fatalf("slot %d: status %+v, payload ID %x, %v", slot, status, id, err)
 		}
-		built, err := client.GetPayload(ctx, *id)
+		built, err := client.GetPayload(ctx, *id, attributes.SlotNumber)
 		if err != nil {
 			t.Fatal(err)
 		}

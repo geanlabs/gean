@@ -43,8 +43,10 @@ func (c *client) withoutWatched(d *epochDuties) *epochDuties {
 		return d
 	}
 	free := &epochDuties{
-		proposers: maps.Clone(d.proposers), attesters: map[types.Slot][]duty{}, payload: map[types.Slot][]types.ValidatorIndex{},
-		dependentRoot: d.dependentRoot,
+		proposers: maps.Clone(d.proposers), attesters: map[types.Slot][]duty{}, dependentRoot: d.dependentRoot,
+	}
+	if d.payload != nil {
+		free.payload = map[types.Slot][]types.ValidatorIndex{}
 	}
 	maps.DeleteFunc(free.proposers, func(_ types.Slot, v types.ValidatorIndex) bool { return c.watched[v] != nil })
 	for slot, list := range d.attesters {

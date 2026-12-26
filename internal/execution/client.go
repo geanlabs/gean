@@ -334,10 +334,11 @@ type BuiltPayload struct {
 	OverrideBuilder bool
 }
 
-// GetPayload returns the payload a ForkchoiceUpdated started, as far as it has been built.
+// GetPayload returns the payload of a slot that a ForkchoiceUpdated started, as far as it has been built.
 //
+// https://github.com/ethereum/execution-apis/blob/main/src/engine/osaka.md#engine_getpayloadv5
 // https://github.com/ethereum/execution-apis/blob/main/src/engine/amsterdam.md#engine_getpayloadv6
-func (c *Client) GetPayload(ctx context.Context, id PayloadID) (*BuiltPayload, error) {
+func (c *Client) GetPayload(ctx context.Context, id PayloadID, slot types.Slot) (*BuiltPayload, error) {
 	var result struct {
 		ExecutionPayload *payloadJSON `json:"executionPayload"`
 		BlockValue       *uint256     `json:"blockValue"`
@@ -349,11 +350,20 @@ func (c *Client) GetPayload(ctx context.Context, id PayloadID) (*BuiltPayload, e
 		} `json:"blobsBundle"`
 		ExecutionRequests []data `json:"executionRequests"`
 	}
-	if err := c.call(ctx, getPayloadTimeout, "engine_getPayloadV6", &result, data(id[:])); err != nil {
+	method, older := "engine_getPayloadV6", ofFulu(c.config, slot)
+	if older {
+		method = "engine_getPayloadV5"
+	}
+	if err := c.call(ctx, getPayloadTimeout, method, &result, data(id[:])); err != nil {
 		return nil, err
 	}
 	if result.ExecutionPayload == nil || result.BlockValue == nil {
-		return nil, errors.New("engine_getPayloadV6: no payload, or none with its value")
+		return nil, fmt.Errorf("%s: no payload, or none with its value", method)
+	}
+	if older {
+		// What a payload of Fulu lacks.
+		number := quantity(slot)
+		result.ExecutionPayload.BlockAccessList, result.ExecutionPayload.SlotNumber = data{}, &number
 	}
 	payload, err := result.ExecutionPayload.payload()
 	if err != nil {

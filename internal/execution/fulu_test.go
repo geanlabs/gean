@@ -134,3 +134,27 @@ func TestBlockHashOfFulu(t *testing.T) {
 		t.Errorf("block hash %x, want %s", got, want)
 	}
 }
+
+func TestGetPayloadOfFulu(t *testing.T) {
+	payload := testPayload()
+	payload.BlockAccessList = nil
+	like := payloadToJSON(&payload)
+	like.BlockAccessList, like.SlotNumber = nil, nil
+	encoded, err := json.Marshal(like)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := `"result":{"executionPayload":` + string(encoded) + `,"blockValue":"0x5","blobsBundle":{"commitments":[],"proofs":[],"blobs":[]},"executionRequests":[]}`
+	client, last := fuluClient(t, answer)
+	built, err := client.GetPayload(t.Context(), PayloadID{1}, 15)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if payload.SlotNumber = 15; last.Method != "engine_getPayloadV5" || built.Payload.SlotNumber != 15 || built.Payload.BlockHash != payload.BlockHash {
+		t.Errorf("called %s, slot %d", last.Method, built.Payload.SlotNumber)
+	}
+	// One of Gloas has to have them.
+	if _, err := client.GetPayload(t.Context(), PayloadID{1}, 16); err == nil || last.Method != "engine_getPayloadV6" {
+		t.Errorf("called %s, %v", last.Method, err)
+	}
+}

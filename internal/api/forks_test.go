@@ -11,9 +11,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/common/hexutil"
+
 	"github.com/geanlabs/gean/internal/core/clock"
 	"github.com/geanlabs/gean/internal/transition"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/fulu"
 	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
 	"github.com/geanlabs/gean/internal/types/specjson"
@@ -32,6 +35,11 @@ type blsFixture struct {
 func newBLSFixture(t *testing.T, izarEpoch types.Epoch) *blsFixture {
 	keys := testchain.NewBLS(t, 1, izarEpoch)
 	return &blsFixture{fixture: newFixtureOn(t, keys.Config, keys.Genesis, keys.State, 1), keys: keys}
+}
+
+func newFuluFixture(t *testing.T, gloasEpoch types.Epoch) *blsFixture {
+	f := testchain.NewFulu(t, gloasEpoch)
+	return &blsFixture{fixture: newFixtureOn(t, f.Config, f.Genesis, f.State, 1), keys: f.BLS}
 }
 
 // ask returns the answer of a request that has to go well.
@@ -133,6 +141,9 @@ func (f *blsFixture) propose(slot types.Slot) *versioned.Block {
 			reveal += fmt.Sprintf("%x", part)
 		}
 	}
+	if fork == types.Fulu {
+		return f.proposeFulu(slot, reveal)
+	}
 	response := f.post(fmt.Sprintf("/eth/v4/validator/blocks/%d?include_payload=true&randao_reveal=%s", slot, reveal))
 	var got any
 	if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil || response.Code != 200 || at(f.t, got, "version") != fork.String() {
@@ -156,6 +167,41 @@ func (f *blsFixture) propose(slot types.Slot) *versioned.Block {
 	}
 	f.ask("POST", "/eth/v2/beacon/blocks", toJSON(f.t, block.Value()))
 	f.ask("POST", "/eth/v1/beacon/execution_payload_envelopes", toJSON(f.t, envelope.Value()))
+	if head := f.node.Summary().Head; head != f.hash(block.Message()) {
+		f.t.Fatalf("slot %d: head %x is not the new block", slot, head)
+	}
+	return block
+}
+
+// proposeFulu is propose for a block that has its payload in it, and that is published with the blobs of that.
+func (f *blsFixture) proposeFulu(slot types.Slot, reveal string) *versioned.Block {
+	f.t.Helper()
+	response := f.serve(httptest.NewRequest("GET", fmt.Sprintf("/eth/v3/validator/blocks/%d?randao_reveal=%s", slot, reveal), nil))
+	var got any
+	if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil || response.Code != 200 {
+		f.t.Fatalf("slot %d: status %d, %.300s", slot, response.Code, response.Body)
+	}
+	if at(f.t, got, "version") != "fulu" || at(f.t, got, "execution_payload_blinded") != false {
+		f.t.Fatalf("slot %d: a block of %v, blinded %v", slot, at(f.t, got, "version"), at(f.t, got, "execution_payload_blinded"))
+	}
+	made := new(fulu.BlockContents)
+	f.read(got, "data", made)
+	block := &versioned.Block{Fulu: &fulu.SignedBeaconBlock{Message: *made.Block}}
+	f.keys.SignBlock(block, nil)
+	contents := &fulu.SignedBlockContents{SignedBlock: block.Fulu, KZGProofs: made.KZGProofs, Blobs: made.Blobs}
+	if len(made.Blobs) > 0 {
+		wrong := *contents
+		wrong.KZGProofs = slices.Clone(made.KZGProofs)
+		wrong.KZGProofs[1] = types.KZGProof(hexutil.MustDecode("0x97f1d3a73197d7942695638c4fa9ac0fc3688c4f9774b905a14e3a3f171bac586c55e83ff97a1aeffb3af00adb22c6bb"))
+		if code, _ := f.get("POST", "/eth/v2/beacon/blocks", toJSON(f.t, &wrong)); code != 400 {
+			f.t.Errorf("slot %d: status %d of a block with a wrong proof, want 400", slot, code)
+		}
+		wrong.KZGProofs, wrong.Blobs = nil, nil
+		if code, _ := f.get("POST", "/eth/v2/beacon/blocks", toJSON(f.t, &wrong)); code != 400 {
+			f.t.Errorf("slot %d: status %d of a block without its blobs, want 400", slot, code)
+		}
+	}
+	f.ask("POST", "/eth/v2/beacon/blocks", toJSON(f.t, contents))
 	if head := f.node.Summary().Head; head != f.hash(block.Message()) {
 		f.t.Fatalf("slot %d: head %x is not the new block", slot, head)
 	}
@@ -207,7 +253,11 @@ func (f *blsFixture) attest(slot types.Slot) {
 			f.t.Errorf("slot %d: an aggregate of %d votes, want %d", slot, got, len(members))
 		}
 		message.SelectionProof = f.keys.Sign(members[0].validator, numberRoot(uint64(slot)), [4]byte{5}, epoch)
-		aggregate.Signature = f.keys.Sign(members[0].validator, message, [4]byte{6}, epoch)
+		var toSign any = message
+		if f.config.ForkAt(epoch) == types.Fulu {
+			toSign = &fulu.NewSignedAggregateAndProof(aggregate).Message
+		}
+		aggregate.Signature = f.keys.Sign(members[0].validator, toSign, [4]byte{6}, epoch)
 		aggregates = append(aggregates, aggregate)
 	}
 	if code, _ := f.get("GET", aggregatePath(0, types.Root{1}), ""); code != 404 {
@@ -215,6 +265,15 @@ func (f *blsFixture) attest(slot types.Slot) {
 	}
 	f.submit("/eth/v2/validator/aggregate_and_proofs", aggregates)
 
+	if !f.unsigned[slot] {
+		f.syncCommittee(slot, data.BeaconBlockRoot)
+	}
+	if f.config.ForkAt(epoch) == types.Fulu {
+		if code, _ := f.get("GET", fmt.Sprintf("/eth/v1/validator/payload_attestation_data?slot=%d", slot), ""); code == 200 {
+			f.t.Errorf("slot %d: there is a payload to vote on", slot)
+		}
+		return
+	}
 	payload := new(izar.PayloadAttestationData)
 	f.read(f.ask("GET", fmt.Sprintf("/eth/v1/validator/payload_attestation_data?slot=%d", slot), ""), "data", payload)
 	var payloadVotes []any
@@ -224,9 +283,6 @@ func (f *blsFixture) attest(slot types.Slot) {
 		})
 	}
 	f.submit("/eth/v1/beacon/pool/payload_attestations", payloadVotes)
-	if !f.unsigned[slot] {
-		f.syncCommittee(slot, data.BeaconBlockRoot)
-	}
 }
 
 // syncCommittee has the sync committee sign a block, and one member of each part send the contribution.
@@ -429,6 +485,46 @@ func TestDutiesAcrossForks(t *testing.T) {
 	}
 }
 
+// Validators take a chain from Fulu to Gloas, over nothing but the API.
+func TestDutiesFromFulu(t *testing.T) {
+	const gloasEpoch = 2
+	f := newFuluFixture(t, gloasEpoch)
+	perEpoch := types.Slot(f.config.SlotsPerEpoch)
+	voters := testchain.Validators / int(perEpoch)
+	for slot := types.Slot(1); slot <= (gloasEpoch+1)*perEpoch; slot++ {
+		f.engine.SetBlobs(int(slot % 2))
+		block := f.propose(slot)
+		if slot > 1 {
+			body := f.body(block)
+			if a := body.Attestations; len(a) != 1 || transition.BitlistCount(a[0].AggregationBits) != voters {
+				t.Errorf("slot %d: %d attestations, want one of %d voters", slot, len(a), voters)
+			}
+			if bits := body.SyncAggregate.SyncCommitteeBits; slices.ContainsFunc(bits, func(b byte) bool { return b != 0xff }) {
+				t.Errorf("slot %d: sync committee bits %x", slot, bits)
+			}
+		}
+		f.attest(slot)
+		switch slot {
+		case 2:
+			f.refusals(slot)
+			if code, _ := f.get("GET", "/eth/v1/beacon/blob_sidecars/head", ""); code == 500 {
+				t.Error("the blobs of the head cannot be read")
+			}
+			for path, method := range map[string]string{"/eth/v4/validator/blocks/3": "POST", "/eth/v3/validator/blocks/16": "GET"} {
+				if code, _ := f.get(method, path+"?include_payload=true&randao_reveal=0x"+strings.Repeat("00", 96), ""); code != 400 {
+					t.Errorf("%s: status %d, want 400", path, code)
+				}
+			}
+		case gloasEpoch*perEpoch - 1:
+			// The payload votes of the next epoch have no voters yet.
+			if code, _ := f.get("POST", fmt.Sprintf("/eth/v1/validator/duties/ptc/%d", gloasEpoch), "[\"1\"]"); code != 400 {
+				t.Errorf("payload duties of the first epoch of Gloas: status %d, want 400", code)
+			}
+		}
+		f.clock.Advance(f.untilSlot(slot + 1))
+	}
+}
+
 // refusals sends messages that are not valid, but that can be read.
 func (f *blsFixture) refusals(slot types.Slot) {
 	f.t.Helper()
@@ -513,6 +609,9 @@ func TestVersionHeader(t *testing.T) {
 
 // body returns the body of a block from before Izar.
 func (f *blsFixture) body(block *versioned.Block) *heze.BeaconBlockBody {
+	if block.Fulu != nil {
+		return &block.Fulu.Message.Heze().Body
+	}
 	if block.Gloas != nil {
 		return &block.Gloas.Message.Heze().Body
 	}

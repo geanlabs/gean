@@ -15,6 +15,7 @@ import (
 	"github.com/geanlabs/gean/internal/chain"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/fulu"
 	"github.com/geanlabs/gean/internal/types/gloas"
 	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
@@ -265,11 +266,8 @@ func (a *api) prepareProposers(r *http.Request) (*answer, error) {
 	return &answer{}, nil
 }
 
-func (a *api) produceBlock(r *http.Request) (*answer, error) {
-	slot, err := number[types.Slot]("slot", r.PathValue("slot"))
-	if err != nil {
-		return nil, err
-	}
+// made has the node make the block that a request asks for.
+func (a *api) made(r *http.Request, slot types.Slot, terms chain.BidTerms) (*chain.Produced, error) {
 	query := r.URL.Query()
 	reveal, err := a.reveal(slot, query.Get("randao_reveal"))
 	if err != nil {
@@ -281,6 +279,50 @@ func (a *api) produceBlock(r *http.Request) (*answer, error) {
 			return nil, err
 		}
 	}
+	return a.Chain.Produce(r.Context(), slot, reveal, graffiti, terms)
+}
+
+// produceFulu returns a block with the payload in it, and the blobs of that. The node asks no builder for one.
+//
+// https://github.com/ethereum/beacon-APIs/blob/master/apis/validator/block.v3.yaml
+func (a *api) produceFulu(r *http.Request) (*answer, error) {
+	slot, err := a.slotToPropose(r, true)
+	if err != nil {
+		return nil, err
+	}
+	made, err := a.made(r, slot, chain.BidTerms{})
+	if err != nil {
+		return nil, err
+	}
+	out, err := a.container(&fulu.BlockContents{Block: &made.Block.Fulu.Message, KZGProofs: made.Blobs.Proofs, Blobs: made.Blobs.Blobs}, slot, nil)
+	if err != nil {
+		return nil, err
+	}
+	out.headers = map[string]string{
+		"Eth-Execution-Payload-Blinded": "false", "Eth-Execution-Payload-Value": made.Value.String(), "Eth-Consensus-Block-Value": "0",
+	}
+	out.meta = map[string]any{"execution_payload_blinded": false, "execution_payload_value": made.Value.String(), "consensus_block_value": "0"}
+	return out, nil
+}
+
+// slotToPropose returns the slot that a request wants a block of. It has to be of Fulu, or of a later fork.
+func (a *api) slotToPropose(r *http.Request, inFulu bool) (types.Slot, error) {
+	slot, err := number[types.Slot]("slot", r.PathValue("slot"))
+	if err != nil {
+		return 0, err
+	}
+	if fork := a.config.ForkAt(transition.ComputeEpochAtSlot(a.config, slot)); (fork == types.Fulu) != inFulu {
+		return 0, badRequest("slot %d is of %s, whose blocks another version of this endpoint makes", slot, fork)
+	}
+	return slot, nil
+}
+
+func (a *api) produceBlock(r *http.Request) (*answer, error) {
+	slot, err := a.slotToPropose(r, false)
+	if err != nil {
+		return nil, err
+	}
+	query := r.URL.Query()
 	withPayload, err := strconv.ParseBool(query.Get("include_payload"))
 	if err != nil {
 		return nil, badRequest("include_payload is not true or false")
@@ -289,7 +331,7 @@ func (a *api) produceBlock(r *http.Request) (*answer, error) {
 	if err != nil {
 		return nil, err
 	}
-	made, err := a.Chain.Produce(r.Context(), slot, reveal, graffiti, terms)
+	made, err := a.made(r, slot, terms)
 	if err != nil {
 		return nil, err
 	}

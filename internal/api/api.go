@@ -142,6 +142,7 @@ func Handler(o Options) http.Handler {
 		"POST /eth/v1/validator/contribution_and_proofs":                        a.synced(a.submitAll(kind{bls: of[heze.SignedContributionAndProof]()})),
 		"POST /eth/v1/validator/prepare_beacon_proposer":                        a.prepareProposers,
 		"POST /eth/v1/validator/liveness/{epoch}":                               a.synced(a.liveness),
+		"GET /eth/v3/validator/blocks/{slot}":                                   a.synced(a.produceFulu),
 		"POST /eth/v4/validator/blocks/{slot}":                                  a.synced(a.produceBlock),
 		"GET /eth/v1/validator/execution_payload_envelopes/{slot}/{block_root}": a.madeEnvelope,
 	} {

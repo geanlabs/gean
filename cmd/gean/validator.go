@@ -65,8 +65,8 @@ func parseValidator(name string, args []string, stderr io.Writer) (*validator.Co
 	flags.StringVar(&cfg.NetworkDir, "network", "", "`directory` with the network's config.yaml (required)")
 	flags.StringVar(&cfg.DataDir, "data-dir", "", "`directory` for what the keys have signed, which has to stay with them (required)")
 	beaconNodes := flags.String("beacon-nodes", "http://127.0.0.1:5052", "comma-separated `URLs` of the beacon nodes' APIs, the preferred first. The first of the fittest is used, and the next if it fails")
-	flags.StringVar(&cfg.KeysDir, "keys-dir", "", "`directory` with a keystore per key, at 0x<public key>/voting-keystore.json (required)")
-	flags.StringVar(&cfg.SecretsDir, "secrets-dir", "", "`directory` with the keystores' passwords, in files named 0x<public key> (required)")
+	flags.StringVar(&cfg.KeysDir, "keys-dir", "", "`directory` with a keystore per key that signs from Izar on, at 0x<public key>/voting-keystore.json. Without them nothing is signed from then on")
+	flags.StringVar(&cfg.SecretsDir, "secrets-dir", "", "`directory` with the keystores' passwords, in files named 0x<public key>")
 	flags.StringVar(&cfg.BLSKeysDir, "bls-keys-dir", "", "`directory` with the keystores of the BLS keys that sign before Izar, laid out as that of --keys-dir. Without them nothing is signed until then")
 	flags.StringVar(&cfg.BLSSecretsDir, "bls-secrets-dir", "", "`directory` with the BLS keystores' passwords, laid out as that of --secrets-dir")
 	flags.StringVar(&cfg.XMSSCache, "xmss-cache-url", "", "`file or URL` of the network's XMSS tree caches, as eth2-val-tools pq-keys writes them: a record per account of the keystores' paths")
@@ -109,8 +109,16 @@ func parseValidator(name string, args []string, stderr io.Writer) (*validator.Co
 		return nil, err
 	}
 	cfg.BeaconNodes = strings.Split(*beaconNodes, ",")
-	if err := checkFlags(flags, stderr, "network", "data-dir", "keys-dir", "secrets-dir", "fee-recipient"); err != nil {
+	if err := checkFlags(flags, stderr, "network", "data-dir", "fee-recipient"); err != nil {
 		return nil, err
+	}
+	if (cfg.KeysDir == "") != (cfg.SecretsDir == "") {
+		fmt.Fprintln(stderr, "--keys-dir and --secrets-dir need each other")
+		return nil, errUsage
+	}
+	if cfg.KeysDir == "" && cfg.BLSKeysDir == "" {
+		fmt.Fprintln(stderr, "there is nothing to sign with: --keys-dir, --bls-keys-dir or both are required")
+		return nil, errUsage
 	}
 	if (cfg.BLSKeysDir == "") != (cfg.BLSSecretsDir == "") {
 		fmt.Fprintln(stderr, "--bls-keys-dir and --bls-secrets-dir need each other")

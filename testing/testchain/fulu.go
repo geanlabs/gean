@@ -28,13 +28,19 @@ type FuluBlock struct {
 	Columns []*fulu.DataColumnSidecar
 }
 
+// FuluConfigYAML returns the config of a chain that NewFulu returns.
+func FuluConfigYAML(t testing.TB, gloasEpoch types.Epoch) []byte {
+	t.Helper()
+	const never = types.FarFutureEpoch
+	return bytes.Replace(BLSConfigYAML(t, never, never), []byte("\nGLOAS_FORK_EPOCH: 0\n"), fmt.Appendf(nil, "\nGLOAS_FORK_EPOCH: %d\n", gloasEpoch), 1)
+}
+
 // NewFulu returns a chain that has Gloas from an epoch on, and no later fork.
 func NewFulu(t testing.TB, gloasEpoch types.Epoch) *Fulu {
 	t.Helper()
 	const never = types.FarFutureEpoch
 	like := NewBLS(t, never, never)
-	config, err := types.ParseConfig(bytes.Replace(BLSConfigYAML(t, never, never), []byte("\nGLOAS_FORK_EPOCH: 0\n"),
-		fmt.Appendf(nil, "\nGLOAS_FORK_EPOCH: %d\n", gloasEpoch), 1))
+	config, err := types.ParseConfig(FuluConfigYAML(t, gloasEpoch))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -359,9 +359,18 @@ func (r *Rules) processor(s *versioned.State, b *versioned.Block) (*heze.BlockPr
 
 // ForProposal returns a state to choose a block's contents by, given the parent's post state advanced to the block's
 // slot, and the withdrawals that the block's payload has to have. The requests are of the parent's payload, or nil if the
-// block does not build on it. The state is a copy, and as Heze has it if it is of Gloas.
+// block does not build on it. The state is a copy, and as Heze has it if it is of Fulu or Gloas.
 func (r *Rules) ForProposal(before *versioned.State, requests *izartypes.ExecutionRequests, v Verifiers) (*versioned.State, []izartypes.Withdrawal, error) {
 	s := copyState(before)
+	if s.Fulu != nil {
+		s = &versioned.State{Heze: s.Fulu.Heze()}
+		p, err := heze.NewBlockProcessor(r.config, &r.committees, s.Heze, v.BLS)
+		if err != nil {
+			return nil, nil, err
+		}
+		withdrawals, err := p.Withdraw()
+		return s, withdrawals, err
+	}
 	if s.Gloas != nil {
 		s = &versioned.State{Heze: s.Gloas.Heze()}
 	}
@@ -425,6 +434,9 @@ func (r *Rules) Committees(s *versioned.State, slot types.Slot) ([][]types.Valid
 
 // PTC returns the payload timeliness committee of a slot in the state's epoch, the one before or the next, or false.
 func (r *Rules) PTC(s *versioned.State, slot types.Slot) ([]types.ValidatorIndex, bool) {
+	if s.Fulu != nil {
+		return nil, false
+	}
 	if s.Izar != nil {
 		return izar.PTC(r.config, s.Izar, slot)
 	}

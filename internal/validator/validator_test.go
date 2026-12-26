@@ -512,3 +512,110 @@ func TestRefused(t *testing.T) {
 		}
 	}
 }
+
+// The validators of a chain that starts in Fulu take it to Gloas, and it finalizes there.
+func TestValidatorsFromFulu(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs for half a minute")
+	}
+	const gloasEpoch = 2
+	dir := t.TempDir()
+	cfg := Config{
+		NetworkDir: dir, DataDir: filepath.Join(dir, "data"), BLSKeysDir: filepath.Join(dir, "bls-keys"), BLSSecretsDir: filepath.Join(dir, "bls-secrets"),
+		NewKeys: true, FeeRecipient: types.ExecutionAddress{5}, GasLimit: 50_000_000,
+	}
+	blocks := testchain.NewFulu(t, gloasEpoch)
+	for i := range testchain.Validators {
+		testkeys.WriteBLS(t, cfg.BLSKeysDir, cfg.BLSSecretsDir, blocks.Secret(i))
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), testchain.FuluConfigYAML(t, gloasEpoch), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := da.LoadSetup(); err != nil {
+		t.Fatal(err)
+	}
+	c := blocks.Config
+	perEpoch := types.Slot(c.SlotsPerEpoch)
+	start := clock.FromUnixMilli(blocks.State.GenesisTime()*1000 - 4*c.SlotDurationMs)
+	cfg.Clock = fastClock{start: start, began: time.Now(), speed: time.Duration(c.SlotDurationMs / 750)}
+	ctx, cancel := context.WithCancel(t.Context())
+	engine := testchain.NewEngine(c)
+	engine.SetBlobs(1)
+	n, st, gossip, handler := startNode(ctx, t, c, blocks.Genesis, blocks.State, engine, cfg.Clock, nil)
+	stopped := make(chan struct{})
+	go func() { defer close(stopped); n.Run() }()
+	defer func() { cancel(); <-stopped }()
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	cfg.BeaconNodes = []string{server.URL}
+	events, unsubscribe := n.Subscribe()
+	defer unsubscribe()
+	client, stopClient := context.WithCancel(ctx)
+	defer stopClient()
+	done := make(chan error, 1)
+	go func() { done <- Run(client, cfg) }()
+
+	timeout := time.After(100 * time.Second)
+	imported := map[types.Slot]*versioned.Block{}
+	for finalized := types.Epoch(0); finalized <= gloasEpoch; {
+		select {
+		case err := <-done:
+			t.Fatalf("the client ended: %v", err)
+		case <-timeout:
+			t.Fatalf("no finality after epoch %d: chain %+v", finalized, n.Summary())
+		case event := <-events:
+			switch e := event.(type) {
+			case chain.BlockEvent:
+				block, err := st.Block(e.Root)
+				if err != nil || block == nil {
+					t.Fatalf("block of slot %d: %v", e.Slot, err)
+				}
+				imported[e.Slot] = block
+				if err := gossip.Update(types.Epoch(e.Slot/perEpoch), nil); err != nil {
+					t.Fatal(err)
+				}
+			case chain.FinalizedEvent:
+				finalized = e.Epoch
+			}
+		}
+	}
+	signers, voters, slots, payloadVotes := 0, 0, 0, 0
+	for slot := types.Slot(2); slot < (gloasEpoch+1)*perEpoch; slot++ {
+		block := imported[slot]
+		if block == nil {
+			continue
+		}
+		slots++
+		var sync *hezetypes.SyncAggregate
+		if block.Fulu != nil {
+			sync = &block.Fulu.Message.Body.SyncAggregate
+			if payload := &block.Fulu.Message.Body.ExecutionPayload; payload.FeeRecipient != cfg.FeeRecipient {
+				t.Errorf("slot %d: the payload pays %x", slot, payload.FeeRecipient)
+			}
+		} else {
+			sync = &block.Gloas.Message.Body.SyncAggregate
+			payloadVotes += len(block.Gloas.Message.Body.PayloadAttestations)
+		}
+		for _, b := range sync.SyncCommitteeBits {
+			signers += bits.OnesCount8(b)
+		}
+		for _, a := range block.Attestations() {
+			voters += transition.BitlistCount(a.BLS.AggregationBits)
+		}
+	}
+	// A slow machine may miss some.
+	if slots < int((gloasEpoch+1)*perEpoch-2)*3/4 || signers < slots*int(c.SyncCommitteeSize)*3/4 || voters < slots*testchain.Validators/int(perEpoch)*3/4 {
+		t.Errorf("%d blocks with %d signatures of sync committees and %d votes", slots, signers, voters)
+	}
+	// Those for the first slot of Gloas are in the second.
+	if block := imported[gloasEpoch*perEpoch+1]; payloadVotes == 0 || block != nil && len(block.Gloas.Message.Body.PayloadAttestations) == 0 {
+		t.Errorf("%d payload votes, and maybe none for the first slot of Gloas", payloadVotes)
+	}
+	if first := imported[gloasEpoch*perEpoch]; first == nil || first.Gloas == nil {
+		t.Error("the first slot of Gloas has no block")
+	}
+	stopClient()
+	if err := <-done; err != nil {
+		t.Errorf("the client ended: %v", err)
+	}
+}

@@ -81,10 +81,10 @@ func (e *testEngine) ForkchoiceUpdated(ctx context.Context, state execution.Fork
 	return status, id, err
 }
 
-func (e *testEngine) GetPayload(ctx context.Context, id execution.PayloadID) (*execution.BuiltPayload, error) {
+func (e *testEngine) GetPayload(ctx context.Context, id execution.PayloadID, slot types.Slot) (*execution.BuiltPayload, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	built, err := e.Engine.GetPayload(ctx, id)
+	built, err := e.Engine.GetPayload(ctx, id, slot)
 	if err == nil && e.corrupt {
 		built.Payload.GasUsed++
 	}

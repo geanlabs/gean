@@ -36,7 +36,8 @@ type Config struct {
 	// DataDir is where the signing history is, which has to stay with the keys.
 	DataDir string
 	// BeaconNodes has the URLs of the Beacon APIs to use, the preferred first.
-	BeaconNodes         []string
+	BeaconNodes []string
+	// KeysDir and SecretsDir have the keys that sign from Izar on, or are empty.
 	KeysDir, SecretsDir string
 	// BLSKeysDir and BLSSecretsDir have the keys that sign before Izar, or are empty.
 	BLSKeysDir, BLSSecretsDir string
@@ -149,12 +150,16 @@ func Run(ctx context.Context, cfg Config) (err error) {
 		defer servers[0].Shutdown()
 	}
 	logger.Info(logger.Validator, "loading the keys, which takes a while the first time")
-	loaded, err := keys.Load(ctx, keys.Options{
-		KeysDir: cfg.KeysDir, SecretsDir: cfg.SecretsDir, CacheDir: filepath.Join(cfg.DataDir, "trees"),
-		XMSSCache: cfg.XMSSCache, VRFCache: cfg.VRFCache, Leaves: cfg.Leaves, Slots: cfg.Slots,
-	})
-	if err != nil {
-		return err
+	var loaded []*keys.Key
+	if cfg.KeysDir != "" {
+		if loaded, err = keys.Load(ctx, keys.Options{
+			KeysDir: cfg.KeysDir, SecretsDir: cfg.SecretsDir, CacheDir: filepath.Join(cfg.DataDir, "trees"),
+			XMSSCache: cfg.XMSSCache, VRFCache: cfg.VRFCache, Leaves: cfg.Leaves, Slots: cfg.Slots,
+		}); err != nil {
+			return err
+		}
+	} else if c.config.ForkEpoch(types.Izar) != types.FarFutureEpoch {
+		logger.Warn(logger.Validator, "without keys for Izar, nothing is signed from epoch %d on", c.config.ForkEpoch(types.Izar))
 	}
 	defer func() {
 		for _, key := range loaded {
@@ -302,7 +307,7 @@ func (c *client) run(ctx context.Context) error {
 	})
 	for slot := next; c.sleepUntil(ctx, c.startOf(slot)); slot = max(slot, c.currentSlot()) + 1 {
 		// Some nodes have no duties of a new fork before it starts.
-		if c.duties(c.epoch(slot)) == nil {
+		if d := c.duties(c.epoch(slot)); d == nil || d.payload == nil && c.config.ForkAt(c.epoch(slot)) != types.Fulu {
 			refresh(slot)
 		}
 		select {
@@ -358,6 +363,9 @@ func (c *client) propose(ctx context.Context, slot types.Slot) error {
 	}
 	c.metrics.signed.WithLabelValues("block").Inc()
 	logger.Info(logger.Validator, "validator %d proposed block %x of slot %d", proposer, root, slot)
+	if made.block.Fulu != nil {
+		return nil // The payload is in it.
+	}
 	if made.block.Bid().BuilderIndex != transition.BuilderIndexSelfBuild {
 		return nil // The builder reveals the payload.
 	}
@@ -448,7 +456,9 @@ func (c *client) attest(ctx context.Context, slot types.Slot) error {
 	if duties == nil || len(duties.attesters[slot]) == 0 {
 		return nil
 	}
-	wait := func(n *beaconNode) { c.await(ctx, n, "head", slot, c.dueAt(slot, c.config.AttestationDueBPSGloas)) }
+	wait := func(n *beaconNode) {
+		c.await(ctx, n, "head", slot, c.dueAt(slot, c.config.DeadlinesAt(epoch).Attestation))
+	}
 	data, err := ask(ctx, c.nodes, query{toSign: true, wait: wait}, func(ctx context.Context, n *beaconNode) (*izar.AttestationData, error) {
 		data := new(izar.AttestationData)
 		if _, err := n.container(ctx, "GET", fmt.Sprintf("/eth/v1/validator/attestation_data?committee_index=0&slot=%d", slot), data); err != nil {

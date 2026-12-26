@@ -20,7 +20,8 @@ import (
 type epochDuties struct {
 	proposers map[types.Slot]types.ValidatorIndex
 	attesters map[types.Slot][]duty
-	payload   map[types.Slot][]types.ValidatorIndex
+	// payload is nil in Fulu, and as long as it is not known.
+	payload map[types.Slot][]types.ValidatorIndex
 	// sync has the members of the sync committee, which there is until Izar.
 	sync []syncDuty
 	// dependentRoot is the block that settled the proposers.
@@ -201,7 +202,7 @@ func (c *client) fetch(ctx context.Context, epoch types.Epoch, indices []string)
 
 func (c *client) fetchFrom(ctx context.Context, n *beaconNode, epoch types.Epoch, indices []string) (*epochDuties, error) {
 	d := &epochDuties{
-		proposers: map[types.Slot]types.ValidatorIndex{}, attesters: map[types.Slot][]duty{}, payload: map[types.Slot][]types.ValidatorIndex{},
+		proposers: map[types.Slot]types.ValidatorIndex{}, attesters: map[types.Slot][]duty{},
 	}
 	proposers, root, err := n.duties(ctx, "v2/validator/duties/proposer", epoch, nil)
 	if err != nil {
@@ -211,9 +212,13 @@ func (c *client) fetchFrom(ctx context.Context, n *beaconNode, epoch types.Epoch
 	if err != nil {
 		return nil, err
 	}
-	payload, payloadRoot, err := n.duties(ctx, "v1/validator/duties/ptc", epoch, indices)
-	if err != nil {
-		return nil, err
+	var payload []duty
+	payloadRoot := root
+	if c.hasPayloadDuties(epoch) {
+		if payload, payloadRoot, err = n.duties(ctx, "v1/validator/duties/ptc", epoch, indices); err != nil {
+			return nil, err
+		}
+		d.payload = map[types.Slot][]types.ValidatorIndex{}
 	}
 	if attesterRoot != root || payloadRoot != root {
 		return nil, errors.New("the head changed between the answers")
@@ -249,6 +254,12 @@ func (c *client) fetchFrom(ctx context.Context, n *beaconNode, epoch types.Epoch
 	return d, nil
 }
 
+// hasPayloadDuties reports whether an epoch's payload votes have voters that are known. Fulu has none, and those of the
+// first epoch after it are chosen when that starts.
+func (c *client) hasPayloadDuties(epoch types.Epoch) bool {
+	return c.config.ForkAt(epoch) != types.Fulu && c.config.ForkAt(c.epoch(c.currentSlot())) != types.Fulu
+}
+
 // preference is what one message of preferences is for.
 type preference struct {
 	slot          types.Slot
@@ -275,7 +286,7 @@ func (c *client) sendPreferences(ctx context.Context, slot types.Slot) error {
 		duties, fork := c.duties(e), c.config.ForkAt(e)
 		// Nobody takes them before the proposers are settled, which matters before genesis. Those of the epoch in which a
 		// chain gets to Izar are settled only at its start, and send none.
-		if duties == nil || c.Clock.Now().Before(c.startOf(transition.ComputeShufflingLookaheadStartSlot(c.config, e))) ||
+		if duties == nil || fork == types.Fulu || c.Clock.Now().Before(c.startOf(transition.ComputeShufflingLookaheadStartSlot(c.config, e))) ||
 			e > 0 && e == c.config.ForkEpoch(types.Izar) {
 			continue
 		}

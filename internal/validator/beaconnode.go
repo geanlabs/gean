@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/fulu"
 	"github.com/geanlabs/gean/internal/types/gloas"
 	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
@@ -383,6 +384,9 @@ type contents struct {
 // produceBlock has the node make a block, for a randao reveal in hex. It comes with its payload, unless a builder reveals
 // that. Not every node hands out the payload on its own afterwards.
 func (b *beaconNode) produceBlock(ctx context.Context, fork types.Fork, slot types.Slot, reveal string, graffiti [32]byte, bids BidTerms) (*contents, error) {
+	if fork == types.Fulu {
+		return b.produceFulu(ctx, slot, reveal, graffiti)
+	}
 	path := fmt.Sprintf("/eth/v4/validator/blocks/%d?include_payload=true&graffiti=0x%x&randao_reveal=%s", slot, graffiti, reveal)
 	config := fmt.Sprintf(`{"min_bid":"%d","builder_boost_factor":"%d","builders":[]}`, bids.Min, bids.Boost)
 	headers := map[string]string{"Accept": containers, "Eth-Consensus-Version": fork.String()}
@@ -422,9 +426,30 @@ func (b *beaconNode) produceBlock(ctx context.Context, fork types.Fork, slot typ
 	return made, err
 }
 
+// produceFulu is produceBlock for a block that has its payload in it. The node is not to ask a builder for that.
+func (b *beaconNode) produceFulu(ctx context.Context, slot types.Slot, reveal string, graffiti [32]byte) (*contents, error) {
+	path := fmt.Sprintf("/eth/v3/validator/blocks/%d?graffiti=0x%x&randao_reveal=%s&builder_boost_factor=0", slot, graffiti, reveal)
+	response, data, err := b.call(ctx, "GET", path, map[string]string{"Accept": containers}, nil)
+	if err != nil {
+		return nil, err
+	}
+	version, blinded := response.Header.Get("Eth-Consensus-Version"), response.Header.Get("Eth-Execution-Payload-Blinded")
+	if version != types.Fulu.String() || blinded == "true" {
+		return nil, fmt.Errorf("the node made a block of %q, blinded %q", version, blinded)
+	}
+	in := &fulu.BlockContents{Block: new(fulu.BeaconBlock)}
+	if err := b.decode(response, data, in); err != nil {
+		return nil, err
+	}
+	block := &versioned.Block{Fulu: &fulu.SignedBeaconBlock{Message: *in.Block}}
+	return &contents{node: b, block: block, proofs: in.KZGProofs, blobs: in.Blobs}, nil
+}
+
 // reveal returns the randao reveal of the block in hex.
 func (c *contents) reveal() string {
 	switch {
+	case c.block.Fulu != nil:
+		return hexString(c.block.Fulu.Message.Body.RandaoReveal[:])
 	case c.block.Gloas != nil:
 		return hexString(c.block.Gloas.Message.Body.RandaoReveal[:])
 	case c.block.Heze != nil:
@@ -443,9 +468,12 @@ func proofString(proof *izar.VRFProof) string {
 	return digits.String()
 }
 
-// signed returns the block with its signature.
+// signed returns the block with its signature, and in Fulu with the blobs of its payload.
 func (c *contents) signed(s signature) any {
 	switch {
+	case c.block.Fulu != nil:
+		c.block.Fulu.Signature = s.bls
+		return &fulu.SignedBlockContents{SignedBlock: c.block.Fulu, KZGProofs: c.proofs, Blobs: c.blobs}
 	case c.block.Gloas != nil:
 		c.block.Gloas.Signature = s.bls
 	case c.block.Heze != nil:

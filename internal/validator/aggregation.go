@@ -10,6 +10,7 @@ import (
 
 	"github.com/geanlabs/gean/internal/transition/heze"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/fulu"
 	hezetypes "github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
 )
@@ -94,7 +95,7 @@ func (c *client) aggregate(ctx context.Context, slot types.Slot, data *izar.Atte
 	if fork == types.Izar || len(attesters) == 0 {
 		return nil
 	}
-	if !c.sleepUntil(ctx, c.dueAt(slot, c.config.AggregateDueBPSGloas)) {
+	if !c.sleepUntil(ctx, c.dueAt(slot, c.config.DeadlinesAt(c.epoch(slot)).Aggregate)) {
 		return ctx.Err()
 	}
 	root, err := c.config.SSZ().HashTreeRoot(data)
@@ -128,7 +129,11 @@ func (c *client) aggregate(ctx context.Context, slot types.Slot, data *izar.Atte
 		message := &hezetypes.SignedAggregateAndProof{Message: hezetypes.AggregateAndProof{
 			AggregatorIndex: one.Validator, Aggregate: *aggregate, SelectionProof: proofs[one],
 		}}
-		signed, requests = append(signed, message), append(requests, request{one.Validator, &message.Message})
+		var toSign any = &message.Message
+		if fork == types.Fulu {
+			toSign = &fulu.NewSignedAggregateAndProof(message).Message
+		}
+		signed, requests = append(signed, message), append(requests, request{one.Validator, toSign})
 	}
 	var messages []any
 	for i, result := range c.sign(fork, requests...) {
@@ -153,7 +158,9 @@ func (c *client) signHead(ctx context.Context, slot types.Slot) error {
 	if duties == nil || len(duties.sync) == 0 {
 		return nil
 	}
-	wait := func(n *beaconNode) { c.await(ctx, n, "head", slot, c.dueAt(slot, c.config.SyncMessageDueBPSGloas)) }
+	wait := func(n *beaconNode) {
+		c.await(ctx, n, "head", slot, c.dueAt(slot, c.config.DeadlinesAt(c.epoch(slot)).SyncMessage))
+	}
 	head, err := ask(ctx, c.nodes, query{toSign: true, wait: wait}, func(ctx context.Context, n *beaconNode) (types.Root, error) { return n.head(ctx) })
 	if err != nil {
 		return err
@@ -212,7 +219,7 @@ func (c *client) contribute(ctx context.Context, slot types.Slot, head types.Roo
 	if len(chosen) == 0 {
 		return errors.Join(errs...)
 	}
-	if !c.sleepUntil(ctx, c.dueAt(slot, c.config.ContributionDueBPSGloas)) {
+	if !c.sleepUntil(ctx, c.dueAt(slot, c.config.DeadlinesAt(c.epoch(slot)).Contribution)) {
 		return ctx.Err()
 	}
 	contributions := map[uint64]*hezetypes.SyncCommitteeContribution{}

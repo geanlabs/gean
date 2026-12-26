@@ -1,6 +1,7 @@
 package chain
 
 import (
+	"errors"
 	"slices"
 	"testing"
 
@@ -8,13 +9,14 @@ import (
 	"github.com/geanlabs/gean/internal/transition"
 	"github.com/geanlabs/gean/internal/transition/heze"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/fulu"
 	hezetypes "github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
 	"github.com/geanlabs/gean/internal/types/versioned"
 	"github.com/geanlabs/gean/testing/testchain"
 )
 
-// blsNode is a node whose validators do all of their duties, from Gloas on.
+// blsNode is a node whose validators do all of their duties.
 type blsNode struct {
 	*testNode
 	keys   *testchain.BLS
@@ -69,7 +71,11 @@ func (n *blsNode) attest(slot types.Slot) {
 		n.t.Fatal(err)
 	}
 	payload, err := n.PayloadAttestationData(n.t.Context(), slot)
-	if err != nil || payload == nil {
+	if n.Config.ForkAt(epoch) == types.Fulu {
+		if !errors.Is(err, ErrNoDuty) || data.Index != 0 {
+			n.t.Errorf("slot %d: a payload vote %v, %v, and index %d", slot, payload, err, data.Index)
+		}
+	} else if err != nil || payload == nil {
 		n.t.Fatalf("slot %d: payload vote %v, %v", slot, payload, err)
 	}
 	_, s, err := n.DutyState(n.t.Context(), epoch)
@@ -120,12 +126,20 @@ func (n *blsNode) blsMessages(s *hezetypes.BeaconState, data *izar.AttestationDa
 		if err != nil {
 			n.t.Fatal(err)
 		}
-		messages = append(messages, &hezetypes.SignedAggregateAndProof{Message: hezetypes.AggregateAndProof{Aggregate: *aggregate}})
+		signed := &hezetypes.SignedAggregateAndProof{Message: hezetypes.AggregateAndProof{Aggregate: *aggregate}}
+		if n.Config.ForkAt(epoch) == types.Fulu {
+			messages = append(messages, fulu.NewSignedAggregateAndProof(signed))
+		} else {
+			messages = append(messages, signed)
+		}
 		for _, vote := range votes[half:] {
 			messages = append(messages, vote)
 		}
 	}
-	members, _ := heze.PTC(n.Config, s, slot)
+	var members []types.ValidatorIndex
+	if n.Config.ForkAt(epoch) != types.Fulu {
+		members, _ = heze.PTC(n.Config, s, slot)
+	}
 	for _, member := range members {
 		messages = append(messages, &hezetypes.PayloadAttestationMessage{
 			ValidatorIndex: member, Data: *payload, Signature: n.keys.Sign(member, payload, [4]byte{0x0c}, epoch),
@@ -171,7 +185,7 @@ func TestProduceAcrossForks(t *testing.T) {
 			t.Fatalf("slot %d: head %x, want the new block %x", slot, head, p.Root)
 		}
 		if slot > 1 {
-			checkOperations(t, slot, p.Block, voters)
+			checkOperations(t, slot, p.Block, voters, 1)
 		}
 		n.attest(slot)
 		n.nextSlot()
@@ -189,10 +203,12 @@ func TestProduceAcrossForks(t *testing.T) {
 }
 
 // checkOperations checks that a block has all that the validators did in the slot before.
-func checkOperations(t *testing.T, slot types.Slot, block *versioned.Block, voters int) {
+func checkOperations(t *testing.T, slot types.Slot, block *versioned.Block, voters, payloadVotes int) {
 	t.Helper()
 	var body *hezetypes.BeaconBlockBody
 	switch {
+	case block.Fulu != nil:
+		body = &block.Fulu.Message.Heze().Body
 	case block.Gloas != nil:
 		body = &block.Gloas.Message.Heze().Body
 	case block.Heze != nil:
@@ -203,13 +219,68 @@ func checkOperations(t *testing.T, slot types.Slot, block *versioned.Block, vote
 	if a := body.Attestations; len(a) != 1 || a[0].Data.Slot != slot-1 || transition.BitlistCount(a[0].AggregationBits) != voters {
 		t.Errorf("slot %d: %d attestations, want one of %d voters", slot, len(a), voters)
 	}
-	if len(body.PayloadAttestations) != 1 {
-		t.Errorf("slot %d: %d payload attestations, want one", slot, len(body.PayloadAttestations))
+	if len(body.PayloadAttestations) != payloadVotes {
+		t.Errorf("slot %d: %d payload attestations, want %d", slot, len(body.PayloadAttestations), payloadVotes)
 	}
 	for _, b := range body.SyncAggregate.SyncCommitteeBits {
 		if b != 0xff {
 			t.Errorf("slot %d: sync committee bits %x", slot, body.SyncAggregate.SyncCommitteeBits)
 			break
 		}
+	}
+}
+
+// The validators of one node take a chain from Fulu to Gloas, with blobs and withdrawals.
+func TestProduceFromFulu(t *testing.T) {
+	const gloasEpoch = 2
+	f := testchain.NewFulu(t, gloasEpoch)
+	engine := testchain.NewEngine(f.Config)
+	engine.SetBlobs(1)
+	n := &blsNode{newNodeOn(t, f.Config, f.Genesis, f.State, 1, engine, testchain.AnySignature), f.BLS, engine}
+	recipient := types.ExecutionAddress{7}
+	for i := range testchain.Validators {
+		n.Prefer(map[types.ValidatorIndex]PayloadPreference{types.ValidatorIndex(i): {FeeRecipient: recipient}}) //nolint:gosec // It is an index.
+	}
+	perEpoch := types.Slot(n.Config.SlotsPerEpoch)
+	voters := testchain.Validators / int(perEpoch)
+	var parentHash types.Hash32
+	for slot := types.Slot(1); slot <= 5*perEpoch; slot++ {
+		p := n.propose(slot)
+		inFulu := slot < gloasEpoch*perEpoch
+		if (p.Block.Fulu != nil) != inFulu || (p.Envelope == nil) != inFulu {
+			t.Fatalf("slot %d: block of %s, envelope %v", slot, p.Block.Fork(), p.Envelope)
+		}
+		if head := n.Status().HeadRoot; head != p.Root {
+			t.Fatalf("slot %d: head %x, want the new block %x", slot, head, p.Root)
+		}
+		var payload *izar.ExecutionPayload
+		if inFulu {
+			payload = &p.Block.Fulu.Message.NewPayloadRequest(nil).ExecutionPayload
+			if got := p.Block.Fulu.Message.Body.BlobKZGCommitments; len(got) != 1 {
+				t.Errorf("slot %d: %d commitments", slot, len(got))
+			}
+		} else {
+			payload = &p.Envelope.Message().Payload
+		}
+		if slot > 1 && payload.ParentHash != parentHash || payload.FeeRecipient != recipient {
+			t.Errorf("slot %d: payload on %x for %x, want on %x", slot, payload.ParentHash, payload.FeeRecipient, parentHash)
+		}
+		parentHash = payload.BlockHash
+		// What validators earn is withdrawn, also in the first payload of Gloas.
+		if len(payload.Withdrawals) == 0 && (slot == gloasEpoch*perEpoch || slot == gloasEpoch*perEpoch-1) {
+			t.Errorf("slot %d: no withdrawals", slot)
+		}
+		if slot > 1 {
+			payloadVotes := 1
+			if slot <= gloasEpoch*perEpoch {
+				payloadVotes = 0
+			}
+			checkOperations(t, slot, p.Block, voters, payloadVotes)
+		}
+		n.attest(slot)
+		n.nextSlot()
+	}
+	if got := n.Summary().Finalized.Epoch; got < 3 {
+		t.Errorf("epoch %d is finalized", got)
 	}
 }

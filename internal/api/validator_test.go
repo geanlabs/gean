@@ -217,6 +217,12 @@ func (f *fixture) postBody(path, media, body string) *httptest.ResponseRecorder 
 	f.t.Helper()
 	request := httptest.NewRequest("POST", path, strings.NewReader(body))
 	request.Header.Set("Content-Type", media)
+	return f.serve(request)
+}
+
+// serve answers a request that takes the time of the fake clock.
+func (f *fixture) serve(request *http.Request) *httptest.ResponseRecorder {
+	f.t.Helper()
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		response := httptest.NewRecorder()
