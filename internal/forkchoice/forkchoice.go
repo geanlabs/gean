@@ -135,7 +135,9 @@ type PostState struct {
 type Voter struct {
 	Index   types.ValidatorIndex
 	Balance types.Gwei
-	// Counts is whether its votes count: it is not slashed, and active before Izar.
+	// Active is whether it is active, as all of the core are.
+	Active bool
+	// Counts is whether its votes count: it is active, and not slashed.
 	Counts bool
 }
 
@@ -389,6 +391,12 @@ func (s *Store) ancestor(i int, status PayloadStatus, slot types.Slot) (int, Pay
 		i, status = s.blocks[i].parent, s.blocks[i].parentStatus
 	}
 	return i, status
+}
+
+// descends reports whether block i is block of, or has it in its chain.
+func (s *Store) descends(i, of int) bool {
+	at, _ := s.ancestor(i, Pending, s.blocks[of].slot)
+	return at == of
 }
 
 // checkpointBlock returns the block of i's chain at the start of epoch.
@@ -836,9 +844,9 @@ type weights [][3]types.Gwei
 // attestationScores adds up the votes for every node.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/fork-choice.md#modified-get_attestation_score
-func (s *Store) attestationScores() weights {
+func (s *Store) attestationScores(voters []Voter) weights {
 	w := make(weights, len(s.blocks))
-	for _, v := range s.voters {
+	for _, v := range voters {
 		if !v.Counts || uint64(v.Index) >= uint64(len(s.messages)) {
 			continue
 		}
@@ -919,7 +927,11 @@ func (s *Store) shouldApplyProposerBoost(w weights, boosted int) bool {
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/fork-choice.md#modified-calculate_committee_fraction
 func (s *Store) committeeFraction(percent uint64) types.Gwei {
-	return s.votersTotal / types.Gwei(s.config.SlotsPerEpoch) * types.Gwei(percent) / 100
+	return s.fractionOf(s.votersTotal, percent)
+}
+
+func (s *Store) fractionOf(total types.Gwei, percent uint64) types.Gwei {
+	return total / types.Gwei(s.config.SlotsPerEpoch) * types.Gwei(percent) / 100
 }
 
 // isHeadWeak takes the attestation scores, without proposer boost.
@@ -937,13 +949,18 @@ func (s *Store) isHeadWeak(w weights, i int) bool {
 
 // voterBalance returns the balance of a validator, or 0 if it is not among the voters.
 func (s *Store) voterBalance(index types.ValidatorIndex) types.Gwei {
-	at, ok := slices.BinarySearchFunc(s.voters, index, func(v Voter, index types.ValidatorIndex) int {
+	v, _ := findVoter(s.voters, index)
+	return v.Balance
+}
+
+func findVoter(voters []Voter, index types.ValidatorIndex) (Voter, bool) {
+	at, ok := slices.BinarySearchFunc(voters, index, func(v Voter, index types.ValidatorIndex) int {
 		return cmp.Compare(v.Index, index)
 	})
 	if !ok {
-		return 0
+		return Voter{}, false
 	}
-	return s.voters[at].Balance
+	return voters[at], true
 }
 
 // viable returns, by index and status, the nodes that lead to a leaf whose checkpoints agree with
@@ -993,12 +1010,18 @@ func (s *Store) onFinalized() []bool {
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fork-choice.md#filter_node_tree
 func (s *Store) currentVotingSource(i int) bool {
-	b, epoch := &s.blocks[i], s.currentEpoch()
-	source := b.justified
-	if epoch > transition.ComputeEpochAtSlot(s.config, b.slot) {
-		source = b.unrealized
-	}
+	source, epoch := s.votingSource(i), s.currentEpoch()
 	return s.justified.Epoch == 0 || source.Epoch == s.justified.Epoch || source.Epoch+2 >= epoch
+}
+
+// votingSource returns what votes for block i have as their source.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fork-choice.md#get_voting_source
+func (s *Store) votingSource(i int) izar.Checkpoint {
+	if b := &s.blocks[i]; s.currentEpoch() <= transition.ComputeEpochAtSlot(s.config, b.slot) {
+		return b.justified
+	}
+	return s.blocks[i].unrealized
 }
 
 // Head returns the head of the chain.
@@ -1021,7 +1044,7 @@ func (s *Store) computeHead() Node {
 	if !viable[at][Pending] {
 		return Node{Root: s.justified.Root, Status: Empty}
 	}
-	w := s.attestationScores()
+	w := s.attestationScores(s.voters)
 	s.addProposerBoost(w)
 
 	// bestChild holds the heaviest viable block built on each empty and full node.
@@ -1137,7 +1160,7 @@ func (s *Store) ProposerHead(head Node, slot types.Slot) Node {
 	}
 	b := &s.blocks[i]
 	parent := &s.blocks[b.parent]
-	w := s.attestationScores()
+	w := s.attestationScores(s.voters)
 	if b.slot+1 != slot || !s.isHeadWeak(w, i) {
 		return head
 	}
@@ -1180,7 +1203,7 @@ func (s *Store) ViableLeaves() []Leaf {
 	if !ok {
 		return nil
 	}
-	viable, w := s.viable(), s.attestationScores()
+	viable, w := s.viable(), s.attestationScores(s.voters)
 	s.addProposerBoost(w)
 	hasChild := make([][2]bool, len(s.blocks))
 	for i := range s.blocks {
@@ -1228,7 +1251,7 @@ type TreeNode struct {
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-get_node_children
 func (s *Store) Tree() []TreeNode {
-	w := s.attestationScores()
+	w := s.attestationScores(s.voters)
 	s.addProposerBoost(w)
 	var nodes []TreeNode
 	for i := range s.blocks {

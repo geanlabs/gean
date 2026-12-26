@@ -72,6 +72,7 @@ var supported = registry{
 			"finality":                           blocks,
 			"random":                             blocks,
 			"fork_choice":                        forkChoice,
+			"fast_confirmation":                  forkChoice,
 			"rewards": rewards(func(c *types.Config, s *gloastypes.BeaconState, flag int) (rewards, penalties []types.Gwei, err error) {
 				return heze.GetFlagIndexDeltas(c, s.Heze(), flag)
 			}, func(c *types.Config, s *gloastypes.BeaconState) (rewards, penalties []types.Gwei, err error) {
@@ -125,6 +126,7 @@ var supported = registry{
 			"finality":                                     blocks,
 			"random":                                       blocks,
 			"fork_choice":                                  forkChoice,
+			"fast_confirmation":                            forkChoice,
 			"rewards":                                      rewards(heze.GetFlagIndexDeltas, heze.GetInactivityPenaltyDeltas),
 		},
 		"izar": {
@@ -165,6 +167,7 @@ var supported = registry{
 			"sanity/blocks":                                blocks,
 			"sanity/slots":                                 slots,
 			"fork_choice":                                  forkChoice,
+			"fast_confirmation":                            forkChoice,
 			"finality":                                     blocks,
 			"random":                                       blocks,
 			"rewards":                                      rewards(transition.GetFlagIndexDeltas, transition.GetInactivityPenaltyDeltas),

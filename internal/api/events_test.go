@@ -3,11 +3,14 @@ package api
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/geanlabs/gean/internal/chain"
 	"github.com/geanlabs/gean/internal/types"
 )
 
@@ -92,5 +95,15 @@ func TestEvents(t *testing.T) {
 
 	if code, _ := f.get("GET", "/eth/v1/events", ""); code != 400 {
 		t.Errorf("without topics: status %d, want 400", code)
+	}
+}
+
+func TestConfirmedEvent(t *testing.T) {
+	got, err := new(api).eventMessages(chain.ConfirmedEvent{Slot: 7, Root: types.Root{1}, CurrentSlot: 8})
+	want := map[string]any{"fast_confirmation": map[string]any{
+		"block": "0x01" + strings.Repeat("00", 31), "slot": "7", "current_slot": "8",
+	}}
+	if err != nil || fmt.Sprint(got) != fmt.Sprint(want) || !slices.Contains(eventTopics, "fast_confirmation") {
+		t.Errorf("%v, %v, want %v", got, err, want)
 	}
 }

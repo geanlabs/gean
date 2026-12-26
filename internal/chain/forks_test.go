@@ -200,6 +200,13 @@ func TestProduceAcrossForks(t *testing.T) {
 		}
 		n.attest(slot)
 		n.nextSlot()
+		// As Izar starts, the state that was justified two epochs before had no keys yet, so that much takes some slots.
+		if slot >= 5*perEpoch+2 {
+			confirmed := types.Root{}
+			if err := n.Do(t.Context(), func(*validate.Checker) { confirmed = n.Importer.FastConfirmation().Confirmed }); err != nil || confirmed != p.Root {
+				t.Errorf("slot %d: confirmed %x, %v, want the last block %x", slot+1, confirmed, err, p.Root)
+			}
+		}
 	}
 	if got := n.Summary().Finalized.Epoch; got < 4 {
 		t.Errorf("epoch %d is finalized", got)

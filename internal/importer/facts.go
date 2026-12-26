@@ -59,9 +59,9 @@ func (i *Importer) votersAt(justified izar.Checkpoint) ([]forkchoice.Voter, erro
 		voters := make([]forkchoice.Voter, len(view.Validators))
 		for n := range view.Validators {
 			v := &view.Validators[n]
+			active := v.ActivationEpoch <= epoch && epoch < v.ExitEpoch
 			voters[n] = forkchoice.Voter{
-				Index: types.ValidatorIndex(n), Balance: v.EffectiveBalance,
-				Counts: !v.Slashed && v.ActivationEpoch <= epoch && epoch < v.ExitEpoch,
+				Index: types.ValidatorIndex(n), Balance: v.EffectiveBalance, Active: active, Counts: active && !v.Slashed,
 			}
 		}
 		return voters, nil
@@ -74,8 +74,18 @@ func (i *Importer) votersAt(justified izar.Checkpoint) ([]forkchoice.Voter, erro
 	voters := make([]forkchoice.Voter, 0, len(set.Core))
 	for _, index := range set.Core {
 		v := &s.Validators[index]
-		voters = append(voters, forkchoice.Voter{Index: index, Balance: v.EffectiveBalance, Counts: !v.Slashed})
+		voters = append(voters, forkchoice.Voter{Index: index, Balance: v.EffectiveBalance, Active: true, Counts: !v.Slashed})
 	}
 	slices.SortFunc(voters, func(a, b forkchoice.Voter) int { return cmp.Compare(a.Index, b.Index) })
 	return voters, nil
+}
+
+// attestersOf returns every attester of a slot, by the state of a block that is no later.
+func (i *Importer) attestersOf(block types.Root, slot types.Slot) ([]types.ValidatorIndex, error) {
+	s, err := i.EpochState(block, transition.ComputeEpochAtSlot(i.config, slot))
+	if err != nil {
+		return nil, err
+	}
+	committees, err := i.rules.Committees(s, slot)
+	return slices.Concat(committees...), err
 }

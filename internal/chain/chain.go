@@ -282,10 +282,30 @@ func (c *Chain) updateHead() {
 		}
 		delete(c.votes, data)
 	}
+	c.confirm()
 	if err := c.updateView(); err != nil {
 		logger.Error(logger.Chain, "read the store: %v", err)
 	}
 	c.tellEngine()
+}
+
+// confirm runs the fast confirmation rule, which does so once a slot. It leaves it out if votes may not have come in time:
+// after the slot's attestations are due, and while the node syncs. The rule then starts over.
+func (c *Chain) confirm() {
+	store, rule := c.Importer.ForkChoice(), c.Importer.FastConfirmation()
+	slot := store.CurrentSlot()
+	head, _ := store.Slot(store.Head().Root)
+	if rule.RanIn(slot) || head+types.Slot(c.Config.SlotsPerEpoch) < slot ||
+		c.nowMs() >= store.SlotStartMs(slot)+store.DueMs(c.Config.AttestationDueBPSGloas) {
+		return
+	}
+	if err := rule.Run(); err != nil {
+		logger.Warn(logger.Chain, "fast confirmation of slot %d starts over: %v", slot, err)
+		return
+	}
+	safe := rule.Safe()
+	of, _ := store.Slot(safe)
+	c.events.send(ConfirmedEvent{Slot: of, Root: safe, CurrentSlot: slot})
 }
 
 // tellEngine tells the execution client of the head, if that has changed and it has nothing else to do.
@@ -317,7 +337,9 @@ func (c *Chain) tellEngine() {
 func (c *Chain) forkchoiceState(head types.Hash32) execution.ForkchoiceState {
 	store := c.Importer.ForkChoice()
 	// The safe and finalized blocks are only known to be on the payloads that they build on.
-	safe, _ := store.ExecutionHash(forkchoice.Node{Root: store.Justified().Root, Status: forkchoice.Empty})
+	//
+	// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fast-confirmation.md#modified-get_safe_execution_block_hash
+	safe, _ := store.ExecutionHash(forkchoice.Node{Root: c.Importer.FastConfirmation().Safe(), Status: forkchoice.Empty})
 	finalized, _ := store.ExecutionHash(forkchoice.Node{Root: store.Finalized().Root, Status: forkchoice.Empty})
 	return execution.ForkchoiceState{Head: head, Safe: safe, Finalized: finalized}
 }

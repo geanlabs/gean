@@ -126,7 +126,8 @@ func TestSubscriptionsEnd(t *testing.T) {
 
 // Gossip goes only to those who ask for it, as it may be a thousand messages a slot.
 func TestGossipSubscriptions(t *testing.T) {
-	n := newNode(t, testchain.New(t), 1)
+	// This one does not run, so it has no events of its own.
+	n := &Chain{ctx: t.Context(), events: events{subscribers: map[chan any]bool{}}}
 	plain, stop := n.Subscribe()
 	defer stop()
 	gossip, stopGossip := n.SubscribeGossip()

@@ -48,6 +48,12 @@ type (
 		BlockHash    types.Hash32
 		Optimistic   bool
 	}
+	// ConfirmedEvent is of the fast confirmation rule, whether or not it confirmed another block.
+	ConfirmedEvent struct {
+		Slot        types.Slot
+		Root        types.Root
+		CurrentSlot types.Slot
+	}
 	// FinalizedEvent is of a new finalized checkpoint.
 	FinalizedEvent struct {
 		izar.Checkpoint
