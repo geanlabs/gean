@@ -191,11 +191,11 @@ type blockImport struct{ done []func(error) }
 
 // importBlock imports a block, and then calls done.
 func (c *Chain) importBlock(signed *versioned.Block, done func(error)) {
-	c.advance()
+	now := c.advance()
 	pending, err := c.Importer.CheckBlock(signed)
 	if errors.Is(err, forkchoice.ErrEarly) && signed.Slot() == c.Importer.ForkChoice().CurrentSlot()+1 {
 		// The sender's clock is ahead of ours by less than gossip allows for.
-		c.after(c.untilNextSlot(), func() { c.importBlock(signed, done) })
+		c.after(c.untilSlotAfter(now), func() { c.importBlock(signed, done) })
 		return
 	}
 	if err != nil {

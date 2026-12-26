@@ -61,7 +61,7 @@ func (n *testNode) publish(p *Produced) error {
 }
 
 func (n *testNode) nextSlot() {
-	n.clock.Advance(n.untilNextSlot())
+	n.clock.Advance(n.untilSlotAfter(n.nowMs()))
 }
 
 func TestProducedBlocksAreImported(t *testing.T) {
