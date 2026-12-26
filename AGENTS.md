@@ -33,7 +33,8 @@ internal/telemetry/    measurements for an OpenTelemetry collector, in the event
 internal/validator/    the validator client, which talks to a node by the Beacon API only
 internal/node/         wires the node together; only cmd/gean imports it
 internal/lean/         lean Ethereum, a chain of its own that shares only core with the rest: types, transition,
-                       forkchoice, xmss (its own leanVM, in Rust), genesis, keys, and keygen
+                       forkchoice, chain (head, votes and blocks), store (chain on disk), xmss (its own
+                       leanVM, in Rust), genesis, keys, and keygen
 testing/spectest/      consensus-spec reference tests
 testing/spectest/lean/ leanSpec reference tests
 testing/commithook/    tests the hook that wants a change prepared before a commit

@@ -80,10 +80,17 @@ func (s *Store) Load() (network []byte, chain []Summary, err error) {
 	return network, chain, err
 }
 
-func (s *Store) AddBlock(b Summary, block *types.SignedBlock) error {
+// AddBlock keeps a block, and the state after it unless that is nil.
+func (s *Store) AddBlock(b Summary, block *types.SignedBlock, state *types.State) error {
 	encoded, err := block.Block.MarshalSSZ()
 	if err != nil {
 		return err
+	}
+	var encodedState []byte
+	if state != nil {
+		if encodedState, err = state.MarshalSSZ(); err != nil {
+			return err
+		}
 	}
 	key := place(b.Slot, b.Root)
 	return s.write(func(w *writer) {
@@ -91,6 +98,9 @@ func (s *Store) AddBlock(b Summary, block *types.SignedBlock) error {
 		w.put(summaries, key, b.encode())
 		w.put(blocks, key, encoded)
 		w.put(proofs, key, block.Proof.Proof)
+		if state != nil {
+			w.put(states, key, encodedState)
+		}
 	})
 }
 
@@ -132,15 +142,6 @@ func (s *Store) SignedBlock(root types.Root) (*types.SignedBlock, error) {
 		return nil, err
 	}
 	return &types.SignedBlock{Block: *b, Proof: types.MultiMessageAggregate{Proof: proof}}, nil
-}
-
-// AddState keeps the state after a block that the store has.
-func (s *Store) AddState(slot types.Slot, root types.Root, state *types.State) error {
-	encoded, err := state.MarshalSSZ()
-	if err != nil {
-		return err
-	}
-	return s.write(func(w *writer) { w.put(states, place(slot, root), encoded) })
 }
 
 // State returns the state after a block, or nil if the store does not have it.

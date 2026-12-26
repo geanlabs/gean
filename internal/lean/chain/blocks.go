@@ -116,13 +116,12 @@ func (c *Chain) include(root types.Root, signed *types.SignedBlock, state *types
 		Slot: b.Slot, Root: root, Parent: b.ParentRoot,
 		Justified: state.LatestJustified, Finalized: state.LatestFinalized,
 	}
-	if err := c.store.AddBlock(summary, signed); err != nil {
-		return err
-	}
+	var keep *types.State
 	if b.Slot/stateSlots != parent.Slot/stateSlots {
-		if err := c.store.AddState(b.Slot, root, state); err != nil {
-			return err
-		}
+		keep = state
+	}
+	if err := c.store.AddBlock(summary, signed, keep); err != nil {
+		return err
 	}
 	c.states.add(root, state)
 	if err := c.insert(summary); err != nil {

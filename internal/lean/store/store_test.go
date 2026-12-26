@@ -37,8 +37,7 @@ func TestStore(t *testing.T) {
 	for i, sum := range []Summary{a, b, c} {
 		block := &types.SignedBlock{Block: types.Block{Slot: sum.Slot, ParentRoot: sum.Parent}}
 		block.Proof.Proof = []byte{byte(i)}
-		must(s.AddBlock(sum, block))
-		must(s.AddState(sum.Slot, sum.Root, &types.State{Slot: sum.Slot}))
+		must(s.AddBlock(sum, block, &types.State{Slot: sum.Slot}))
 	}
 	must(s.Finalize([]Summary{a}, []Summary{b}))
 	must(db.Close())
