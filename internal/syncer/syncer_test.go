@@ -312,6 +312,21 @@ func TestLookUp(t *testing.T) {
 	})
 }
 
+// A block that nobody has is not the fault of the peers that are asked for it, but of the one that built on it.
+func TestLookUpOfUnknownBlock(t *testing.T) {
+	blocks := testchain.New(t)
+	s := newSimulation(t, blocks, 1)
+	client, sender, other := s.newNode(options{}), s.newNode(options{}), s.newNode(options{})
+	client.connect(sender, other)
+	client.eventually("peers known", func() bool { return len(client.syncer.network.Peers()) == 2 })
+	err := client.syncer.lookUp(sender.host.PeerID(), validate.Missing{Block: types.Root{1}})
+	client.syncer.mu.Lock()
+	defer client.syncer.mu.Unlock()
+	if _, ok := client.syncer.cooling[sender.host.PeerID()]; !ok || len(client.syncer.cooling) != 1 || !errors.Is(err, errLacks) {
+		t.Errorf("peers left alone: %v, %v, want only the sender %s", client.syncer.cooling, err, sender.host.PeerID())
+	}
+}
+
 // liar claims a head that it does not serve as it should.
 type liar struct {
 	*chain.Chain
