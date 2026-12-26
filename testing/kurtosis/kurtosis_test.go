@@ -207,10 +207,25 @@ func TestNetworkFinalizes(t *testing.T) {
 	checkCustody(t, names[1], urls[1], validators[1])
 
 	var spec struct {
-		Izar int `json:"IZAR_FORK_EPOCH,string"`
+		HezeVersion string `json:"HEZE_FORK_VERSION"`
+		Izar        int    `json:"IZAR_FORK_EPOCH,string"`
+		IzarVersion string `json:"IZAR_FORK_VERSION"`
 	}
 	if _, err := get(urls[1]+"/eth/v1/config/spec", &spec); err != nil {
 		t.Fatal(err)
+	}
+	// The network is past its last fork, unless that is Izar and comes after the test.
+	version := spec.HezeVersion
+	if spec.Izar <= wantFinalized {
+		version = spec.IzarVersion
+	}
+	for i, url := range urls {
+		var fork struct {
+			Version string `json:"current_version"`
+		}
+		if _, err := get(url+"/eth/v1/beacon/states/head/fork", &fork); err != nil || fork.Version != version {
+			t.Errorf("%s is at fork version %s, want %s (%v)", names[i], fork.Version, version, err)
+		}
 	}
 	// signers has how many of the sync committee signed, and members how many could have.
 	signers, members := 0, 0
