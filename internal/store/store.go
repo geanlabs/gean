@@ -140,8 +140,9 @@ func (b *batch) putSSZ(table storage.Table, key, prefix []byte, value any) {
 }
 
 func (b *batch) putBlock(root types.Root, signed *versioned.Block) {
-	block, bid := signed.Header(), signed.Bid()
-	entry := Entry{Slot: block.Slot, Root: root, Parent: block.ParentRoot, BlockHash: bid.BlockHash, ParentHash: bid.ParentBlockHash}
+	block := signed.Header()
+	entry := Entry{Slot: block.Slot, Root: root, Parent: block.ParentRoot}
+	entry.BlockHash, entry.ParentHash = signed.ExecutionHashes()
 	kv := entry.encode()
 	b.put(chain, kv.Key, kv.Value)
 	b.putSSZ(blocks, root[:], slotKey(block.Slot), signed.Value())

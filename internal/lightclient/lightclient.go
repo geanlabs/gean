@@ -11,6 +11,7 @@ import (
 
 	"github.com/geanlabs/gean/internal/transition/rules"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/fulu"
 	"github.com/geanlabs/gean/internal/types/gloas"
 	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/versioned"
@@ -55,9 +56,16 @@ func participants(a *heze.SyncAggregate) (count int) {
 // Header returns the header of a block.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/light-client/full-node.md#modified-block_to_light_client_header
+//
+// One of Fulu has its own payload's hash, with the proof brought forward to Gloas:
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/light-client/fork.md#upgrading-light-client-data
 func Header(c *types.Config, b *versioned.Block) (*gloas.LightClientHeader, error) {
 	var body any
+	own, builtOn := b.ExecutionHashes()
+	gindex, hash := gloas.ExecutionBlockHashGindex, builtOn
 	switch {
+	case b.Fulu != nil:
+		body, gindex, hash = &b.Fulu.Message.Body, fulu.ExecutionBlockHashGindex, own
 	case b.Gloas != nil:
 		body = &b.Gloas.Message.Body
 	case b.Heze != nil:
@@ -69,17 +77,19 @@ func Header(c *types.Config, b *versioned.Block) (*gloas.LightClientHeader, erro
 	if err != nil {
 		return nil, err
 	}
-	proof, err := tree.Prove(gloas.ExecutionBlockHashGindex)
+	proof, err := tree.Prove(gindex)
 	if err != nil {
 		return nil, err
 	}
-	h := &gloas.LightClientHeader{Beacon: b.Header(), ExecutionBlockHash: b.Bid().ParentBlockHash}
+	h := &gloas.LightClientHeader{Beacon: b.Header(), ExecutionBlockHash: hash}
 	h.Beacon.BodyRoot = types.Root(tree.Hash())
-	if len(proof.Hashes) != len(h.ExecutionBranch) {
+	// A shorter proof has zeros before it.
+	pad := len(h.ExecutionBranch) - len(proof.Hashes)
+	if pad < 0 || pad > 0 && b.Fulu == nil {
 		return nil, fmt.Errorf("branch of %d hashes", len(proof.Hashes))
 	}
 	for i, hash := range proof.Hashes {
-		h.ExecutionBranch[i] = types.Root(hash)
+		h.ExecutionBranch[pad+i] = types.Root(hash)
 	}
 	return h, nil
 }

@@ -84,6 +84,7 @@ type Config struct {
 	MinBuilderWithdrawabilityDelay            uint64
 	ConsolidationChurnLimitQuotient           uint64
 	SlotDurationMs                            uint64
+	AttestationDueBPS                         uint64 // up to Fulu
 	AttestationDueBPSGloas                    uint64
 	AggregateDueBPSGloas                      uint64
 	SyncMessageDueBPSGloas                    uint64
@@ -306,11 +307,17 @@ func ParseConfig(data []byte) (*Config, error) {
 	}
 	// The configs of networks that start later may lack these.
 	if c.ForkAt(0) < Gloas {
-		if err := raw.decode("CHURN_LIMIT_QUOTIENT", &c.ChurnLimitQuotient); err != nil {
-			return nil, err
-		}
-		if err := raw.decode("MAX_PER_EPOCH_ACTIVATION_EXIT_CHURN_LIMIT", &c.MaxPerEpochActivationExitChurnLimit); err != nil {
-			return nil, err
+		for _, v := range []struct {
+			name string
+			out  any
+		}{
+			{"CHURN_LIMIT_QUOTIENT", &c.ChurnLimitQuotient},
+			{"MAX_PER_EPOCH_ACTIVATION_EXIT_CHURN_LIMIT", &c.MaxPerEpochActivationExitChurnLimit},
+			{"ATTESTATION_DUE_BPS", &c.AttestationDueBPS},
+		} {
+			if err := raw.decode(v.name, v.out); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if err := raw.decode("MAX_BLOBS_PER_BLOCK_ELECTRA", &c.maxBlobsPerBlockElectra); err != nil {

@@ -58,26 +58,10 @@ func (m meta) verifiers() rules.Verifiers {
 	return rules.Verifiers{BLS: m.hezeVerifier(), XMSS: m.verifier()}
 }
 
-// newState is versioned.NewState, but also makes one of Fulu.
-func newState(fork types.Fork) (*versioned.State, error) {
-	if fork == types.Fulu {
-		return &versioned.State{Fulu: new(fulutypes.BeaconState)}, nil
-	}
-	return versioned.NewState(fork)
-}
-
-// newBlock is versioned.NewBlock, but also makes one of Fulu.
-func newBlock(fork types.Fork) (*versioned.Block, error) {
-	if fork == types.Fulu {
-		return &versioned.Block{Fulu: new(fulutypes.SignedBeaconBlock)}, nil
-	}
-	return versioned.NewBlock(fork)
-}
-
 // readVersioned decodes the case's pre state, of a fork.
 func readVersioned(t *testing.T, config *types.Config, c Case, fork types.Fork) *versioned.State {
 	t.Helper()
-	s, err := newState(fork)
+	s, err := versioned.NewState(fork)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +134,7 @@ func applyBlocks(t *testing.T, config *types.Config, c Case, s *versioned.State,
 		t.Fatal("no post, and no block to refuse")
 	}
 	for i := range *m.BlocksCount {
-		block, err := newBlock(fork(i))
+		block, err := versioned.NewBlock(fork(i))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -201,10 +185,7 @@ func transitionTo(fork types.Fork) func(*testing.T, Case) {
 			}
 			return fork
 		}
-		// The node does not follow Fulu.
-		if fork > types.Gloas {
-			importAcross(t, config, c, fork, of, meta)
-		}
+		importAcross(t, config, c, fork, of, meta)
 		start := types.Slot(uint64(*meta.ForkEpoch) * config.SlotsPerEpoch)
 		applyBlocks(t, config, c, readVersioned(t, config, c, fork-1), start, of, meta)
 	}
@@ -245,6 +226,13 @@ func forkConfig(t *testing.T, c Case, fork types.Fork, epoch types.Epoch) *types
 	return config
 }
 
+// buildsOn reports whether a block builds on its parent's payload.
+func buildsOn(block, parent *versioned.Block) bool {
+	own, _ := parent.ExecutionHashes()
+	_, on := block.ExecutionHashes()
+	return on == own
+}
+
 // importAcross feeds the case's blocks to an importer, and then opens its store again. A case that does not start at
 // genesis has no block to start from.
 func importAcross(t *testing.T, config *types.Config, c Case, fork types.Fork, of func(int) types.Fork, m meta) {
@@ -253,7 +241,7 @@ func importAcross(t *testing.T, config *types.Config, c Case, fork types.Fork, o
 	if anchor.Slot() != 0 {
 		return
 	}
-	parent, err := newBlock(fork - 1)
+	parent, err := versioned.NewBlock(fork - 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,12 +249,17 @@ func importAcross(t *testing.T, config *types.Config, c Case, fork types.Fork, o
 	if err != nil {
 		t.Fatal(err)
 	}
-	if parent.Gloas != nil {
+	switch {
+	case parent.Fulu != nil:
+		parent.Fulu.Message.StateRoot = root
+	case parent.Gloas != nil:
 		parent.Gloas.Message.StateRoot = root
-	} else {
+	default:
 		parent.Heze.Message.StateRoot = root
 	}
-	*parent.Bid() = *anchor.LatestBid()
+	if parent.Fulu == nil {
+		*parent.Bid() = *anchor.LatestBid()
+	}
 	st := store.New(config, storage.NewInMemoryBackend())
 	i, err := importer.New(config, st, parent, anchor, m.verifier())
 	if err != nil {
@@ -276,7 +269,7 @@ func importAcross(t *testing.T, config *types.Config, c Case, fork types.Fork, o
 	_, statErr := os.Stat(filepath.Join(c.Dir, "post.ssz_snappy"))
 	invalid, last, full := errors.Is(statErr, fs.ErrNotExist), types.Root{}, false
 	for n := range *m.BlocksCount {
-		block, err := newBlock(of(n))
+		block, err := versioned.NewBlock(of(n))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -285,7 +278,7 @@ func importAcross(t *testing.T, config *types.Config, c Case, fork types.Fork, o
 			t.Fatal(err)
 		}
 		// The case does not have the payloads that its blocks build on.
-		if on := block.Header().ParentRoot; n > 0 && block.Bid().ParentBlockHash == parent.Bid().BlockHash && !i.ForkChoice().PayloadVerified(on) {
+		if on := block.Header().ParentRoot; n > 0 && buildsOn(block, parent) && !i.ForkChoice().PayloadVerified(on) {
 			full = true
 			if err := i.ForkChoice().OnPayload(on, true); err != nil {
 				t.Fatal(err)
@@ -296,10 +289,13 @@ func importAcross(t *testing.T, config *types.Config, c Case, fork types.Fork, o
 			if of(n) != parent.Fork() {
 				checkVoteAcross(t, config, i, block.Slot())
 			}
-			checker := validate.New(config, i, m.verifiers())
-			pending, err := checker.BeaconBlock(block, i.ForkChoice().SlotStartMs(block.Slot()))
-			if got, reason := outcome(pending, err); got != "valid" {
-				t.Errorf("block %d from gossip: %s, %v", n, got, reason)
+			// The rules of gossip do not take Fulu's blocks, nor a parent from then.
+			if fork > types.Gloas {
+				checker := validate.New(config, i, m.verifiers())
+				pending, err := checker.BeaconBlock(block, i.ForkChoice().SlotStartMs(block.Slot()))
+				if got, reason := outcome(pending, err); got != "valid" {
+					t.Errorf("block %d from gossip: %s, %v", n, got, reason)
+				}
 			}
 		}
 		voted := 0
@@ -439,6 +435,10 @@ func checkTransition(t *testing.T, i *importer.Importer, block *versioned.Block,
 		// This is found before the work of an upgrade, which anyone could cause otherwise.
 		forged := *block
 		switch {
+		case block.Fulu != nil:
+			b := *block.Fulu
+			b.Signature[5] ^= 1
+			forged.Fulu = &b
 		case block.Gloas != nil:
 			b := *block.Gloas
 			b.Signature[5] ^= 1

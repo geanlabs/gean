@@ -324,6 +324,8 @@ type PendingBlock struct {
 	Signed *versioned.Block
 	// Verification is of its attestations, once Transition returned.
 	Verification Verification
+	// Payload is what the execution client makes of the payload that a block of Fulu has in it. AddBlock reads it.
+	Payload execution.PayloadStatus
 
 	rules        *rules.Rules
 	verify       *verifier
@@ -421,6 +423,9 @@ func (i *Importer) AddBlock(p *PendingBlock, err error) error {
 		}
 		return err
 	}
+	if p.Payload.Validity == execution.Invalid {
+		return i.refusePayload(p)
+	}
 	// The chain may have moved on during the transition.
 	if err := i.forkChoice.CheckBlock(root, forkChoiceBlock(signed)); err != nil {
 		if errors.Is(err, forkchoice.ErrKnownBlock) {
@@ -448,6 +453,10 @@ func (i *Importer) AddBlock(p *PendingBlock, err error) error {
 		delete(i.states, root)
 		return err
 	}
+	if p.Payload.Validity == execution.Valid {
+		own, _ := signed.ExecutionHashes()
+		i.forkChoice.ValidatePayload(own)
+	}
 	i.newest = max(i.newest, block.Slot)
 	if err := i.light.Add(i.rules, root, signed, p.parent); err != nil {
 		logger.Warn(logger.Chain, "light client data of slot %d: %v", block.Slot, err)
@@ -464,6 +473,19 @@ func (i *Importer) AddBlock(p *PendingBlock, err error) error {
 		_ = i.onBlockPayloadAttestation(&attestation)
 	}
 	return i.prune()
+}
+
+// refusePayload refuses a block of Fulu with an invalid payload.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/bellatrix/optimistic-sync.md#how-to-apply-latestvalidhash-when-payload-status-is-invalid
+func (i *Importer) refusePayload(p *PendingBlock) error {
+	i.invalid[p.Root] = p.Signed.Slot()
+	err := fmt.Errorf("%w: %s", forkchoice.ErrInvalidPayload, p.Payload.Reason)
+	if p.Payload.LatestValidHash == nil {
+		return err
+	}
+	own, parent := p.Signed.ExecutionHashes()
+	return errors.Join(err, i.forkChoice.RefusePayload(own, parent, *p.Payload.LatestValidHash))
 }
 
 // onBlockAttestation counts the votes of an attestation in an imported block. The transition has

@@ -39,6 +39,9 @@ func Genesis(c *types.Config, encoded []byte) (*Anchor, error) {
 	if err != nil {
 		return nil, fmt.Errorf("genesis state: %w", err)
 	}
+	if s.Fulu != nil {
+		return nil, errors.New("gean does not follow a network from Fulu on")
+	}
 	if s.Slot() != 0 {
 		return nil, fmt.Errorf("genesis state is of slot %d", s.Slot())
 	}

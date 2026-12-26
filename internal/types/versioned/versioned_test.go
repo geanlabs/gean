@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/fulu"
 	"github.com/geanlabs/gean/internal/types/gloas"
 )
 
@@ -26,6 +27,8 @@ func TestDecodeBlock(t *testing.T) {
 			t.Fatal(err)
 		}
 		switch fork {
+		case types.Fulu:
+			b.Fulu.Message.Slot = slot
 		case types.Gloas:
 			b.Gloas.Message.Slot = slot
 		case types.Heze:
@@ -38,23 +41,24 @@ func TestDecodeBlock(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, err := DecodeBlock(c, slot, encoded)
-		if err != nil || got.Slot() != slot || (got.Gloas != nil) != (fork == types.Gloas) || (got.Heze != nil) != (fork == types.Heze) || (got.Izar != nil) != (fork == types.Izar) {
+		if err != nil || got.Slot() != slot || got.Fork() != fork {
 			t.Errorf("block of slot %d: %+v, %v", slot, got, err)
 		}
 		if _, err := DecodeBlock(c, slot^1, encoded); err == nil {
 			t.Errorf("took a block of slot %d for one of slot %d", slot, slot^1)
 		}
 	}
-	if _, err := DecodeBlock(c, 7, nil); err == nil || !strings.Contains(err.Error(), "fulu") {
-		t.Errorf("block of Fulu: %v", err)
-	}
-	deposit := &gloas.SignedBeaconBlock{Message: gloas.BeaconBlock{Slot: 8}}
-	deposit.Message.Body.Deposits = []gloas.Deposit{{Proof: make([][32]byte, 33)}}
-	encoded, err := c.SSZ().MarshalSSZ(deposit)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := DecodeBlock(c, 8, encoded); err == nil || !strings.Contains(err.Error(), "deposits") {
-		t.Errorf("block with a deposit: %v", err)
+	deposits := []gloas.Deposit{{Proof: make([][32]byte, 33)}}
+	for slot, block := range map[types.Slot]any{
+		7: &fulu.SignedBeaconBlock{Message: fulu.BeaconBlock{Slot: 7, Body: fulu.BeaconBlockBody{Deposits: deposits}}},
+		8: &gloas.SignedBeaconBlock{Message: gloas.BeaconBlock{Slot: 8, Body: gloas.BeaconBlockBody{Deposits: deposits}}},
+	} {
+		encoded, err := c.SSZ().MarshalSSZ(block)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := DecodeBlock(c, slot, encoded); err == nil || !strings.Contains(err.Error(), "deposits") {
+			t.Errorf("block of slot %d with a deposit: %v", slot, err)
+		}
 	}
 }
