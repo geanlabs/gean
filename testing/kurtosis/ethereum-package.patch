@@ -378,7 +378,7 @@ index d94b8c8..3f0ceee 100644
          "nimbus_volume_size": 100000,  # 100GB
          "lodestar_volume_size": 100000,  # 100GB
 diff --git a/src/package_io/input_parser.star b/src/package_io/input_parser.star
-index aba2597..a57eb95 100644
+index aba2597..f8bec3b 100644
 --- a/src/package_io/input_parser.star
 +++ b/src/package_io/input_parser.star
 @@ -28,6 +28,7 @@ DEFAULT_CL_IMAGES = {
@@ -413,7 +413,22 @@ index aba2597..a57eb95 100644
  }
  
  DEFAULT_REMOTE_SIGNER_IMAGES = {
-@@ -548,10 +552,11 @@ def input_parser(plan, input_args):
+@@ -532,8 +536,12 @@ def input_parser(plan, input_args):
+     if pq_fork_epoch != constants.FAR_FUTURE_EPOCH:
+         if pq_fork_epoch != 0:
+             # The upgrade to pq exits every validator without a finalized pq
+-            # registration, which the genesis has to carry.
+-            if not result["network_params"]["seed_pq_registrations"]:
++            # registration, which the genesis has to carry. One of before Heze
++            # cannot: there the validators have to register themselves.
++            if (
++                not result["network_params"]["seed_pq_registrations"]
++                and result["network_params"]["heze_fork_epoch"] == 0
++            ):
+                 fail(
+                     "pq_fork_epoch: {0} upgrades a heze genesis to pq, which exits every validator without a pq registration: set seed_pq_registrations: true to seed them into the genesis, or pq_fork_epoch: 0 to start on pq".format(
+                         pq_fork_epoch
+@@ -548,10 +556,11 @@ def input_parser(plan, input_args):
              for idx, participant in enumerate(result["participants"]):
                  if (
                      participant["validator_count"] != 0
@@ -427,6 +442,19 @@ index aba2597..a57eb95 100644
                              idx, participant["vc_type"]
                          )
                      )
+@@ -560,6 +569,12 @@ def input_parser(plan, input_args):
+             "gloas_fork_epoch",
+             "heze_fork_epoch",
+         ]:
++            if (
++                fork_epoch_key == "heze_fork_epoch"
++                and result["network_params"][fork_epoch_key] < pq_fork_epoch
++                and not result["network_params"]["seed_pq_registrations"]
++            ):
++                continue
+             if result["network_params"][fork_epoch_key] != 0:
+                 fail(
+                     "the pq fork builds on a Heze genesis, so {0} must be 0, got {1}".format(
 diff --git a/src/vc/gean.star b/src/vc/gean.star
 new file mode 100644
 index 0000000..2401cf9

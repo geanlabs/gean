@@ -1,6 +1,7 @@
 name: kurtosis
 
-# Networks of gean and other clients, which have to finalize: one of Izar, and one that gets to it from Heze.
+# Networks of gean and other clients, which have to finalize: one of Izar, one that gets to it from Heze, and one that
+# gets to Heze from Gloas.
 on:
   schedule:
     - cron: "0 5 * * *"
@@ -29,6 +30,9 @@ jobs:
             validators: 32,32,32,12,12,12
           - network: upgrade
             nodes: prysm gean gean-supernode teku lodestar nimbus silver ethlambda
+            validators: 32,32,32
+          - network: gloas
+            nodes: prysm gean gean-supernode teku lodestar nimbus lighthouse silver ethlambda
             validators: 32,32,32
     permissions:
       contents: read
