@@ -23,16 +23,9 @@ import (
 )
 
 const (
-	// maxAnswerSize ends an answer once it has sent this many bytes. A full one could take over a
-	// gigabyte, and a peer that gives up on it halfway has nothing; one that gets less asks again.
-	maxAnswerSize = 16 << 20
-	// maxReadSize ends the reading of an answer. It is over what gean sends, as others may send more, and
-	// keeps a peer from filling the memory with chunks that are each allowed.
-	maxReadSize = 4 * maxAnswerSize
-	// serveRate and serveBurst bound the bytes a second that one peer is sent. The burst has to fit the
-	// largest chunk.
-	serveRate  = 8 << 20
-	serveBurst = 2 * maxAnswerSize
+	// maxReadSize ends the reading of an answer. It keeps a peer from filling the memory with chunks that
+	// are each allowed.
+	maxReadSize = 64 << 20
 	// requestCost is what a request counts as on top of its answer, for the work of one that finds
 	// nothing.
 	requestCost = 1 << 10
@@ -68,6 +61,13 @@ type ResponseError struct {
 
 func (e *ResponseError) Error() string { return fmt.Sprintf("peer answered %d: %q", e.Code, e.Message) }
 
+// Limits bound what one peer is sent, in bytes.
+type Limits struct {
+	Answer int // ends an answer once it has this many
+	Rate   int // a second
+	Burst  int // before Rate holds; has to fit the largest chunk
+}
+
 // Protocol is a request protocol.
 type Protocol struct {
 	ID          string
@@ -86,7 +86,8 @@ type Answer = iter.Seq2[Chunk, error]
 
 // Exchange answers and makes requests. Its methods may be called from any goroutine.
 type Exchange struct {
-	host *host.Host
+	host   *host.Host
+	limits Limits
 	// Patience is how long a peer has to answer a request, on top of a second for each Rate bytes that it
 	// sends. They are not to change once there are requests.
 	Patience time.Duration
@@ -98,9 +99,9 @@ type Exchange struct {
 	limiters map[peer.ID]*rate.Limiter
 }
 
-func New(h *host.Host) *Exchange {
+func New(h *host.Host, limits Limits) *Exchange {
 	return &Exchange{
-		host: h, Patience: reqresp.Timeout, Rate: 256 << 10,
+		host: h, limits: limits, Patience: reqresp.Timeout, Rate: 256 << 10,
 		inbound: newGate(maxWaitingInbound), outbound: newGate(maxWaitingOutbound), limiters: map[peer.ID]*rate.Limiter{},
 	}
 }
@@ -155,7 +156,7 @@ func (e *Exchange) serve(ctx context.Context, stream network.Stream, p *Protocol
 			_ = stream.Reset()
 			return nil
 		}
-		if sent += len(chunk.Payload); sent >= maxAnswerSize {
+		if sent += len(chunk.Payload); sent >= e.limits.Answer {
 			return nil
 		}
 	}
@@ -205,11 +206,11 @@ func (e *Exchange) limiter(id peer.ID) *rate.Limiter {
 		return l
 	}
 	for other, l := range e.limiters {
-		if l.TokensAt(time.Now()) >= serveBurst {
+		if l.TokensAt(time.Now()) >= float64(e.limits.Burst) {
 			delete(e.limiters, other)
 		}
 	}
-	l := rate.NewLimiter(serveRate, serveBurst)
+	l := rate.NewLimiter(rate.Limit(e.limits.Rate), e.limits.Burst)
 	e.limiters[id] = l
 	return l
 }
