@@ -152,7 +152,7 @@ func TestVotersBeforeIzar(t *testing.T) {
 	}
 }
 
-// However many blocks change a validator, few lists are held: the newest ones, the head's and the justified block's.
+// However many blocks change a validator, few lists are held: the newest ones, the head's and its checkpoint's.
 func TestValidatorListsAreFew(t *testing.T) {
 	i, first, head := newImporter(t)
 	if got := i.forkChoice.Head().Root; got != head {

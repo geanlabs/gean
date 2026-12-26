@@ -790,7 +790,7 @@ func (i *Importer) limitLists() {
 	lists := map[any]bool{}
 	head := i.forkChoice.Head().Root
 	epoch := transition.ComputeEpochAtSlot(i.config, i.newest)
-	keep := []types.Root{head, i.forkChoice.Justified().Root}
+	keep := []types.Root{head}
 	for e := epoch - min(epoch, recentEpochs); e <= epoch; e++ {
 		if root, err := i.forkChoice.CheckpointRoot(head, e); err == nil {
 			keep = append(keep, root)
