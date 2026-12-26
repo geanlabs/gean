@@ -248,6 +248,21 @@ func (s *State) AsHeze() *heze.BeaconState {
 	return s.Heze
 }
 
+// ValidatorList returns what is the same for two states only if they hold one list of validators together.
+func (s *State) ValidatorList() any {
+	if s.Izar != nil {
+		return first(s.Izar.Validators)
+	}
+	return first(s.AsHeze().Validators)
+}
+
+func first[T any](list []T) *T {
+	if len(list) == 0 {
+		return nil
+	}
+	return &list[0]
+}
+
 // Slot returns the state's slot.
 func (s *State) Slot() types.Slot {
 	switch {

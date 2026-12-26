@@ -59,6 +59,8 @@ func (s *Store) Finalize(slot types.Slot, root types.Root, state *versioned.Stat
 		}
 	}
 	return s.write(func(b *batch) {
+		// The state is first, as the batch's buffer is made to fit what it begins with.
+		b.putSSZ(states, blockKey(slot, root), nil, state.Value())
 		for i := range since {
 			switch entry := &since[i]; {
 			case !leads[entry.Root] && !descends[entry.Root]:
@@ -67,7 +69,6 @@ func (s *Store) Finalize(slot types.Slot, root types.Root, state *versioned.Stat
 				b.delete(states, blockKey(entry.Slot, entry.Root))
 			}
 		}
-		b.putSSZ(states, blockKey(slot, root), nil, state.Value())
 		b.put(meta, finalizedKey, blockKey(slot, root))
 	})
 }

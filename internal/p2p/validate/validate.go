@@ -233,22 +233,29 @@ func (c *Checker) within(first types.Slot, count, nowMs uint64) bool {
 
 // block returns the post state of a block that a message names.
 func (c *Checker) block(root types.Root) (*versioned.State, error) {
+	if err := c.checkBlock(root); err != nil {
+		return nil, err
+	}
+	return c.chain.RecentState(root), nil
+}
+
+// checkBlock checks a block that a message names.
+func (c *Checker) checkBlock(root types.Root) error {
 	if c.chain.Invalid(root) {
 		if c.chain.PayloadJudged(root) {
 			// A peer that did not ask its execution client yet may pass on what builds on it.
-			return nil, fmt.Errorf("block %x, or its payload, is invalid", root)
+			return fmt.Errorf("block %x, or its payload, is invalid", root)
 		}
-		return nil, reject("block %x is invalid", root)
+		return reject("block %x is invalid", root)
 	}
-	s := c.chain.RecentState(root)
 	switch {
-	case s != nil:
-		return s, nil
+	case c.chain.HasRecentState(root):
+		return nil
 	case c.chain.ForkChoice().Contains(root):
 		// Anyone can name an old block, so its state is not rebuilt for that.
-		return nil, fmt.Errorf("block %x is too old", root)
+		return fmt.Errorf("block %x is too old", root)
 	}
-	return nil, &Missing{Block: root}
+	return &Missing{Block: root}
 }
 
 // head returns the post state of the head, for a message of Izar or one from before. The other has other keys, and is

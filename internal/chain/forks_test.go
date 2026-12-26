@@ -168,6 +168,16 @@ func (n *blsNode) blsMessages(s *hezetypes.BeaconState, data *izar.AttestationDa
 	return messages
 }
 
+// confirmedIn returns the block that is confirmed in a slot, once the chain has done what is due at the slot's start.
+func (n *blsNode) confirmedIn(slot types.Slot) (confirmed types.Root, err error) {
+	for ran := false; !ran && err == nil; {
+		err = n.Do(n.t.Context(), func(*validate.Checker) {
+			ran, confirmed = n.Importer.FastConfirmation().RanIn(slot), n.Importer.FastConfirmation().Confirmed
+		})
+	}
+	return confirmed, err
+}
+
 // The validators of one node take a chain from Gloas to Izar.
 func TestProduceAcrossForks(t *testing.T) {
 	n := newBLSNode(t, 1, 5)
@@ -191,8 +201,7 @@ func TestProduceAcrossForks(t *testing.T) {
 		n.nextSlot()
 		// As Izar starts, the state that was justified two epochs before had no keys yet, so that much takes some slots.
 		if slot >= 5*perEpoch+2 {
-			confirmed := types.Root{}
-			if err := n.Do(t.Context(), func(*validate.Checker) { confirmed = n.Importer.FastConfirmation().Confirmed }); err != nil || confirmed != p.Root {
+			if confirmed, err := n.confirmedIn(slot + 1); err != nil || confirmed != p.Root {
 				t.Errorf("slot %d: confirmed %x, %v, want the last block %x", slot+1, confirmed, err, p.Root)
 			}
 		}

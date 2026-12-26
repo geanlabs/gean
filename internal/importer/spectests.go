@@ -19,14 +19,17 @@ func (i *Importer) SetInvalid(root types.Root, slot types.Slot, judged bool) {
 // of its next epoch, so that comes first.
 func (i *Importer) SetFinalized(checkpoint izar.Checkpoint) error {
 	head, _ := i.forkChoice.Slot(i.forkChoice.Head().Root)
-	for root, s := range i.states {
-		if s.Slot()+2 < head {
+	for root, slot := range i.states.bySlot() {
+		if slot+2 < head {
 			continue
 		}
+		s := i.states.get(root)
 		next, err := i.EpochState(root, transition.ComputeEpochAtSlot(i.config, s.Slot())+1)
 		if err != nil {
 			return err
 		}
+		i.states.remove(root)
+		i.states.put(root, s)
 		for _, s := range []*versioned.State{s, next} {
 			switch {
 			case s.Fulu != nil:
