@@ -18,6 +18,7 @@ import (
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/transition/rules"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/fulu"
 	"github.com/geanlabs/gean/internal/types/gloas"
 	hezetypes "github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
@@ -97,7 +98,7 @@ type proposal struct {
 	// requests are of the parent's payload, or nil if the block does not build on it.
 	requests *izar.ExecutionRequests
 	// before is the state that the block is applied to, and must not be changed. The other one has the
-	// parent's payload applied too, and is as Heze has it if the block is of Gloas.
+	// parent's payload applied too, and is as Heze has it if the block is of Fulu or Gloas.
 	before, state *versioned.State
 	operations    *transition.Operations
 	blsOperations *heze.Operations
@@ -130,6 +131,10 @@ func (c *Chain) propose(ctx context.Context, slot types.Slot) (*proposal, error)
 		p.parentRoot = parent.Root
 		if store.ShouldBuildOnFull(parent, slot) {
 			p.requests = c.Importer.ExecutionRequests(parent.Root)
+			if at, _ := store.Slot(parent.Root); c.forkOf(at) == types.Fulu {
+				// Those of its payload were in the block, which leaves none for the next.
+				p.requests = &izar.ExecutionRequests{}
+			}
 		}
 		p.operations, p.blsOperations, p.selected = c.pool.Operations(), c.blsPool.Operations(slot), time.Now()
 		p.forkchoice = c.forkchoiceState(types.Hash32{})
@@ -154,7 +159,7 @@ func (c *Chain) propose(ctx context.Context, slot types.Slot) (*proposal, error)
 	p.forkchoice.Head = p.state.LatestBlockHash()
 	preference, _ := c.preference(p.proposer)
 	if preference.GasLimit == 0 {
-		preference.GasLimit = p.state.GasLimit()
+		preference.GasLimit = p.before.GasLimit()
 	}
 	if preference.GasLimit == 0 {
 		preference.GasLimit = defaultGasLimit
@@ -217,7 +222,7 @@ type Produced struct {
 	Block *versioned.Block
 	// Value is what the payload pays the proposer, in wei.
 	Value *big.Int
-	// Envelope is nil if the payload is a builder's, who reveals it.
+	// Envelope is nil if the payload is a builder's, who reveals it, or in the block, which is of Fulu.
 	Envelope *versioned.Envelope
 	Blobs    execution.BlobsBundle
 }
@@ -332,7 +337,7 @@ func (c *Chain) build(ctx context.Context, p *proposal) (*execution.BuiltPayload
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	built, err := c.Engine.GetPayload(ctx, started.id)
+	built, err := c.Engine.GetPayload(ctx, started.id, p.slot)
 	if err != nil {
 		return nil, fmt.Errorf("get the payload: %w", err)
 	}
@@ -342,7 +347,7 @@ func (c *Chain) build(ctx context.Context, p *proposal) (*execution.BuiltPayload
 func (c *Chain) keep(produced *Produced) {
 	block := produced.Block.Header()
 	c.Telemetry.Built(produced.Root, block.Slot, block.ProposerIndex)
-	if produced.Envelope == nil {
+	if produced.Envelope == nil && produced.Block.Fulu == nil {
 		return
 	}
 	c.proposals.mu.Lock()
@@ -358,7 +363,7 @@ func (c *Chain) Made(block types.Root) *Produced {
 	return c.proposals.made[block]
 }
 
-// block returns the block of a proposal, without its state root.
+// block returns the block of a proposal, without its state root. It is not of Fulu.
 func (p *proposal) block(body contents, bid *versioned.Bid) *versioned.Block {
 	requests := p.requests
 	if requests == nil {
@@ -382,7 +387,10 @@ func (p *proposal) block(body contents, bid *versioned.Bid) *versioned.Block {
 
 // finish completes a block, and checks it as peers will. It also returns the block's post state.
 func (c *Chain) finish(p *proposal, body contents, bid *versioned.Bid) (*Produced, *versioned.State, error) {
-	block := p.block(body, bid)
+	return c.seal(p, p.block(body, bid))
+}
+
+func (c *Chain) seal(p *proposal, block *versioned.Block) (*Produced, *versioned.State, error) {
 	var post *versioned.State
 	if err := c.Importer.SideBySide(func(verify rules.Verifiers) (err error) {
 		post, err = c.states.rules.Seal(p.before, block, verify)
@@ -406,6 +414,9 @@ func (c *Chain) assembleWithBid(p *proposal, body contents, bid *versioned.Bid) 
 
 // assemble completes a block around a payload, and checks both as peers will.
 func (c *Chain) assemble(p *proposal, body contents, built *execution.BuiltPayload) (*Produced, error) {
+	if p.before.Fulu != nil {
+		return c.assembleFulu(p, body, built)
+	}
 	run, fork, payload := c.Importer.Rules(), p.before.Fork(), &built.Payload
 	bid, err := run.SelfBuiltBid(fork, izar.ExecutionPayloadBid{
 		ParentBlockHash: payload.ParentHash, ParentBlockRoot: p.parentRoot, BlockHash: payload.BlockHash,
@@ -430,13 +441,40 @@ func (c *Chain) assemble(p *proposal, body contents, built *execution.BuiltPaylo
 	if err := run.CheckEnvelope(post, envelope, nil); err != nil {
 		return nil, fmt.Errorf("payload: %w", err)
 	}
-	hash, err := execution.BlockHash(c.Config, message)
-	if err != nil {
+	if err := c.checkHash(message); err != nil {
 		return nil, err
-	}
-	if hash != payload.BlockHash {
-		return nil, fmt.Errorf("the execution client says the payload's hash is %x, not %x", payload.BlockHash, hash)
 	}
 	produced.Value, produced.Envelope, produced.Blobs = built.Value, envelope, built.Blobs
 	return produced, nil
+}
+
+// assembleFulu is assemble for a block that has its payload in it.
+func (c *Chain) assembleFulu(p *proposal, body contents, built *execution.BuiltPayload) (*Produced, error) {
+	block := &hezetypes.BeaconBlock{Slot: p.slot, ProposerIndex: p.proposer, ParentRoot: p.parentRoot, Body: *body.bls}
+	signed := &fulu.SignedBeaconBlock{
+		Message: *fulu.NewBeaconBlock(block, p.before.Fulu.Eth1Data, &built.Payload, &built.Requests, built.Blobs.Commitments),
+	}
+	produced, _, err := c.seal(p, &versioned.Block{Fulu: signed})
+	if err != nil {
+		return nil, err
+	}
+	if err := c.checkHash(&izar.ExecutionPayloadEnvelope{
+		Payload: built.Payload, ExecutionRequests: built.Requests, ParentBeaconBlockRoot: p.parentRoot,
+	}); err != nil {
+		return nil, err
+	}
+	produced.Value, produced.Blobs = built.Value, built.Blobs
+	return produced, nil
+}
+
+func (c *Chain) checkHash(envelope *izar.ExecutionPayloadEnvelope) error {
+	hash, err := execution.BlockHash(c.Config, envelope)
+	if err == nil && hash != envelope.Payload.BlockHash {
+		err = fmt.Errorf("the execution client says the payload's hash is %x, not %x", envelope.Payload.BlockHash, hash)
+	}
+	return err
+}
+
+func (c *Chain) forkOf(slot types.Slot) types.Fork {
+	return c.Config.ForkAt(transition.ComputeEpochAtSlot(c.Config, slot))
 }

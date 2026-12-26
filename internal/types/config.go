@@ -84,7 +84,10 @@ type Config struct {
 	MinBuilderWithdrawabilityDelay            uint64
 	ConsolidationChurnLimitQuotient           uint64
 	SlotDurationMs                            uint64
-	AttestationDueBPS                         uint64 // up to Fulu
+	AttestationDueBPS                         uint64 // This and the next three are up to Fulu.
+	AggregateDueBPS                           uint64
+	SyncMessageDueBPS                         uint64
+	ContributionDueBPS                        uint64
 	AttestationDueBPSGloas                    uint64
 	AggregateDueBPSGloas                      uint64
 	SyncMessageDueBPSGloas                    uint64
@@ -314,6 +317,9 @@ func ParseConfig(data []byte) (*Config, error) {
 			{"CHURN_LIMIT_QUOTIENT", &c.ChurnLimitQuotient},
 			{"MAX_PER_EPOCH_ACTIVATION_EXIT_CHURN_LIMIT", &c.MaxPerEpochActivationExitChurnLimit},
 			{"ATTESTATION_DUE_BPS", &c.AttestationDueBPS},
+			{"AGGREGATE_DUE_BPS", &c.AggregateDueBPS},
+			{"SYNC_MESSAGE_DUE_BPS", &c.SyncMessageDueBPS},
+			{"CONTRIBUTION_DUE_BPS", &c.ContributionDueBPS},
 		} {
 			if err := raw.decode(v.name, v.out); err != nil {
 				return nil, err

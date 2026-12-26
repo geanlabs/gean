@@ -101,7 +101,7 @@ func (*Engine) GetBlobs(context.Context, []types.VersionedHash) (blobs [][]byte,
 }
 
 // GetPayload is engine_getPayload.
-func (e *Engine) GetPayload(_ context.Context, id execution.PayloadID) (*execution.BuiltPayload, error) {
+func (e *Engine) GetPayload(_ context.Context, id execution.PayloadID, _ types.Slot) (*execution.BuiltPayload, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	n := binary.BigEndian.Uint64(id[:])

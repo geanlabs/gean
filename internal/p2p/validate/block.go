@@ -24,7 +24,7 @@ func (c *Checker) BeaconBlock(signed *versioned.Block, nowMs uint64) (*Pending, 
 	key := proposal{block.Slot, block.ProposerIndex}
 	epoch := transition.ComputeEpochAtSlot(c.config, block.Slot)
 	switch {
-	case c.blocks[key]:
+	case c.blocks[key] != (types.Root{}):
 		return nil, ErrSeen
 	case signed.Izar == nil && epoch >= c.config.AttesterSlashingsDisabledEpoch && len(signed.AttesterSlashings()) > 0:
 		return nil, reject("block has attester slashings, which are disabled")
@@ -59,12 +59,27 @@ func (c *Checker) BeaconBlock(signed *versioned.Block, nowMs uint64) (*Pending, 
 	if err != nil {
 		return nil, err
 	}
+	var root types.Root
 	return &Pending{
-		Verify: func() error {
+		Verify: func() (err error) {
+			if root, err = c.config.SSZ().HashTreeRoot(signed.Message()); err != nil {
+				return err
+			}
 			return c.verifyProposer(parent, block.Slot, block.ProposerIndex, func() error { return c.rules.VerifyProposer(parent, signed, c.verify) })
 		},
-		Accept: func() error { return mark(c.blocks, key) },
+		Accept: func() error {
+			if c.blocks[key] != (types.Root{}) {
+				return ErrSeen
+			}
+			c.blocks[key] = root
+			return nil
+		},
 	}, nil
+}
+
+// IsFirst reports whether a block is the one of its proposer and slot that was accepted. Another is ErrSeen too.
+func (c *Checker) IsFirst(slot types.Slot, proposer types.ValidatorIndex, root types.Root) bool {
+	return c.blocks[proposal{slot, proposer}] == root
 }
 
 // checkBid checks the bid in a block against the state of its parent.

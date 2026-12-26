@@ -16,6 +16,7 @@ import (
 
 	"github.com/geanlabs/gean/internal/core/crypto/xmss"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/fulu"
 	"github.com/geanlabs/gean/internal/types/gloas"
 	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
@@ -81,6 +82,8 @@ func (r record) attestation(source, target types.Epoch) (record, error) {
 // get a validator slashed.
 func (r record) with(object any) (record, error) {
 	switch o := object.(type) {
+	case *fulu.BeaconBlock:
+		return r.block(o.Slot)
 	case *gloas.BeaconBlock:
 		return r.block(o.Slot)
 	case *heze.BeaconBlock:

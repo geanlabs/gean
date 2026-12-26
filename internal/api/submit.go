@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,12 +9,18 @@ import (
 	"mime"
 	"net/http"
 	"reflect"
+	"runtime"
+	"slices"
 	"strconv"
 	"time"
 
+	"golang.org/x/sync/errgroup"
+
 	"github.com/geanlabs/gean/internal/da"
+	"github.com/geanlabs/gean/internal/execution"
 	"github.com/geanlabs/gean/internal/p2p/validate"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/fulu"
 	"github.com/geanlabs/gean/internal/types/gloas"
 	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
@@ -106,6 +113,10 @@ func (a *api) decodeKind(data []byte, isSSZ bool, fork types.Fork, k kind) (any,
 // submit passes a message on. One that the node has seen counts as passed on: several nodes of a
 // validator client may each get it.
 func (a *api) submit(ctx context.Context, message any) error {
+	if m, ok := message.(*heze.SignedAggregateAndProof); ok && a.isFulu(m.Message.Aggregate.Data.Slot) {
+		// It reads the same in both forks, but has another root.
+		message = fulu.NewSignedAggregateAndProof(m)
+	}
 	err := a.Gossip.Submit(ctx, message)
 	if errors.Is(err, validate.ErrSeen) {
 		return nil
@@ -182,6 +193,9 @@ func (a *api) publishBlock(r *http.Request) (*answer, error) {
 	if err != nil {
 		return nil, badRequest("%v", err)
 	}
+	if block.Fulu != nil {
+		return a.publishFulu(r)
+	}
 	if err := a.readContainer(r, block.Value()); err != nil {
 		return nil, err
 	}
@@ -190,28 +204,118 @@ func (a *api) publishBlock(r *http.Request) (*answer, error) {
 			return nil, badRequest("body: %v", err)
 		}
 	}
+	root, err := a.config.SSZ().HashTreeRoot(block.Message())
+	if err != nil {
+		return nil, err
+	}
+	if err := a.gossipBlock(r, block, root); err != nil {
+		return nil, err
+	}
+	return imported(r, func(ctx context.Context) error { return a.Chain.ImportBlock(ctx, block) })
+}
+
+// gossipBlock publishes a block after the checks that the request wants.
+func (a *api) gossipBlock(r *http.Request, block *versioned.Block, root types.Root) error {
 	switch level := r.URL.Query().Get("broadcast_validation"); level {
 	case "", "gossip":
 	case "consensus", "consensus_and_equivocation":
 		// The gossip checks refuse a proposer's second block of a slot anyway.
 		if err := a.Chain.ImportBlock(r.Context(), block); err != nil {
-			return nil, badRequest("%v", err)
+			return badRequest("%v", err)
 		}
 	default:
-		return nil, badRequest("invalid broadcast_validation %q", level)
+		return badRequest("invalid broadcast_validation %q", level)
 	}
 	if err := a.Gossip.Submit(r.Context(), block.Value()); err != nil {
-		root, hashErr := a.config.SSZ().HashTreeRoot(block.Message())
-		if hashErr != nil {
-			return nil, hashErr
-		}
 		// Of a proposer's blocks, only the first may be sent again.
-		known, hasErr := a.Chain.Has(r.Context(), root)
-		if !errors.Is(err, validate.ErrSeen) || !known {
-			return nil, badRequest("%v", errors.Join(err, hasErr))
+		first, header := false, block.Header()
+		doErr := a.Chain.Do(r.Context(), func(c *validate.Checker) { first = c.IsFirst(header.Slot, header.ProposerIndex, root) })
+		if !errors.Is(err, validate.ErrSeen) || !first {
+			return badRequest("%v", errors.Join(err, doErr))
+		}
+	}
+	return nil
+}
+
+// publishFulu publishes a block that has its payload in it, and then the columns of its blobs, which come with it.
+func (a *api) publishFulu(r *http.Request) (*answer, error) {
+	in := new(fulu.SignedBlockContents)
+	if err := a.readContainer(r, in); err != nil {
+		return nil, err
+	}
+	block, message := &versioned.Block{Fulu: in.SignedBlock}, &in.SignedBlock.Message
+	if err := message.Body.CheckLimits(); err != nil {
+		return nil, badRequest("body: %v", err)
+	}
+	root, err := a.config.SSZ().HashTreeRoot(message)
+	if err != nil {
+		return nil, err
+	}
+	var columns []*izar.DataColumnSidecar
+	commitments, epoch := message.Body.BlobKZGCommitments, types.Epoch(uint64(message.Slot)/a.config.SlotsPerEpoch)
+	switch limit := a.config.GetBlobParameters(epoch).MaxBlobsPerBlock; {
+	case message.Slot > a.Chain.CurrentSlot()+1:
+		return nil, badRequest("block of future slot %d", message.Slot)
+	case uint64(len(commitments)) > limit:
+		return nil, badRequest("%d blobs, over the limit of %d", len(commitments), limit)
+	case len(in.Blobs) != len(commitments):
+		return nil, badRequest("%d blobs for %d commitments", len(in.Blobs), len(commitments))
+	}
+	if len(commitments) > 0 {
+		if columns, err = da.Sidecars(message.Slot, root, in.Blobs, in.KZGProofs); err != nil {
+			return nil, badRequest("blobs: %v", err)
+		}
+		// The check takes long, and a block that comes late gets no votes. The execution client of this node made those of
+		// its own blocks, which need none if they came back as they were.
+		if made := a.Chain.Made(root); made == nil || !sameBlobs(&made.Blobs, in) {
+			if err := checkColumns(columns, commitments); err != nil {
+				return nil, badRequest("blobs: %v", err)
+			}
+		}
+	}
+	// The block is not imported without them.
+	if err := a.Chain.AddColumns(r.Context(), columns); err != nil {
+		return nil, err
+	}
+	if err := a.gossipBlock(r, block, root); err != nil {
+		return nil, err
+	}
+	if len(columns) > 0 {
+		toFulu, err := da.ToFulu(a.config, block.Fulu)
+		if err != nil {
+			return nil, err
+		}
+		for _, column := range columns {
+			if err := a.Gossip.Publish(r.Context(), toFulu(column)); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return imported(r, func(ctx context.Context) error { return a.Chain.ImportBlock(ctx, block) })
+}
+
+// sameBlobs reports whether a block came back with the blobs and proofs that it was made with.
+func sameBlobs(made *execution.BlobsBundle, in *fulu.SignedBlockContents) bool {
+	return slices.Equal(made.Proofs, in.KZGProofs) && slices.EqualFunc(made.Blobs, in.Blobs, bytes.Equal)
+}
+
+// checkColumns verifies all columns of a block's blobs.
+func checkColumns(columns []*izar.DataColumnSidecar, commitments []types.KZGCommitment) error {
+	var group errgroup.Group
+	group.SetLimit(runtime.GOMAXPROCS(0))
+	for _, column := range columns {
+		group.Go(func() error {
+			if err := da.CheckSidecar(column, commitments); err != nil {
+				return err
+			}
+			return da.VerifySidecar(column, commitments)
+		})
+	}
+	return group.Wait()
+}
+
+func (a *api) isFulu(slot types.Slot) bool {
+	return a.config.ForkAt(types.Epoch(uint64(slot)/a.config.SlotsPerEpoch)) == types.Fulu
 }
 
 func (a *api) publishEnvelope(r *http.Request) (*answer, error) {

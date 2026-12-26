@@ -40,19 +40,21 @@ func (s *SignedAggregateAndProof) Heze() *heze.SignedAggregateAndProof {
 	}}
 }
 
+// NewSignedAggregateAndProof returns one of Heze as Fulu has it. The two share their memory.
+func NewSignedAggregateAndProof(s *heze.SignedAggregateAndProof) *SignedAggregateAndProof {
+	m := &s.Message
+	return &SignedAggregateAndProof{Signature: s.Signature, Message: AggregateAndProof{
+		AggregatorIndex: m.AggregatorIndex, Aggregate: Attestation(m.Aggregate), SelectionProof: m.SelectionProof,
+	}}
+}
+
 // NewPayloadRequest returns what the execution client is to judge of a block, in the containers of later forks. The two
 // share the memory of their lists.
 func (b *BeaconBlock) NewPayloadRequest(blobs []types.VersionedHash) *izar.NewPayloadRequest {
-	p, r := &b.Body.ExecutionPayload, &b.Body.ExecutionRequests
-	return &izar.NewPayloadRequest{
-		ExecutionPayload: izar.ExecutionPayload{
-			ParentHash: p.ParentHash, FeeRecipient: p.FeeRecipient, StateRoot: p.StateRoot, ReceiptsRoot: p.ReceiptsRoot, LogsBloom: p.LogsBloom,
-			PrevRandao: p.PrevRandao, BlockNumber: p.BlockNumber, GasLimit: p.GasLimit, GasUsed: p.GasUsed, Timestamp: p.Timestamp,
-			ExtraData: p.ExtraData, BaseFeePerGas: p.BaseFeePerGas, BlockHash: p.BlockHash, Transactions: p.Transactions,
-			Withdrawals: p.Withdrawals, BlobGasUsed: p.BlobGasUsed, ExcessBlobGas: p.ExcessBlobGas, SlotNumber: uint64(b.Slot),
-		},
-		VersionedHashes:       blobs,
-		ParentBeaconBlockRoot: b.ParentRoot,
-		ExecutionRequests:     izar.ExecutionRequests{Deposits: r.Deposits, Withdrawals: r.Withdrawals, Consolidations: r.Consolidations},
+	r := &izar.NewPayloadRequest{
+		VersionedHashes: blobs, ParentBeaconBlockRoot: b.ParentRoot, ExecutionRequests: *b.Body.ExecutionRequests.Izar(),
 	}
+	types.CopyShared(&r.ExecutionPayload, &b.Body.ExecutionPayload)
+	r.ExecutionPayload.SlotNumber = uint64(b.Slot)
+	return r
 }

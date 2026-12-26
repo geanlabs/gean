@@ -19,7 +19,8 @@ func testConfig(t *testing.T, values map[string]string) *Config {
 		"INACTIVITY_SCORE_BIAS": "4", "INACTIVITY_SCORE_RECOVERY_RATE": "16",
 		"EJECTION_BALANCE": "16000000000", "MIN_VALIDATOR_WITHDRAWABILITY_DELAY": "256", "UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY": "16384",
 		"MIN_PER_EPOCH_CHURN_LIMIT_ELECTRA": "64000000000", "CHURN_LIMIT_QUOTIENT_GLOAS": "16",
-		"CHURN_LIMIT_QUOTIENT": "32", "ATTESTATION_DUE_BPS": "3333", "MAX_PER_EPOCH_ACTIVATION_EXIT_CHURN_LIMIT": "128000000000",
+		"CHURN_LIMIT_QUOTIENT": "32", "ATTESTATION_DUE_BPS": "3333", "AGGREGATE_DUE_BPS": "6667", "SYNC_MESSAGE_DUE_BPS": "3332", "CONTRIBUTION_DUE_BPS": "6666",
+		"MAX_PER_EPOCH_ACTIVATION_EXIT_CHURN_LIMIT":  "128000000000",
 		"MAX_PER_EPOCH_ACTIVATION_CHURN_LIMIT_GLOAS": "128000000000", "SLOT_DURATION_MS": "6000", "ATTESTATION_DUE_BPS_GLOAS": "2500",
 		"PAYLOAD_DUE_BPS": "5000", "PAYLOAD_ATTESTATION_DUE_BPS": "7500", "PROPOSER_REORG_CUTOFF_BPS": "1667", "PROPOSER_SCORE_BOOST": "40",
 		"REORG_HEAD_WEIGHT_THRESHOLD": "20", "REORG_PARENT_WEIGHT_THRESHOLD": "160",
@@ -192,6 +193,15 @@ func TestChurnLimitsBeforeGloas(t *testing.T) {
 		"IZAR_FORK_EPOCH: 0", "IZAR_FORK_EPOCH: 1").Replace(config)
 	if _, err := ParseConfig([]byte(config)); err == nil || !strings.Contains(err.Error(), "EXIT_CHURN_LIMIT is not set") {
 		t.Errorf("from Fulu on: %v, want an error for the limit", err)
+	}
+}
+
+func TestDeadlinesAt(t *testing.T) {
+	c := testConfig(t, map[string]string{"BLOB_SCHEDULE": "[]", "FULU_FORK_EPOCH": "0", "GLOAS_FORK_EPOCH": "3", "CONTRIBUTION_DUE_BPS_GLOAS": "5001"})
+	for epoch, want := range map[Epoch]Deadlines{2: {3333, 6667, 3332, 6666}, 3: {2500, 5000, 2500, 5001}} {
+		if got := c.DeadlinesAt(epoch); got != want {
+			t.Errorf("epoch %d: %+v, want %+v", epoch, got, want)
+		}
 	}
 }
 

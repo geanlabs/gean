@@ -181,6 +181,9 @@ func TestWatchedDuties(t *testing.T) {
 	if len(d.payload[1]) != 3 || len(d.attesters[2]) != 2 || len(d.proposers) != 2 || len(d.sync) != 2 {
 		t.Errorf("changed what is known: %+v", d)
 	}
+	if d.payload = nil; c.duties(0).payload != nil {
+		t.Error("payload duties that are not known look like none")
+	}
 	c.Doppelganger = false
 	if c.watchNew(8, 1); c.watched[8] != nil {
 		t.Error("watched without being asked to")

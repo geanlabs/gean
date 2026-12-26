@@ -38,6 +38,11 @@ func (c *Chain) DutyState(ctx context.Context, epoch types.Epoch) (types.Root, *
 	if start := transition.ComputeStartSlotAtEpoch(c.Config, epoch); c.Config.ForkAt(epoch) == types.Izar && c.Config.ForkAt(at) != types.Izar {
 		slot = max(slot, min(start, transition.ComputeStartSlotAtEpoch(c.Config, c.Config.ForkEpoch(types.Izar))))
 	}
+	// The payload timeliness committees start with Gloas. Before it does, blocks could still change them.
+	if gloas := transition.ComputeStartSlotAtEpoch(c.Config, c.Config.ForkEpoch(types.Gloas)); c.Config.ForkAt(at) == types.Fulu &&
+		c.Config.ForkAt(epoch) != types.Fulu && c.CurrentSlot() >= gloas {
+		slot = max(slot, gloas)
+	}
 	s, err := c.stateAt(ctx, head.Head, slot)
 	return head.Head, s, err
 }
@@ -65,7 +70,7 @@ func (c *Chain) AttestationData(ctx context.Context, slot types.Slot) (*izar.Att
 			return
 		}
 		data.BeaconBlockRoot = head.Root
-		if headSlot < slot && head.Status == forkchoice.Full {
+		if headSlot < slot && head.Status == forkchoice.Full && c.forkOf(slot) != types.Fulu {
 			data.Index = 1
 		}
 		data.Target.Root, refusal = store.CheckpointRoot(head.Root, epoch)
@@ -88,6 +93,9 @@ func (c *Chain) AttestationData(ctx context.Context, slot types.Slot) (*izar.Att
 func (c *Chain) PayloadAttestationData(ctx context.Context, slot types.Slot) (*izar.PayloadAttestationData, error) {
 	if current := c.CurrentSlot(); slot != current {
 		return nil, fmt.Errorf("%w: slot %d at slot %d", ErrNoDuty, slot, current)
+	}
+	if c.forkOf(slot) == types.Fulu {
+		return nil, fmt.Errorf("%w: slot %d is of Fulu, in which nobody votes on payloads", ErrNoDuty, slot)
 	}
 	var data *izar.PayloadAttestationData
 	var refusal error

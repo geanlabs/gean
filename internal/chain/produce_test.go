@@ -55,6 +55,9 @@ func (n *testNode) publish(p *Produced) error {
 	if err != nil {
 		n.t.Fatal(err)
 	}
+	if p.Block.Fulu != nil {
+		return errors.Join(n.AddColumns(n.t.Context(), columns), n.ImportBlock(n.t.Context(), p.Block))
+	}
 	return errors.Join(n.ImportBlock(n.t.Context(), p.Block),
 		n.AddColumns(n.t.Context(), columns),
 		n.ImportPayload(n.t.Context(), p.Envelope))

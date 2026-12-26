@@ -62,6 +62,8 @@ func TestRunCommand(t *testing.T) {
 		{"bad leaves", append(requiredValidator[:len(requiredValidator):len(requiredValidator)], "--xmss-leaves", "5"), 2, "", "-xmss-leaves"},
 		{"used leaf", append(requiredValidator[:len(requiredValidator):len(requiredValidator)], "--first-unused-leaf", "0"), 2, "", "registration"},
 		{"long graffiti", append(requiredValidator[:len(requiredValidator):len(requiredValidator)], "--graffiti", strings.Repeat("g", 33)), 2, "", "33 bytes"},
+		{"no keys", []string{"validator", "--network", "net", "--data-dir", "data", "--fee-recipient", "0x0505050505050505050505050505050505050505"}, 2, "", "nothing to sign with"},
+		{"keys without passwords", []string{"validator", "--network", "net", "--data-dir", "data", "--fee-recipient", "0x0505050505050505050505050505050505050505", "--keys-dir", "keys"}, 2, "", "--secrets-dir need each other"},
 		{"BLS keys without passwords", append(requiredValidator[:len(requiredValidator):len(requiredValidator)], "--bls-keys-dir", "bls"), 2, "", "--bls-secrets-dir need each other"},
 		{"history help", []string{"validator", "export-history", "--help"}, 0, "", "-file"},
 		{"no history file", []string{"validator", "import-history", "--data-dir", "data"}, 2, "", "--file is required"},

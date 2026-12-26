@@ -13,6 +13,7 @@ import (
 	"github.com/geanlabs/gean/internal/core/crypto/bls"
 	"github.com/geanlabs/gean/internal/transition"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/fulu"
 	"github.com/geanlabs/gean/internal/types/gloas"
 	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
@@ -130,6 +131,8 @@ func SigningRoot(c *types.Config, genesisValidatorsRoot types.Root, object any) 
 	var epoch types.Epoch
 	at := func(slot types.Slot) types.Epoch { return computeEpochAtSlot(c, slot) }
 	switch o := object.(type) {
+	case *fulu.BeaconBlock:
+		domainType, epoch = domainBeaconProposer, at(o.Slot)
 	case *gloas.BeaconBlock:
 		domainType, epoch = domainBeaconProposer, at(o.Slot)
 	case *heze.BeaconBlock:
@@ -140,6 +143,8 @@ func SigningRoot(c *types.Config, genesisValidatorsRoot types.Root, object any) 
 		domainType, epoch = domainBeaconAttester, o.Target.Epoch
 	case types.Slot:
 		domainType, epoch, object = domainSelectionProof, at(o), &o
+	case *fulu.AggregateAndProof:
+		domainType, epoch = domainAggregateAndProof, at(o.Aggregate.Data.Slot)
 	case *heze.AggregateAndProof:
 		domainType, epoch = domainAggregateAndProof, at(o.Aggregate.Data.Slot)
 	case *izar.PayloadAttestationData:

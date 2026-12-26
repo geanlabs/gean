@@ -8,6 +8,7 @@ import (
 	"fmt"
 
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/gloas"
 	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
 )
@@ -38,6 +39,28 @@ func (b *BeaconBlock) Heze() *heze.BeaconBlock {
 		h.Body.AttesterSlashings = append(h.Body.AttesterSlashings, *b.Body.AttesterSlashings[i].Heze())
 	}
 	return h
+}
+
+// NewBeaconBlock returns a block of Heze as Fulu has it, with what only Fulu's has: a vote for the deposit contract's
+// state, the payload, and what comes with that. The two share the memory of their lists.
+func NewBeaconBlock(h *heze.BeaconBlock, vote gloas.Eth1Data, payload *izar.ExecutionPayload, requests *izar.ExecutionRequests,
+	commitments []types.KZGCommitment) *BeaconBlock {
+	b := &BeaconBlock{}
+	types.CopyShared(b, h)
+	types.CopyShared(&b.Body, &h.Body)
+	types.CopyShared(&b.Body.ExecutionPayload, payload)
+	types.CopyShared(&b.Body.ExecutionRequests, requests)
+	b.Body.Eth1Data, b.Body.BlobKZGCommitments = vote, commitments
+	for i := range h.Body.Attestations {
+		b.Body.Attestations = append(b.Body.Attestations, Attestation(h.Body.Attestations[i]))
+	}
+	for i := range h.Body.AttesterSlashings {
+		s := &h.Body.AttesterSlashings[i]
+		b.Body.AttesterSlashings = append(b.Body.AttesterSlashings, AttesterSlashing{
+			Attestation1: IndexedAttestation(s.Attestation1), Attestation2: IndexedAttestation(s.Attestation2),
+		})
+	}
+	return b
 }
 
 // Heze returns the slashing as Heze has it.

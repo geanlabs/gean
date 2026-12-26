@@ -64,6 +64,7 @@ bin/gean validator --network ./network --data-dir ./validator --keys-dir ./keys 
 
 On a network that gets to Izar later, validators sign with BLS keys until then. Give the client both kinds, the
 BLS keys with `--bls-keys-dir` and `--bls-secrets-dir`, and it changes over at the fork by itself.
+A network without Izar needs only the BLS keys, and no `--keys-dir` and `--secrets-dir`.
 
 `--beacon-nodes` takes several URLs, the preferred first. The client asks each once a slot how it is and uses the
 first of the fittest. If that fails or takes too long, it asks the next. Nothing is signed by the word of a node that

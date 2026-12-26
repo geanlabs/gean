@@ -15,6 +15,7 @@ import (
 	"github.com/geanlabs/gean/internal/crypto/keys"
 	"github.com/geanlabs/gean/internal/transition/heze"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/fulu"
 	"github.com/geanlabs/gean/internal/types/gloas"
 	hezetypes "github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
@@ -134,12 +135,16 @@ func TestBLSProposerSigningRoot(t *testing.T) {
 	block := blockOf(chain.Config, perEpoch)
 	envelope := &izar.ExecutionPayloadEnvelope{Payload: izar.ExecutionPayload{SlotNumber: uint64(perEpoch)}}
 	older := gloas.NewBeaconBlock(blockOf(chain.Config, perEpoch-1), gloas.Eth1Data{})
+	oldest := fulu.NewBeaconBlock(blockOf(chain.Config, perEpoch-1), gloas.Eth1Data{}, &izar.ExecutionPayload{}, &izar.ExecutionRequests{}, nil)
+	aggregate := &fulu.AggregateAndProof{Aggregate: fulu.Attestation{AggregationBits: []byte{1}, CommitteeBits: make([]byte, 1)}}
+	aggregate.Aggregate.Data.Slot = perEpoch
 	epoch := types.Epoch(1)
 	for _, tt := range []struct {
 		object, signed any
 		domain         byte
 		epoch          types.Epoch
 	}{
+		{oldest, oldest, 0, 0}, {aggregate, aggregate, 6, 1},
 		{older, older, 0, 0}, {block, block, 0, 1}, {epoch, &epoch, 2, 1}, {envelope, envelope, 0x0b, 1},
 		{gloas.NewExecutionPayloadEnvelope(envelope), gloas.NewExecutionPayloadEnvelope(envelope), 0x0b, 1},
 	} {
@@ -157,6 +162,9 @@ func TestSignBLSRefusesSlashable(t *testing.T) {
 	config := blsConfig(t)
 	block := func(slot types.Slot) *hezetypes.BeaconBlock { return blockOf(config, slot) }
 	older := func(slot types.Slot) *gloas.BeaconBlock { return gloas.NewBeaconBlock(block(slot), gloas.Eth1Data{}) }
+	oldest := func(slot types.Slot) *fulu.BeaconBlock {
+		return fulu.NewBeaconBlock(block(slot), gloas.Eth1Data{}, &izar.ExecutionPayload{}, &izar.ExecutionRequests{}, nil)
+	}
 	for _, tt := range []struct {
 		name   string
 		signed []any
@@ -173,6 +181,9 @@ func TestSignBLSRefusesSlashable(t *testing.T) {
 		{"earlier block", []any{block(15)}, older(4), false},
 		{"block of Gloas", nil, older(4), true},
 		{"second block of a slot of Gloas", []any{older(4)}, older(4), false},
+		{"block of Fulu", nil, oldest(4), true},
+		{"second block of a slot of Fulu", []any{oldest(4)}, oldest(4), false},
+		{"block of Gloas in a slot of one of Fulu", []any{oldest(4)}, older(4), false},
 		{"payload votes", []any{vote(9)}, vote(9), true},
 		{"block of Izar", nil, &izar.BeaconBlock{Slot: 8000}, false},
 		{"vote of Izar", nil, attestation(999, 1000), false},
