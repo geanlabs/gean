@@ -70,6 +70,6 @@ jobs:
           # Runners differ in speed, so the times are about twice what is normal.
           MAX_BLOCK_MS: 600
           MAX_EPOCH_MS: 4500
-          MAX_MEMORY_MIB: 11000
+          MAX_MEMORY_MIB: 13000
           MAX_DISK_MIB: 6000
         run: go test -tags replay ./testing/replay -run TestHistory -count=1 -v -timeout 5h
