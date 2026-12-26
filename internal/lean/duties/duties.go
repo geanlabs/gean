@@ -42,7 +42,8 @@ type Options struct {
 	Validators int
 	// NetworkHead returns the slot of the highest head of peers that the chain lacks, or 0.
 	NetworkHead func() (types.Slot, error)
-	// MaxProofs is how many proofs of votes to put in a block. Each takes about a second more to make it.
+	// MaxProofs is how many proofs of votes to put in a block at most. Each takes about a second more to make
+	// it, so there are fewer on a machine that is too slow for them.
 	MaxProofs int
 	// Committees is how the work of making proofs is shared.
 	Committees chain.Subnets
@@ -60,7 +61,11 @@ type Duties struct {
 	gate       gate
 	group      lifecycle.Group
 	// prove has a slot to make proofs at.
-	prove   chan types.Slot
+	prove chan types.Slot
+	// prover is held by whoever makes a proof. One uses all of the machine, so two at once are both late.
+	prover chan struct{}
+	// proofs is how many proofs of votes the next block may have. Whoever holds prover may use it.
+	proofs  int
 	metrics metrics
 	// inTime are the voters of the last slot's proofs that came before they counted for the head.
 	inTime voters
@@ -68,7 +73,7 @@ type Duties struct {
 
 // New returns duties that Run does. An aggregator makes proofs of votes.
 func New(o Options, aggregator bool) *Duties {
-	d := &Duties{Options: o, prove: make(chan types.Slot, 1), metrics: newMetrics()}
+	d := &Duties{Options: o, prove: make(chan types.Slot, 1), prover: make(chan struct{}, 1), proofs: o.MaxProofs, metrics: newMetrics()}
 	d.aggregator.Store(aggregator)
 	return d
 }
@@ -202,8 +207,21 @@ func (d *Duties) vote(ctx context.Context, slot types.Slot) {
 
 // propose makes the block of a slot that is about to start, and publishes it once it has.
 func (d *Duties) propose(ctx context.Context, slot types.Slot) {
+	if !d.holdProver(ctx) {
+		return
+	}
+	// The one before may have taken that long, and then others go on without this one.
+	if d.Slots.Slot(clock.UnixMilli(d.Clock)) > slot {
+		<-d.prover
+		logger.Warn(logger.Validator, "no time left to make the block of slot %d", slot)
+		return
+	}
 	start := time.Now()
 	b, err := d.build(slot)
+	if err == nil {
+		d.proofs = d.fit(len(b.Block.Body.Attestations), time.Since(start))
+	}
+	<-d.prover
 	if err != nil {
 		d.metrics.failed.Inc()
 		logger.Error(logger.Validator, "make the block of slot %d: %v", slot, err)
@@ -234,8 +252,33 @@ func (d *Duties) propose(ctx context.Context, slot types.Slot) {
 		slot, b.Block.ProposerIndex, len(b.Block.Body.Attestations), took.Round(time.Millisecond))
 }
 
+// holdProver waits until no proof is being made, and reports whether ctx was not done before. The caller
+// takes from d.prover once it is done.
+func (d *Duties) holdProver(ctx context.Context) bool {
+	select {
+	case d.prover <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// fit returns how many proofs the next block may have, after one with some of them took so long to make. It
+// has to be there when others vote.
+func (d *Duties) fit(proofs int, took time.Duration) int {
+	limit := time.Duration(d.Slots.StartOf(types.IntervalsPerSlot+voteInterval)-d.Slots.StartOf(buildInterval)) * time.Millisecond //nolint:gosec // less than a slot
+	switch {
+	case took > limit:
+		return max(1, d.proofs-1)
+	case proofs == d.proofs && took*time.Duration(proofs+1) <= limit*time.Duration(proofs):
+		return min(d.MaxProofs, d.proofs+1)
+	default:
+		return d.proofs
+	}
+}
+
 func (d *Duties) build(slot types.Slot) (*types.SignedBlock, error) {
-	p, err := d.Chain.Propose(slot, d.MaxProofs)
+	p, err := d.Chain.Propose(slot, d.proofs)
 	if err != nil {
 		return nil, err
 	}

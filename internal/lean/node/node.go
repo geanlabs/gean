@@ -57,7 +57,7 @@ type Config struct {
 	SpareAggregation bool
 	// Committees is how many subnets there are for votes. If it is 0 the network's files say.
 	Committees uint64
-	// MaxProofs is how many proofs of votes to put in a block.
+	// MaxProofs is how many proofs of votes to put in a block at most.
 	MaxProofs int
 	// Ungated has validators vote and propose while the node syncs.
 	Ungated bool

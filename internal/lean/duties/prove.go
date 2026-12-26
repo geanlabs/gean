@@ -45,7 +45,15 @@ func (d *Duties) proveVotes(ctx context.Context, slot types.Slot) {
 			return
 		}
 	}
+	if !d.holdProver(ctx) {
+		return
+	}
+	defer func() { <-d.prover }()
+	// If it was the node's own block that took long, these votes are late.
 	started := d.Clock.Now()
+	if !started.Before(next) {
+		return
+	}
 	end := started.Add(next.Sub(due))
 	// The prover needs all of the machine, as does the block of the next slot.
 	limit := maxJobs

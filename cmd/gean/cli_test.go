@@ -51,6 +51,7 @@ func TestRunCommand(t *testing.T) {
 		{"lean with one port for two", []string{"lean", "--network", "net", "--data-dir", "data", "--discovery-port", "9000"}, 2, "", "are both 9000"},
 		{"lean subnets for nothing", []string{"lean", "--network", "net", "--data-dir", "data", "--aggregate-subnets", "1"}, 2, "", "are for an --aggregator"},
 		{"lean subnets that are none", []string{"lean", "--network", "net", "--data-dir", "data", "--aggregator", "--aggregate-subnets", "1,x"}, 2, "", "not a list of numbers"},
+		{"lean without votes in blocks", []string{"lean", "--network", "net", "--data-dir", "data", "--max-proofs-per-block", "0"}, 2, "", "1 or more"},
 		{"lean without its files", []string{"lean", "--network", "net", "--data-dir", "data"}, 1, "", "gean lean: network files: "},
 		{"keygen help", []string{"lean", "keygen", "--help"}, 0, "", "-validators"},
 		{"keygen without a directory", []string{"lean", "keygen"}, 2, "", "--output is required"},

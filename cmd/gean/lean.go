@@ -70,7 +70,7 @@ func parseLean(args []string, stderr io.Writer) (*node.Config, error) {
 	})
 	flags.BoolVar(&cfg.SpareAggregation, "skip-redundant-aggregation", false, "leave proofs to other aggregators that would make them too. Every subnet of votes has to have an aggregator that starts there")
 	flags.Uint64Var(&cfg.Committees, "attestation-committee-count", 0, "how many subnets of votes the network has (default: what its validator-config.yaml says, or 1)")
-	flags.IntVar(&cfg.MaxProofs, "max-proofs-per-block", 3, "how many proofs of votes to put in a block. Each takes about a second more to make it")
+	flags.IntVar(&cfg.MaxProofs, "max-proofs-per-block", 3, "how many proofs of votes to put in a block at most. There are fewer on a machine that is too slow for them")
 	flags.BoolVar(&cfg.Ungated, "disable-duty-sync-gate", false, "have validators vote and propose while the node is behind its peers")
 	if err := flags.Parse(args); err != nil {
 		return nil, err
@@ -84,6 +84,9 @@ func parseLean(args []string, stderr io.Writer) (*node.Config, error) {
 		return nil, errUsage
 	case !cfg.Aggregator && (len(cfg.AggregateSubnets) > 0 || cfg.SpareAggregation):
 		fmt.Fprintln(stderr, "--aggregate-subnets and --skip-redundant-aggregation are for an --aggregator")
+		return nil, errUsage
+	case cfg.MaxProofs < 1:
+		fmt.Fprintln(stderr, "--max-proofs-per-block has to be 1 or more")
 		return nil, errUsage
 	}
 	cfg.APIAddress, cfg.MetricsAddress = serve()

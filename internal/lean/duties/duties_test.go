@@ -365,3 +365,59 @@ func TestCoverage(t *testing.T) {
 	n.reportSlot(1, voters{0: true, 3: true})
 	diff(2, 1)
 }
+
+// Nothing is proved while something else is, nor what is late by then.
+func TestOneProofAtATime(t *testing.T) {
+	t.Parallel()
+	network := leantest.New(t, 1, 15)
+	n := newNode(t, network, 1)
+	n.run()
+	n.prover <- struct{}{}
+	n.at(0, voteInterval)
+	n.votes(0, 1)
+	n.at(0, proveInterval)
+	n.at(0, 3)
+	n.quiet("the prover is busy")
+	<-n.prover
+	n.quiet("the votes are late")
+	n.counts("proofs made", n.metrics.proveTime, 0)
+
+	n.prover <- struct{}{}
+	n.at(0, buildInterval)
+	n.at(1, 0)
+	n.quiet("the prover is busy")
+	<-n.prover
+	if b, ok := n.next("block").message.(*types.SignedBlock); !ok || b.Block.Slot != 1 {
+		t.Errorf("got %+v, want the block of slot 1", b)
+	}
+
+	n.prover <- struct{}{}
+	n.at(1, buildInterval)
+	n.at(3, 0)
+	<-n.prover
+	n.quiet("the slot of the block is over")
+	n.counts("blocks made", n.metrics.buildTime, 1)
+}
+
+func TestFit(t *testing.T) {
+	d := New(Options{Slots: types.SlotClock{SlotMs: types.DefaultSlotMs}, MaxProofs: 3}, false)
+	for i, test := range []struct {
+		proofs int
+		took   time.Duration
+		want   int
+	}{
+		{3, 1600 * time.Millisecond, 3}, // just in time
+		{3, 1601 * time.Millisecond, 2},
+		{2, 1100 * time.Millisecond, 2}, // one more would take too long
+		{2, 5 * time.Second, 1},
+		{0, 5 * time.Second, 1},        // a block has room for one at least
+		{0, 100 * time.Millisecond, 1}, // which says nothing of one with proofs
+		{1, 800 * time.Millisecond, 2},
+		{2, time.Second, 3},
+		{3, time.Second, 3}, // as many as may be
+	} {
+		if d.proofs = d.fit(test.proofs, test.took); d.proofs != test.want {
+			t.Fatalf("step %d: %d proofs, want %d", i, d.proofs, test.want)
+		}
+	}
+}
