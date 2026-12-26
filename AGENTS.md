@@ -32,7 +32,10 @@ internal/signer/       signs with validators' keys, and keeps the history of wha
 internal/telemetry/    measurements for an OpenTelemetry collector, in the events that clients share
 internal/validator/    the validator client, which talks to a node by the Beacon API only
 internal/node/         wires the node together; only cmd/gean imports it
+internal/lean/         lean Ethereum, a chain of its own that shares only core with the rest: types, transition
+                       and forkchoice
 testing/spectest/      consensus-spec reference tests
+testing/spectest/lean/ leanSpec reference tests
 testing/commithook/    tests the hook that wants a change prepared before a commit
 testing/speclinks/     checks the links into the consensus specs
 testing/testchain/     makes valid chains for tests

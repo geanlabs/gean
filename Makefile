@@ -88,7 +88,7 @@ presets: $(SPECS_DIR)/.done ## Copy the pinned consensus-specs presets and defau
 	@cp $(SPECS_DIR)/configs/minimal.yaml $(SPECS_DIR)/configs/mainnet.yaml testing/spectest/configs
 
 generate: ## Regenerate the SSZ code from the containers
-	go generate ./internal/types/...
+	go generate ./internal/types/... ./internal/lean/types
 
 lint: ## Run linters; any finding fails
 	@command -v golangci-lint >/dev/null || { echo "golangci-lint not found: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest"; exit 1; }
