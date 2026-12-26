@@ -2,6 +2,7 @@ package syncer
 
 import (
 	"context"
+	"encoding/binary"
 	"testing"
 	"time"
 
@@ -142,31 +143,52 @@ func TestLookUp(t *testing.T) {
 	if ours.syncer.isCooling(hosts[2].PeerID()) {
 		t.Error("a peer is left alone for what it does not have")
 	}
+	if ours.syncer.isCooling(hosts[1].PeerID()) {
+		t.Error("the peer that has the blocks is left alone")
+	}
 }
 
-// liar is a peer that says its head is at a slot, and answers with some blocks.
-func liar(t *testing.T, h *host.Host, genesis types.Checkpoint, slot types.Slot, blocks ...*types.SignedBlock) types.Checkpoint {
-	status := types.Status{Finalized: genesis, Head: types.Checkpoint{Root: types.Root{9}, Slot: slot}}
+// fake is a peer that says its head is at a slot, and that answers a request for blocks from a slot on with
+// what blocks returns.
+func fake(t *testing.T, h *host.Host, genesis, head types.Checkpoint, blocks func(start types.Slot) []*types.SignedBlock) {
+	status := types.Status{Finalized: genesis, Head: head}
 	e := exchange.New(h, exchange.Limits{Answer: 1 << 30, Rate: 1 << 30, Burst: 1 << 30})
-	answer := func(payloads ...func() ([]byte, error)) func(peer.ID, []byte) exchange.Answer {
-		return func(peer.ID, []byte) exchange.Answer {
-			return func(yield func(exchange.Chunk, error) bool) {
-				for _, marshal := range payloads {
-					payload, err := marshal()
-					if !yield(exchange.Chunk{Payload: payload}, err) {
-						return
-					}
+	e.Handle(t.Context(), &exchange.Protocol{ID: "/leanconsensus/req/status/1/ssz_snappy", Name: "status", RequestSize: 80}, func(peer.ID, []byte) exchange.Answer {
+		return func(yield func(exchange.Chunk, error) bool) {
+			payload, err := status.MarshalSSZ()
+			yield(exchange.Chunk{Payload: payload}, err)
+		}
+	})
+	e.Handle(t.Context(), &exchange.Protocol{ID: "/leanconsensus/req/blocks_by_range/1/ssz_snappy", Name: "blocks_by_range", RequestSize: 16}, func(_ peer.ID, request []byte) exchange.Answer {
+		return func(yield func(exchange.Chunk, error) bool) {
+			for _, b := range blocks(types.Slot(binary.LittleEndian.Uint64(request))) {
+				payload, err := b.MarshalSSZ()
+				if !yield(exchange.Chunk{Payload: payload}, err) {
+					return
 				}
 			}
 		}
-	}
-	e.Handle(t.Context(), &exchange.Protocol{ID: "/leanconsensus/req/status/1/ssz_snappy", Name: "status", RequestSize: 80}, answer(status.MarshalSSZ))
-	var payloads []func() ([]byte, error)
-	for _, b := range blocks {
-		payloads = append(payloads, b.MarshalSSZ)
-	}
-	e.Handle(t.Context(), &exchange.Protocol{ID: "/leanconsensus/req/blocks_by_range/1/ssz_snappy", Name: "blocks_by_range", RequestSize: 16}, answer(payloads...))
-	return status.Head
+	})
+}
+
+// A peer may send less than what was asked for, and has to be asked again.
+func TestShortAnswers(t *testing.T) {
+	t.Parallel()
+	n := leantest.New(t, 4, 15)
+	hosts := leantest.Hosts(t, 2)
+	ours, theirs := start(t, n, hosts[0]), n.Open(t)
+	blocks := n.Extend(t, theirs, 3)
+	leantest.Tick(t, 3, ours.Chain)
+	ours.syncer.window = 64
+	fake(t, hosts[1], ours.Status().Head, theirs.Status().Head, func(start types.Slot) []*types.SignedBlock {
+		if start > 3 {
+			return nil
+		}
+		return blocks[start-1 : start]
+	})
+	leantest.Connect(t, hosts[0], hosts[1])
+	ours.run(t)
+	eventually(t, "it caught up", func() bool { return ours.Status().Head == theirs.Status().Head })
 }
 
 func TestLiars(t *testing.T) {
@@ -180,12 +202,18 @@ func TestLiars(t *testing.T) {
 	forged := *blocks[0]
 	forged.Proof.Proof = blocks[1].Proof.Proof
 	bad, future := hosts[2], hosts[3]
-	liarHead := liar(t, bad, genesis, 3, &forged)
-	liar(t, future, genesis, 9)
+	badHead, futureHead := types.Checkpoint{Root: types.Root{9}, Slot: 3}, types.Checkpoint{Root: types.Root{9}, Slot: 9}
+	fake(t, bad, genesis, badHead, func(start types.Slot) []*types.SignedBlock {
+		if start > 1 {
+			return nil
+		}
+		return []*types.SignedBlock{&forged}
+	})
+	fake(t, future, genesis, futureHead, func(types.Slot) []*types.SignedBlock { return nil })
 	leantest.Connect(t, hosts[0], bad)
 	leantest.Connect(t, hosts[0], future)
-	ours.knows(t, bad.PeerID(), liarHead)
-	eventually(t, "the other is known", func() bool { return len(ours.network.Peers()) == 2 })
+	ours.knows(t, bad.PeerID(), badHead)
+	ours.knows(t, future.PeerID(), futureHead)
 	if got := networkHead(t, ours); got != 3 {
 		t.Errorf("network head %d", got)
 	}
