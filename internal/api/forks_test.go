@@ -622,7 +622,7 @@ func TestSubscribe(t *testing.T) {
 	}{
 		{"no aggregator", entry(3, 1, 0, false), 200, false},
 		{"no such committee", entry(3, 1, 1, true), 400, false},
-		{"a late epoch", entry(16, 1, 0, true), 400, false},
+		{"a late epoch", entry(24, 1, 0, true), 400, false},
 		{"a bad slot", `[{"slot":"x","committee_index":"0","committees_at_slot":"1"}]`, 400, false},
 		{"an aggregator", entry(9, 1, 0, true), 200, true},
 	} {

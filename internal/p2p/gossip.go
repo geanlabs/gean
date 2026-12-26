@@ -127,7 +127,7 @@ func (g *Gossip) Update(epoch types.Epoch, columnSubnets []uint64) error {
 }
 
 // Aggregate has the node join the subnet of a committee at the next Update, as a validator aggregates its votes. It takes
-// how many committees the slot has. A slot of an epoch after the next is refused.
+// how many committees the slot has. A slot of an epoch long after the next is refused.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/validator.md#lookahead
 func (g *Gossip) Aggregate(slot types.Slot, committees uint64, index types.CommitteeIndex) error {
@@ -135,7 +135,8 @@ func (g *Gossip) Aggregate(slot types.Slot, committees uint64, index types.Commi
 	if committees > g.config.MaxCommitteesPerSlot || uint64(index) >= committees {
 		return fmt.Errorf("no committee %d of %d", index, committees)
 	}
-	if epoch > current+1 {
+	// The last Update may be of the epoch before, as validators ask for theirs right when one starts.
+	if epoch > current+2 {
 		return fmt.Errorf("slot %d is of epoch %d, but it is epoch %d", slot, epoch, current)
 	}
 	// Nobody aggregates in Izar.
