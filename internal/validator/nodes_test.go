@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,7 +31,7 @@ func usableNodes(t *testing.T, c *types.Config, urls ...string) *beaconNodes {
 	return nodes
 }
 
-const ourGenesis = `{"genesis_time":"5","genesis_validators_root":"0x01"}`
+const ourGenesis = `{"genesis_time":"5","genesis_validators_root":"0x01","genesis_fork_version":"0x09000001"}`
 
 // statusNode is a node that says how it is. It hangs if that is empty.
 type statusNode struct {
@@ -110,7 +111,7 @@ func TestFittestNodeFirst(t *testing.T) {
 	servers[1].set(ourGenesis, `"sync_distance":"99","is_syncing":true`)
 	servers[2].set(ourGenesis, `"sync_distance":"9"`)
 	servers[3].set(ourGenesis, `"sync_distance":"0","is_optimistic":true`)
-	servers[4].set(`{"genesis_time":"5","genesis_validators_root":"0x02"}`, `"sync_distance":"0"`)
+	servers[4].set(strings.Replace(ourGenesis, "0x01", "0x02", 1), `"sync_distance":"0"`)
 	servers[5].set(ourGenesis, `"sync_distance":"0","el_offline":true`)
 	servers[6].set(ourGenesis, `"sync_distance":"8"`)
 	check()
@@ -122,8 +123,9 @@ func TestFittestNodeFirst(t *testing.T) {
 	}
 	servers[4].set(ourGenesis, `"sync_distance":"0"`)
 	servers[0].set(ourGenesis, `"sync_distance":"0"`)
+	servers[7].set(strings.Replace(ourGenesis, "0x09000001", "0x09000002", 1), `"sync_distance":"0"`)
 	check()
-	if got := nodes.order(query{}); !slices.Equal(got, []int{0, 4, 6, 7, 3, 5, 2, 1}) {
+	if got := nodes.order(query{}); !slices.Equal(got, []int{0, 4, 6, 3, 5, 2, 1}) {
 		t.Errorf("to ask after two came back: %v", got)
 	}
 }
@@ -232,5 +234,74 @@ func TestDoppelgangerWithTwoNodes(t *testing.T) {
 				t.Errorf("may sign after slot %d and another client seen in %d, want %d and %d", signs, found, tt.signs, tt.found)
 			}
 		})
+	}
+}
+
+// A node that lacks the block of a slot has no payload vote to give, but another may.
+func TestPayloadVoteOfAnotherNode(t *testing.T) {
+	const votes = "/eth/v1/beacon/pool/payload_attestations"
+	data := `{"data":{"beacon_block_root":"0x` + strings.Repeat("22", 32) + `","slot":"63","payload_present":true,"blob_data_available":true}}`
+	for _, has := range []bool{true, false} {
+		second := &recordingNode{answers: map[string]string{votes: "{}"}}
+		c := newBLSClient(t, 63, second)
+		var asked atomic.Int32
+		lacking := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost {
+				w.WriteHeader(http.StatusNotFound) // The vote goes to the other node.
+				return
+			}
+			asked.Add(1)
+			w.WriteHeader(http.StatusNoContent)
+		})
+		first := httptest.NewServer(lacking)
+		t.Cleanup(first.Close)
+		urls := []string{first.URL, c.nodes.list[0].url}
+		if has {
+			second.answers["/eth/v1/validator/payload_attestation_data"] = data
+		} else {
+			other := httptest.NewServer(lacking)
+			t.Cleanup(other.Close)
+			urls[1] = other.URL
+		}
+		c.nodes = usableNodes(t, c.config, urls...)
+		c.genesisMs -= c.config.SlotDurationMs / 2 // The vote is due.
+		c.known = map[types.Epoch]*epochDuties{7: {payload: map[types.Slot][]types.ValidatorIndex{63: {7}}}}
+		if err := c.votePayload(t.Context(), 63); err != nil {
+			t.Errorf("the second has it %t: %v", has, err)
+		}
+		if got := second.bodies[votes]; (got != "") != has || asked.Load() == 0 {
+			t.Errorf("the second has it %t: sent %q", has, got)
+		}
+		if n := c.nodes.list[0]; n.rank != ready {
+			t.Errorf("a node without the block %s", n.rank)
+		}
+		if has {
+			// That one has none does not hide that the other fails.
+			delete(second.answers, "/eth/v1/validator/payload_attestation_data")
+			if err := c.votePayload(t.Context(), 63); err == nil {
+				t.Error("no error of a node that fails")
+			}
+		}
+	}
+}
+
+// Duties are what validators sign by, so a node that syncs is not asked for them.
+func TestNoDutiesFromSyncingNodes(t *testing.T) {
+	var asked atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked.Add(1)
+		_, _ = w.Write([]byte(`{"data":[]}`))
+	}))
+	t.Cleanup(server.Close)
+	config := testchain.Config(t)
+	c := &client{config: config, nodes: usableNodes(t, config, server.URL)}
+	for _, unfit := range []bool{true, false} {
+		asked.Store(0)
+		c.nodes.list[0].unfit = unfit
+		_, err := c.fetch(t.Context(), 3, []string{"7"})
+		_, syncErr := c.syncDuties(t.Context(), 3, []string{"7"})
+		if errors.Is(err, errNoNode) != unfit || errors.Is(syncErr, errNoNode) != unfit || (asked.Load() == 0) != unfit {
+			t.Errorf("unfit %t: asked %d times, %v, %v", unfit, asked.Load(), err, syncErr)
+		}
 	}
 }

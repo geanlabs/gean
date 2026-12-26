@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -213,8 +214,6 @@ func Run(ctx context.Context, cfg Config) (err error) {
 
 // waitForGenesis returns the genesis validators root, once a node of the network answers.
 func (c *client) waitForGenesis(ctx context.Context) (types.Root, error) {
-	// Nodes differ in which they give if the chain starts with a later fork.
-	configured, first := c.config.ForkVersion(types.Phase0), c.config.ComputeForkVersion(0)
 	for {
 		var failed nodeErrors
 		others := 0
@@ -222,9 +221,9 @@ func (c *client) waitForGenesis(ctx context.Context) (types.Root, error) {
 			request, cancel := context.WithTimeout(ctx, requestTime)
 			g, err := n.genesis(request)
 			cancel()
-			if err == nil && g.ForkVersion != hexString(configured[:]) && g.ForkVersion != hexString(first[:]) {
+			if err == nil && !slices.Contains(c.nodes.forkVersions, g.ForkVersion) {
 				others++
-				err = fmt.Errorf("the node is on a network with genesis fork version %s, not %x", g.ForkVersion, first)
+				err = fmt.Errorf("the node is on a network with genesis fork version %s, not %s", g.ForkVersion, c.nodes.forkVersions[0])
 			}
 			if err == nil {
 				c.nodes.genesis, c.genesisMs = g, g.Time*1000
@@ -501,11 +500,13 @@ func (c *client) votePayload(ctx context.Context, slot types.Slot) error {
 	path := fmt.Sprintf("/eth/v1/validator/payload_attestation_data?slot=%d", slot)
 	early := false
 	wait := func(n *beaconNode) { early = c.await(ctx, n, "execution_payload_available", slot, due) }
-	// It is nil if there is no block, and so nothing to vote on.
+	// A node has nothing if it has no block.
 	read := func(ctx context.Context, n *beaconNode) (*izar.PayloadAttestationData, error) {
 		data := new(izar.PayloadAttestationData)
-		if ok, err := n.container(ctx, "GET", path, data); err != nil || !ok {
+		if ok, err := n.container(ctx, "GET", path, data); err != nil {
 			return nil, err
+		} else if !ok {
+			return nil, errNothing
 		}
 		if data.Slot != slot {
 			return nil, fmt.Errorf("the node wants a payload vote of slot %d", data.Slot)
@@ -513,14 +514,17 @@ func (c *client) votePayload(ctx context.Context, slot types.Slot) error {
 		return data, nil
 	}
 	data, err := ask(ctx, c.nodes, query{toSign: true, wait: wait}, read)
-	if early && (err != nil || data == nil || !data.PayloadPresent || !data.BlobDataAvailable) {
+	if early && (err != nil || !data.PayloadPresent || !data.BlobDataAvailable) {
 		// Only a vote that all is there can be cast before the deadline.
 		if !c.sleepUntil(ctx, due) {
 			return ctx.Err()
 		}
 		data, err = ask(ctx, c.nodes, query{toSign: true}, read)
 	}
-	if err != nil || data == nil {
+	if errors.Is(err, errNothing) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
 	fork := c.config.ForkAt(c.epoch(slot))

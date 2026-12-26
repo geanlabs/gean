@@ -42,10 +42,17 @@ type beaconNodes struct {
 	clock    clock.Clock
 	// genesis is of the network, once a node told.
 	genesis genesis
+	// forkVersions are those that a node of the network may give for its genesis.
+	forkVersions []string
 }
 
 func newBeaconNodes(c *types.Config, addresses []string, at clock.Clock) (*beaconNodes, error) {
-	b := &beaconNodes{patience: time.Duration(c.SlotDurationMs) * time.Millisecond / 4, clock: at} //nolint:gosec // It is some seconds.
+	// Nodes differ in which they give if the chain starts with a later fork.
+	configured, first := c.ForkVersion(types.Phase0), c.ComputeForkVersion(0)
+	b := &beaconNodes{
+		patience: time.Duration(c.SlotDurationMs) * time.Millisecond / 4, //nolint:gosec // It is some seconds.
+		clock:    at, forkVersions: []string{hexString(first[:]), hexString(configured[:])},
+	}
 	for _, address := range addresses {
 		n, err := newBeaconNode(c, address)
 		if err != nil {
@@ -102,12 +109,16 @@ func (b *beaconNodes) usable(q query) []*beaconNode {
 	return nodes
 }
 
+// errNothing is the answer of a node that has nothing to give. Another may have it.
+var errNothing = errors.New("the node has none")
+
 var errNoNode = errors.New("no beacon node of the network is synced and has verified its head")
 
-// ask returns what f gets from the first node that has it.
+// ask returns what f gets from the first node that has it. The error is errNothing if no node failed, but none has it.
 func ask[T any](ctx context.Context, b *beaconNodes, q query, f func(context.Context, *beaconNode) (T, error)) (T, error) {
 	var none T
 	var failed nodeErrors
+	nothing := false
 	nodes := b.usable(q)
 	for i, n := range nodes {
 		if q.wait != nil {
@@ -125,6 +136,10 @@ func ask[T any](ctx context.Context, b *beaconNodes, q query, f func(context.Con
 		if err == nil {
 			return answer, nil
 		}
+		if errors.Is(err, errNothing) {
+			nothing = true
+			continue
+		}
 		n.failed(ctx, err)
 		failed = append(failed, nodeError{n, err})
 	}
@@ -135,6 +150,8 @@ func ask[T any](ctx context.Context, b *beaconNodes, q query, f func(context.Con
 		return none, failed
 	case ctx.Err() != nil:
 		return none, context.Cause(ctx)
+	case nothing:
+		return none, errNothing
 	}
 	return none, errNoNode
 }
@@ -216,7 +233,7 @@ func (b *beaconNodes) check(ctx context.Context, n *beaconNode) {
 	defer cancel()
 	g, err := n.genesis(limited)
 	var health health
-	ours := g.Time == b.genesis.Time && g.ValidatorsRoot == b.genesis.ValidatorsRoot
+	ours := g.Time == b.genesis.Time && g.ValidatorsRoot == b.genesis.ValidatorsRoot && slices.Contains(b.forkVersions, g.ForkVersion)
 	if err == nil && ours {
 		health, err = n.health(limited)
 	}

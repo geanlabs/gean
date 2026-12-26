@@ -189,12 +189,12 @@ func (c *client) findValidators(ctx context.Context, epoch types.Epoch) error {
 }
 
 func (c *client) syncDuties(ctx context.Context, epoch types.Epoch, indices []string) ([]syncDuty, error) {
-	list, err := ask(ctx, c.nodes, query{}, func(ctx context.Context, n *beaconNode) ([]syncDuty, error) { return n.syncDuties(ctx, epoch, indices) })
+	list, err := ask(ctx, c.nodes, query{toSign: true}, func(ctx context.Context, n *beaconNode) ([]syncDuty, error) { return n.syncDuties(ctx, epoch, indices) })
 	return slices.DeleteFunc(list, func(one syncDuty) bool { return !c.signs(one.Validator, c.config.ForkAt(epoch)) }), err
 }
 
 func (c *client) fetch(ctx context.Context, epoch types.Epoch, indices []string) (*epochDuties, error) {
-	return ask(ctx, c.nodes, query{}, func(ctx context.Context, n *beaconNode) (*epochDuties, error) {
+	return ask(ctx, c.nodes, query{toSign: true}, func(ctx context.Context, n *beaconNode) (*epochDuties, error) {
 		return c.fetchFrom(ctx, n, epoch, indices)
 	})
 }
