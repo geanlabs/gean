@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -186,6 +187,32 @@ func TestTopicsAcrossForks(t *testing.T) {
 		}
 		if got, want := slices.Sorted(maps.Keys(g.joined)), slices.Sorted(slices.Values(tt.want)); !slices.Equal(got, want) {
 			t.Errorf("epoch %d: topics\n%s\nwant\n%s", tt.epoch, strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+	}
+}
+
+// Each topic has the container of its fork, though empty ones may encode to the same bytes.
+func TestContainersOfTopics(t *testing.T) {
+	config := configWith(t, map[string]string{"GLOAS": "2", "HEZE": "3", "IZAR": "6"})
+	g := NewGossip(config, newHosts(t, config)[0], genesisRoot, &testChain{}, clock.Real{}, nil)
+	for epoch, want := range map[types.Epoch]map[string]any{
+		0: {
+			"beacon_block": &fulu.SignedBeaconBlock{}, "data_column_sidecar_5": &fulu.DataColumnSidecar{},
+			"attester_slashing": &fulu.AttesterSlashing{}, "beacon_aggregate_and_proof": &fulu.SignedAggregateAndProof{},
+		},
+		2: {
+			"beacon_block": &gloas.SignedBeaconBlock{}, "data_column_sidecar_5": &izar.DataColumnSidecar{},
+			"attester_slashing": &heze.AttesterSlashing{}, "beacon_aggregate_and_proof": &heze.SignedAggregateAndProof{},
+		},
+	} {
+		topics, err := g.topics(epoch, []uint64{5})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, container := range want {
+			if got := topics[name].message(); reflect.TypeOf(got) != reflect.TypeOf(container) {
+				t.Errorf("epoch %d: %s has %T, want %T", epoch, name, got, container)
+			}
 		}
 	}
 }

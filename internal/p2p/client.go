@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"slices"
 
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -231,10 +230,7 @@ func (s *Service) EnvelopesByRoot(ctx context.Context, id peer.ID, roots []types
 
 // decodeColumn returns a column of any fork. Its block has what else those of Fulu carry, so that is left out unchecked.
 func (s *Service) decodeColumn(fork types.Fork, payload []byte) (*izar.DataColumnSidecar, error) {
-	switch {
-	case fork < types.Fulu:
-		return nil, fmt.Errorf("column of %s", fork)
-	case fork == types.Fulu:
+	if fork == types.Fulu {
 		column := new(fulu.DataColumnSidecar)
 		if err := s.config.SSZ().UnmarshalSSZ(column, payload); err != nil {
 			return nil, err

@@ -173,7 +173,11 @@ func TestFuluBadBlockDoesNotWait(t *testing.T) {
 // The genesis block of Fulu has no payload to tell the execution client of, but the first block does.
 func TestFuluGenesisHead(t *testing.T) {
 	f, n := newFuluNode(t, 1)
-	if err := n.Do(t.Context(), func(*validate.Checker) { n.tellEngine() }); err != nil {
+	if err := n.Do(t.Context(), func(*validate.Checker) {
+		// As if a block had been the head, and was found invalid.
+		n.sent.Slot = 1
+		n.tellEngine()
+	}); err != nil {
 		t.Fatal(err)
 	}
 	b := f.Build(f.First(), 1, 0, 0)
