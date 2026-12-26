@@ -299,11 +299,15 @@ func (c *Chain) columnsFromBlobs(block *fulu.SignedBeaconBlock, root types.Root,
 	if err != nil {
 		return nil, err
 	}
-	var columns []*izar.DataColumnSidecar
-	for _, index := range wanted {
-		columns = append(columns, all[index])
+	toFulu, err := da.ToFulu(c.Config, block)
+	if err != nil {
+		return nil, err
 	}
-	return da.ToFulu(c.Config, block, columns)
+	var columns []*fulu.DataColumnSidecar
+	for _, index := range wanted {
+		columns = append(columns, toFulu(all[index]))
+	}
+	return columns, nil
 }
 
 func (c *Chain) addBlock(pending *importer.PendingBlock, err error, done []func(error)) {

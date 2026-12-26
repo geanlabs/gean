@@ -2,7 +2,6 @@ package testchain
 
 import (
 	"bytes"
-	"encoding/binary"
 	"fmt"
 	"testing"
 
@@ -71,9 +70,7 @@ func (f *Fulu) Build(parent *FuluBlock, slot types.Slot, blobs int, extra byte) 
 	epoch := types.Epoch(uint64(slot) / f.Config.SlotsPerEpoch)
 	signed := &fulu.SignedBeaconBlock{Message: fulu.BeaconBlock{Slot: slot, ProposerIndex: proposer, ParentRoot: parent.Root}}
 	body := &signed.Message.Body
-	var epochRoot types.Root
-	binary.LittleEndian.PutUint64(epochRoot[:], uint64(epoch))
-	body.RandaoReveal = f.Sign(proposer, epochRoot, [4]byte{2}, epoch)
+	body.RandaoReveal = f.RevealOf(proposer, epoch)
 	body.Eth1Data = before.Fulu.Eth1Data
 	body.SyncAggregate.SyncCommitteeBits = make([]byte, f.Config.SyncCommitteeSize/8)
 	body.SyncAggregate.SyncCommitteeSignature = types.BLSSignature{0xc0}
@@ -96,7 +93,7 @@ func (f *Fulu) Build(parent *FuluBlock, slot types.Slot, blobs int, extra byte) 
 		f.t.Fatal(err)
 	}
 	b := &FuluBlock{Root: f.root(&signed.Message), Signed: signed, State: post}
-	signed.Signature = f.Sign(proposer, b.Root, [4]byte{0}, epoch)
+	f.SignBlock(&versioned.Block{Fulu: signed}, nil)
 	if blobs == 0 {
 		return b
 	}
@@ -109,7 +106,11 @@ func (f *Fulu) Build(parent *FuluBlock, slot types.Slot, blobs int, extra byte) 
 	}
 	columns, err := da.Sidecars(slot, b.Root, zeros, proofs)
 	if err == nil {
-		b.Columns, err = da.ToFulu(f.Config, signed, columns)
+		var toFulu func(*izar.DataColumnSidecar) *fulu.DataColumnSidecar
+		toFulu, err = da.ToFulu(f.Config, signed)
+		for _, column := range columns {
+			b.Columns = append(b.Columns, toFulu(column))
+		}
 	}
 	if err != nil {
 		f.t.Fatal(err)

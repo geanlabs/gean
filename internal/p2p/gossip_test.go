@@ -18,6 +18,7 @@ import (
 	"github.com/geanlabs/gean/internal/core/p2p/host"
 	"github.com/geanlabs/gean/internal/p2p/validate"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/fulu"
 	"github.com/geanlabs/gean/internal/types/gloas"
 	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
@@ -159,6 +160,11 @@ func TestTopicsAcrossForks(t *testing.T) {
 				short = append(short, attestationTopic(subnet))
 			}
 		}
+		if epoch < 2 {
+			short = slices.DeleteFunc(short, func(name string) bool {
+				return strings.HasPrefix(name, "execution_payload") || strings.HasPrefix(name, "payload_") || name == "proposer_preferences"
+			})
+		}
 		for _, name := range short {
 			names = append(names, g.topicName(name, epoch))
 		}
@@ -168,9 +174,9 @@ func TestTopicsAcrossForks(t *testing.T) {
 		epoch types.Epoch
 		want  []string
 	}{
-		{0, nil},
-		{1, names(2)},
-		{2, slices.Concat(names(2), names(3))},
+		{0, slices.Concat(names(0), names(1))},
+		{1, slices.Concat(names(0), names(1), names(2))},
+		{2, slices.Concat(names(0), names(1), names(2), names(3))},
 		{4, slices.Concat(names(2), names(3))},
 		{5, slices.Concat(names(3), names(6))},
 		{8, slices.Concat(names(6))},
@@ -285,12 +291,33 @@ func TestPublish(t *testing.T) {
 
 // Before Izar messages are in the containers of their fork, and some are only of then.
 func TestPublishBeforeIzar(t *testing.T) {
+	next := &heze.SignedBeaconBlock{}
+	nextPayload := &heze.SignedExecutionPayloadEnvelope{}
 	config := configWith(t, map[string]string{"HEZE": "1", "IZAR": "3"})
+	next.Message.Slot, nextPayload.Message.Payload.SlotNumber = types.Slot(config.SlotsPerEpoch), config.SlotsPerEpoch
+	checkPublish(t, config,
+		&gloas.SignedBeaconBlock{}, &gloas.SignedExecutionPayloadEnvelope{}, next, nextPayload,
+		&heze.SingleAttestation{}, &heze.PayloadAttestationMessage{}, &heze.SignedExecutionPayloadBid{}, &heze.SignedProposerPreferences{},
+		&heze.ProposerSlashing{}, &heze.AttesterSlashing{}, &heze.SignedAggregateAndProof{}, &heze.SignedVoluntaryExit{},
+		&heze.SignedBLSToExecutionChange{}, &heze.SyncCommitteeMessage{}, &heze.SignedContributionAndProof{})
+}
+
+func TestPublishInFulu(t *testing.T) {
+	config := configWith(t, map[string]string{"GLOAS": "2", "HEZE": "3", "IZAR": "4"})
+	checkPublish(t, config,
+		&fulu.SignedBeaconBlock{}, &fulu.DataColumnSidecar{Index: 3}, &heze.SingleAttestation{}, &heze.ProposerSlashing{}, &fulu.AttesterSlashing{},
+		&fulu.SignedAggregateAndProof{}, &heze.SignedVoluntaryExit{}, &heze.SignedBLSToExecutionChange{}, &heze.SyncCommitteeMessage{},
+		&heze.SignedContributionAndProof{})
+}
+
+// checkPublish has one node publish messages that another is to get.
+func checkPublish(t *testing.T, config *types.Config, messages ...any) {
+	t.Helper()
 	hosts := newHosts(t, config)
 	theirs := &testChain{asked: make(chan struct{}, 100)}
 	sender := NewGossip(config, hosts[0], genesisRoot, &testChain{}, clock.Real{}, nil)
 	receiver := NewGossip(config, hosts[1], genesisRoot, theirs, clock.Real{}, nil)
-	if err := errors.Join(sender.Update(0, nil), receiver.Update(0, nil)); err != nil {
+	if err := errors.Join(sender.Update(0, []uint64{3}), receiver.Update(0, []uint64{3})); err != nil {
 		t.Fatal(err)
 	}
 	mesh(t, hosts)
@@ -298,15 +325,7 @@ func TestPublishBeforeIzar(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	next := types.Slot(config.SlotsPerEpoch)
-	later, laterPayload := &heze.SignedBeaconBlock{}, &heze.SignedExecutionPayloadEnvelope{}
-	later.Message.Slot, laterPayload.Message.Payload.SlotNumber = next, uint64(next)
-	for _, message := range []any{
-		&gloas.SignedBeaconBlock{}, &gloas.SignedExecutionPayloadEnvelope{}, later, laterPayload,
-		&heze.SingleAttestation{}, &heze.PayloadAttestationMessage{}, &heze.SignedExecutionPayloadBid{}, &heze.SignedProposerPreferences{},
-		&heze.ProposerSlashing{}, &heze.AttesterSlashing{}, &heze.SignedAggregateAndProof{}, &heze.SignedVoluntaryExit{},
-		&heze.SignedBLSToExecutionChange{}, &heze.SyncCommitteeMessage{}, &heze.SignedContributionAndProof{},
-	} {
+	for _, message := range messages {
 		subnet := uint64(3)
 		if _, ok := message.(*heze.SyncCommitteeMessage); ok {
 			if name, _, err := sender.address(message, subnet); err != nil || name != "sync_committee_3" {

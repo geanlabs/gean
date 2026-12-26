@@ -30,7 +30,7 @@ type Anchor struct {
 }
 
 // Genesis returns the genesis block of a network from its genesis state. All that its body has is the state's
-// payload bid, by which the next block finds its parent payload.
+// payload bid, by which the next block finds its parent payload. In Fulu it has nothing.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#genesis-block
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/tests/core/pyspec/eth_consensus_specs/test/helpers/genesis.py
@@ -38,9 +38,6 @@ func Genesis(c *types.Config, encoded []byte) (*Anchor, error) {
 	s, err := versioned.DecodeState(c, 0, encoded)
 	if err != nil {
 		return nil, fmt.Errorf("genesis state: %w", err)
-	}
-	if s.Fulu != nil {
-		return nil, errors.New("gean does not follow a network from Fulu on")
 	}
 	if s.Slot() != 0 {
 		return nil, fmt.Errorf("genesis state is of slot %d", s.Slot())
@@ -56,6 +53,11 @@ func Genesis(c *types.Config, encoded []byte) (*Anchor, error) {
 	var body any
 	var want types.Root
 	switch {
+	case s.Fulu != nil:
+		m := &block.Fulu.Message
+		m.StateRoot = stateRoot
+		m.Body.SyncAggregate.SyncCommitteeBits = make([]byte, c.SyncCommitteeSize/8)
+		body, want = &m.Body, s.Fulu.LatestBlockHeader.BodyRoot
 	case s.Gloas != nil:
 		m := &block.Gloas.Message
 		m.StateRoot, m.Body.SignedExecutionPayloadBid.Message = stateRoot, s.Gloas.LatestExecutionPayloadBid
@@ -151,7 +153,7 @@ func get(ctx context.Context, client *http.Client, from *url.URL) (types.Fork, [
 	}
 	name := response.Header.Get("Eth-Consensus-Version")
 	fork, ok := types.ForkNamed(name)
-	if !ok || fork < types.Gloas {
+	if !ok || fork < types.Fulu {
 		return 0, nil, fmt.Errorf("it is of fork %q, which gean does not run", name)
 	}
 	encoded, err := io.ReadAll(io.LimitReader(response.Body, maxSize))

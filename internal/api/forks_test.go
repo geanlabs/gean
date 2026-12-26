@@ -503,7 +503,7 @@ func TestSubscribe(t *testing.T) {
 // A body may be of the fork that its header names, and not of today's.
 func TestVersionHeader(t *testing.T) {
 	f := newBLSFixture(t, 5)
-	for version, want := range map[string]string{"fulu": "is not a fork", "x": "is not a fork", "HEZE": "body: "} {
+	for version, want := range map[string]string{"electra": "is not a fork", "fulu": "body: ", "x": "is not a fork", "HEZE": "body: "} {
 		response := f.doAs(version, "/eth/v2/beacon/blocks", `{"message":{}}`)
 		if response.Code != 400 || !strings.Contains(response.Body.String(), want) {
 			t.Errorf("%s: status %d, %s", version, response.Code, response.Body)

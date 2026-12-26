@@ -3,6 +3,7 @@ package testchain
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	"slices"
 	"testing"
@@ -133,6 +134,31 @@ func (b *BLS) Sign(validator types.ValidatorIndex, object any, domainType [4]byt
 	message := sha256.Sum256(append(root[:], domain[:]...))
 	signature := new(blst.P2Affine).Sign(b.secrets[validator], message[:], []byte("BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_"))
 	return types.BLSSignature(signature.Compress())
+}
+
+// RevealOf returns a proposer's randao reveal for an epoch from before Izar.
+func (b *BLS) RevealOf(proposer types.ValidatorIndex, epoch types.Epoch) types.BLSSignature {
+	b.t.Helper()
+	var root types.Root
+	binary.LittleEndian.PutUint64(root[:], uint64(epoch))
+	return b.Sign(proposer, root, [4]byte{2}, epoch)
+}
+
+// SignBlock signs a block from before Izar, and the envelope of its payload, as its proposer.
+func (b *BLS) SignBlock(block *versioned.Block, envelope *versioned.Envelope) {
+	b.t.Helper()
+	proposer, epoch := block.Header().ProposerIndex, types.Epoch(uint64(block.Slot())/b.Config.SlotsPerEpoch)
+	root := b.root(block.Message())
+	switch {
+	case block.Fulu != nil:
+		block.Fulu.Signature = b.Sign(proposer, root, [4]byte{0}, epoch)
+	case block.Gloas != nil:
+		block.Gloas.Signature = b.Sign(proposer, root, [4]byte{0}, epoch)
+		envelope.Gloas.Signature = b.Sign(proposer, &envelope.Gloas.Message, [4]byte{0x0b}, epoch)
+	case block.Heze != nil:
+		block.Heze.Signature = b.Sign(proposer, root, [4]byte{0}, epoch)
+		envelope.Heze.Signature = b.Sign(proposer, &envelope.Heze.Message, [4]byte{0x0b}, epoch)
+	}
 }
 
 // Reveal returns the randao reveal of a slot of Izar, which is the same for every proposer.

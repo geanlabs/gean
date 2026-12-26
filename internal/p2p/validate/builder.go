@@ -87,7 +87,7 @@ func (c *Checker) ExecutionPayloadBid(signed *versioned.Bid, nowMs uint64) (*Pen
 	if !covered {
 		return nil, fmt.Errorf("builder %d cannot cover its bid of %d", bid.BuilderIndex, bid.Value)
 	}
-	if requests := c.chain.ExecutionRequests(bid.ParentBlockRoot); requests != nil &&
+	if requests := c.chain.ExecutionRequests(bid.ParentBlockRoot); requests != nil && parent.Fulu == nil &&
 		bid.ParentBlockHash == parent.LatestBid().BlockHash {
 		if slices.ContainsFunc(requests.BuilderExits, func(r izar.BuilderExitRequest) bool {
 			return c.rules.NamesBuilder(s, &r, bid.BuilderIndex)

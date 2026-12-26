@@ -180,8 +180,8 @@ func (c *Checker) maxGasLimit(root types.Root) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	// The payload is imported, so its gas limit is its bid's.
-	limit := s.LatestBid().GasLimit
+	// The payload is imported, so its gas limit is what its block says.
+	limit := s.GasLimit()
 	if !ok {
 		return limit, nil
 	}
@@ -209,6 +209,9 @@ func (c *Checker) DataColumnSidecar(sidecar *izar.DataColumnSidecar, subnet, now
 	}
 	if slot, _ := c.chain.ForkChoice().Slot(sidecar.BeaconBlockRoot); sidecar.Slot != slot {
 		return nil, reject("column of slot %d for a block of slot %d", sidecar.Slot, slot)
+	}
+	if s.Fulu != nil {
+		return nil, reject("column of a later fork for a block of Fulu")
 	}
 	commitments := s.LatestBid().BlobKZGCommitments
 	if err := da.CheckSidecar(sidecar, commitments); err != nil {

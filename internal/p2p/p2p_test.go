@@ -21,6 +21,7 @@ import (
 	"github.com/geanlabs/gean/internal/core/p2p/host"
 	"github.com/geanlabs/gean/internal/core/p2p/memnet"
 	"github.com/geanlabs/gean/internal/core/p2p/reqresp"
+	"github.com/geanlabs/gean/internal/da"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
 	"github.com/geanlabs/gean/internal/types/versioned"
@@ -92,10 +93,13 @@ func newTestNodeOf(t testing.TB, c *types.Config, slots ...types.Slot) *testNode
 			t.Fatal(err)
 		}
 		envelope, err := versioned.NewEnvelope(fork)
-		if err != nil {
+		if err != nil && fork != types.Fulu {
 			t.Fatal(err)
 		}
 		switch fork {
+		case types.Fulu:
+			block.Fulu.Message.Slot, block.Fulu.Message.ParentRoot = slot, parent
+			block.Fulu.Message.Body.BlobKZGCommitments = []types.KZGCommitment{{0xc0}}
 		case types.Gloas:
 			block.Gloas.Message.Slot, block.Gloas.Message.ParentRoot = slot, parent
 		case types.Heze:
@@ -107,18 +111,36 @@ func newTestNodeOf(t testing.TB, c *types.Config, slots ...types.Slot) *testNode
 		if err != nil {
 			t.Fatal(err)
 		}
-		if fork == types.Gloas {
+		switch fork {
+		case types.Fulu:
+		case types.Gloas:
 			envelope.Gloas.Message.Payload.SlotNumber, envelope.Gloas.Message.BeaconBlockRoot = uint64(slot), root
-		} else {
+		default:
 			envelope.Message().Payload.SlotNumber, envelope.Message().BeaconBlockRoot = uint64(slot), root
 		}
 		n.blocks, n.roots, n.envelopes = append(n.blocks, block), append(n.roots, root), append(n.envelopes, envelope)
 		for _, index := range []types.ColumnIndex{5, 9} {
-			n.columns = append(n.columns, &izar.DataColumnSidecar{Index: index, Slot: slot, BeaconBlockRoot: root})
+			column := &izar.DataColumnSidecar{Index: index, Slot: slot, BeaconBlockRoot: root}
+			if fork == types.Fulu {
+				column.Column, column.KZGProofs = []izar.Cell{{1}}, []types.KZGProof{{2}}
+			}
+			n.columns = append(n.columns, column)
 		}
 		parent = root
 	}
 	return n
+}
+
+// wire returns a column as peers get it.
+func (n *testNode) wire(block *versioned.Block, column *izar.DataColumnSidecar) any {
+	if block.Fulu == nil {
+		return column
+	}
+	toFulu, err := da.ToFulu(n.config, block.Fulu)
+	if err != nil {
+		n.t.Error(err)
+	}
+	return toFulu(column)
 }
 
 // container returns the pointer to encode of an object of any fork.
@@ -159,7 +181,7 @@ func (n *testNode) answer(keep func(block int, column types.ColumnIndex) bool, o
 			case "columns":
 				for _, column := range n.columns[2*i : 2*i+2] {
 					if keep(i, column.Index) {
-						objects = append(objects, n.object(slot, column))
+						objects = append(objects, n.object(slot, n.wire(block, column)))
 					}
 				}
 			}
@@ -366,21 +388,21 @@ func TestRequests(t *testing.T) {
 
 // An answer may go over forks, each of which has its own containers.
 func TestRequestsAcrossForks(t *testing.T) {
-	c := configWith(t, map[string]string{"HEZE": "1", "IZAR": "2"})
-	node := newTestNodeOf(t, c, 6, 7, 10, 17)
+	c := configWith(t, map[string]string{"GLOAS": "1", "HEZE": "2", "IZAR": "3"})
+	node := newTestNodeOf(t, c, 6, 7, 10, 17, 25)
 	client, h := connect(t, node)
 	ctx, id := t.Context(), h.PeerID()
-	blocks, err := client.BlocksByRange(ctx, id, 1, 20)
+	blocks, err := client.BlocksByRange(ctx, id, 1, 30)
 	sameObjects(t, c, "blocks by range", blocks, err, node.blocks...)
-	blocks, err = client.BlocksByHead(ctx, id, node.roots[3], 4)
-	sameObjects(t, c, "blocks by head", blocks, err, node.blocks[3], node.blocks[2], node.blocks[1], node.blocks[0])
-	envelopes, err := client.EnvelopesByRoot(ctx, id, node.roots)
-	sameObjects(t, c, "envelopes by root", envelopes, err, node.envelopes...)
-	columns, err := client.ColumnsByRange(ctx, id, 1, 20, []types.ColumnIndex{5, 9})
+	blocks, err = client.BlocksByHead(ctx, id, node.roots[4], 5)
+	sameObjects(t, c, "blocks by head", blocks, err, node.blocks[4], node.blocks[3], node.blocks[2], node.blocks[1], node.blocks[0])
+	envelopes, err := client.EnvelopesByRoot(ctx, id, node.roots[2:])
+	sameObjects(t, c, "envelopes by root", envelopes, err, node.envelopes[2:]...)
+	columns, err := client.ColumnsByRange(ctx, id, 1, 30, []types.ColumnIndex{5, 9})
 	sameObjects(t, c, "columns by range", columns, err, node.columns...)
 
 	node.override = func(yield func(Object, error) bool) {
-		yield(Object{Slot: 17, SSZ: node.object(10, node.blocks[2]).SSZ}, nil)
+		yield(Object{Slot: 25, SSZ: node.object(17, node.blocks[3]).SSZ}, nil)
 	}
 	if blocks, err := client.BlocksByRange(ctx, id, 1, 20); !errors.Is(err, ErrBadResponse) || len(blocks) > 0 {
 		t.Errorf("a block of Heze as one of Izar: %d blocks, %v", len(blocks), err)

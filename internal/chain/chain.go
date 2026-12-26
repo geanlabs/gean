@@ -234,7 +234,7 @@ func (c *Chain) onSlot() uint64 {
 	c.checker.Prune()
 	store := c.Importer.ForkChoice()
 	c.columns.Prune(func(block types.Root, of types.Slot) bool {
-		return of+types.Slot(2*c.Config.SlotsPerEpoch) >= slot || store.Contains(block) && !store.PayloadVerified(block)
+		return of+types.Slot(2*c.Config.SlotsPerEpoch) >= slot || c.payloads[block] != nil || store.Contains(block) && !store.PayloadVerified(block)
 	})
 	c.parked.prune(slot)
 	maps.DeleteFunc(c.timely, func(block types.Root, _ bool) bool { return !store.Contains(block) })

@@ -22,6 +22,7 @@ import (
 	"github.com/geanlabs/gean/internal/telemetry"
 	transition "github.com/geanlabs/gean/internal/transition/heze"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/fulu"
 	"github.com/geanlabs/gean/internal/types/gloas"
 	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
@@ -194,7 +195,7 @@ func of[T any]() func() any { return func() any { return new(T) } }
 // topics returns the topics to be in at an epoch, by short name. There are none in a fork that gean does not know.
 func (g *Gossip) topics(epoch types.Epoch, columnSubnets []uint64) (map[string]topic, error) {
 	fork := g.config.ForkAt(epoch)
-	if fork < types.Gloas {
+	if fork < types.Fulu {
 		return nil, nil
 	}
 	topics := map[string]topic{
@@ -202,12 +203,16 @@ func (g *Gossip) topics(epoch types.Epoch, columnSubnets []uint64) (map[string]t
 			block, _ := versioned.NewBlock(fork)
 			return block.Value()
 		}},
-		envelopeTopic: {message: func() any {
+	}
+	attestation, column := of[izar.SingleAttestation](), of[izar.DataColumnSidecar]()
+	if fork == types.Fulu {
+		column = of[fulu.DataColumnSidecar]()
+	} else {
+		topics[envelopeTopic] = topic{message: func() any {
 			envelope, _ := versioned.NewEnvelope(fork)
 			return envelope.Value()
-		}},
+		}}
 	}
-	attestation := of[izar.SingleAttestation]()
 	if fork == types.Izar {
 		topics[payloadAttestationTopic] = topic{message: of[izar.PayloadAttestationMessage]()}
 		topics[bidTopic] = topic{message: of[izar.SignedExecutionPayloadBid]()}
@@ -216,12 +221,17 @@ func (g *Gossip) topics(epoch types.Epoch, columnSubnets []uint64) (map[string]t
 		topics[attesterSlashingTopic] = topic{message: of[izar.AttesterSlashing]()}
 	} else {
 		attestation = of[heze.SingleAttestation]()
-		topics[payloadAttestationTopic] = topic{message: of[heze.PayloadAttestationMessage]()}
-		topics[bidTopic] = topic{message: of[heze.SignedExecutionPayloadBid]()}
-		topics[preferencesTopic] = topic{message: of[heze.SignedProposerPreferences]()}
+		if fork == types.Fulu {
+			topics[attesterSlashingTopic] = topic{message: of[fulu.AttesterSlashing]()}
+			topics[aggregateTopic] = topic{message: of[fulu.SignedAggregateAndProof]()}
+		} else {
+			topics[payloadAttestationTopic] = topic{message: of[heze.PayloadAttestationMessage]()}
+			topics[bidTopic] = topic{message: of[heze.SignedExecutionPayloadBid]()}
+			topics[preferencesTopic] = topic{message: of[heze.SignedProposerPreferences]()}
+			topics[attesterSlashingTopic] = topic{message: of[heze.AttesterSlashing]()}
+			topics[aggregateTopic] = topic{message: of[heze.SignedAggregateAndProof]()}
+		}
 		topics[proposerSlashingTopic] = topic{message: of[heze.ProposerSlashing]()}
-		topics[attesterSlashingTopic] = topic{message: of[heze.AttesterSlashing]()}
-		topics[aggregateTopic] = topic{message: of[heze.SignedAggregateAndProof]()}
 		topics[exitTopic] = topic{message: of[heze.SignedVoluntaryExit]()}
 		topics[credentialChangeTopic] = topic{message: of[heze.SignedBLSToExecutionChange]()}
 		topics[contributionTopic] = topic{message: of[heze.SignedContributionAndProof]()}
@@ -240,7 +250,7 @@ func (g *Gossip) topics(epoch types.Epoch, columnSubnets []uint64) (map[string]t
 		topics[attestationTopic(subnet)] = topic{attestation, subnet}
 	}
 	for _, subnet := range columnSubnets {
-		topics[columnTopic(subnet)] = topic{of[izar.DataColumnSidecar](), subnet}
+		topics[columnTopic(subnet)] = topic{column, subnet}
 	}
 	return topics, nil
 }
@@ -252,10 +262,12 @@ type check = func(c *validate.Checker, message any, nowMs uint64) (*validate.Pen
 func checkOn(subnet uint64) check {
 	return func(c *validate.Checker, message any, nowMs uint64) (*validate.Pending, error) {
 		switch m := message.(type) {
-		case *gloas.SignedBeaconBlock, *heze.SignedBeaconBlock, *izar.SignedBeaconBlock:
+		case *fulu.SignedBeaconBlock, *gloas.SignedBeaconBlock, *heze.SignedBeaconBlock, *izar.SignedBeaconBlock:
 			return c.BeaconBlock(versioned.BlockOf(m), nowMs)
 		case *gloas.SignedExecutionPayloadEnvelope, *heze.SignedExecutionPayloadEnvelope, *izar.SignedExecutionPayloadEnvelope:
 			return c.ExecutionPayloadEnvelope(versioned.EnvelopeOf(m))
+		case *fulu.DataColumnSidecar:
+			return c.FuluDataColumnSidecar(m, subnet, nowMs)
 		case *izar.DataColumnSidecar:
 			return c.DataColumnSidecar(m, subnet, nowMs)
 		case *heze.SingleAttestation:
@@ -278,10 +290,14 @@ func checkOn(subnet uint64) check {
 			return c.ProposerSlashing(&versioned.ProposerSlashing{BLS: m})
 		case *izar.ProposerSlashing:
 			return c.ProposerSlashing(&versioned.ProposerSlashing{Izar: m})
+		case *fulu.AttesterSlashing:
+			return c.AttesterSlashing(&versioned.AttesterSlashing{BLS: m.Heze()}, nowMs)
 		case *heze.AttesterSlashing:
 			return c.AttesterSlashing(&versioned.AttesterSlashing{BLS: m}, nowMs)
 		case *izar.AttesterSlashing:
 			return c.AttesterSlashing(&versioned.AttesterSlashing{Izar: m}, nowMs)
+		case *fulu.SignedAggregateAndProof:
+			return c.FuluAggregateAndProof(m, nowMs)
 		case *heze.SignedAggregateAndProof:
 			return c.AggregateAndProof(m, nowMs)
 		case *heze.SignedVoluntaryExit:
@@ -399,6 +415,8 @@ func (g *Gossip) Submit(ctx context.Context, message any) error {
 // subnetsOf returns the subnets that a message is for. A message without subnets has one, whose number means nothing.
 func (g *Gossip) subnetsOf(ctx context.Context, message any, nowMs uint64) (subnets []uint64, err error) {
 	switch m := message.(type) {
+	case *fulu.DataColumnSidecar:
+		return []uint64{uint64(m.Index) % g.config.DataColumnSidecarSubnetCount}, nil
 	case *izar.DataColumnSidecar:
 		return []uint64{uint64(m.Index) % g.config.DataColumnSidecarSubnetCount}, nil
 	case *heze.SingleAttestation, *heze.SyncCommitteeMessage:
@@ -430,10 +448,12 @@ func (g *Gossip) Publish(ctx context.Context, message any) error {
 func (g *Gossip) address(message any, subnet uint64) (name string, slot types.Slot, err error) {
 	today := types.Slot(g.epoch.Load() * g.config.SlotsPerEpoch)
 	switch m := message.(type) {
-	case *gloas.SignedBeaconBlock, *heze.SignedBeaconBlock, *izar.SignedBeaconBlock:
+	case *fulu.SignedBeaconBlock, *gloas.SignedBeaconBlock, *heze.SignedBeaconBlock, *izar.SignedBeaconBlock:
 		return blockTopic, versioned.BlockOf(m).Slot(), nil
 	case *gloas.SignedExecutionPayloadEnvelope, *heze.SignedExecutionPayloadEnvelope, *izar.SignedExecutionPayloadEnvelope:
 		return envelopeTopic, versioned.EnvelopeOf(m).Slot(), nil
+	case *fulu.DataColumnSidecar:
+		return columnTopic(subnet), m.SignedBlockHeader.Message.Slot, nil
 	case *izar.DataColumnSidecar:
 		return columnTopic(subnet), m.Slot, nil
 	case *heze.SingleAttestation:
@@ -454,8 +474,10 @@ func (g *Gossip) address(message any, subnet uint64) (name string, slot types.Sl
 		return preferencesTopic, m.Message.ProposalSlot, nil
 	case *heze.ProposerSlashing, *izar.ProposerSlashing:
 		return proposerSlashingTopic, today, nil
-	case *heze.AttesterSlashing, *izar.AttesterSlashing:
+	case *fulu.AttesterSlashing, *heze.AttesterSlashing, *izar.AttesterSlashing:
 		return attesterSlashingTopic, today, nil
+	case *fulu.SignedAggregateAndProof:
+		return aggregateTopic, m.Message.Aggregate.Data.Slot, nil
 	case *heze.SignedAggregateAndProof:
 		return aggregateTopic, m.Message.Aggregate.Data.Slot, nil
 	case *heze.SignedVoluntaryExit:

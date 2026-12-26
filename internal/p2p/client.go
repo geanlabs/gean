@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -11,7 +12,9 @@ import (
 	"github.com/multiformats/go-multistream"
 
 	"github.com/geanlabs/gean/internal/core/p2p/exchange"
+	"github.com/geanlabs/gean/internal/da"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/fulu"
 	"github.com/geanlabs/gean/internal/types/izar"
 	"github.com/geanlabs/gean/internal/types/versioned"
 )
@@ -226,15 +229,28 @@ func (s *Service) EnvelopesByRoot(ctx context.Context, id peer.ID, roots []types
 	})
 }
 
+// decodeColumn returns a column of any fork. Its block has what else those of Fulu carry, so that is left out unchecked.
+func (s *Service) decodeColumn(fork types.Fork, payload []byte) (*izar.DataColumnSidecar, error) {
+	switch {
+	case fork < types.Fulu:
+		return nil, fmt.Errorf("column of %s", fork)
+	case fork == types.Fulu:
+		column := new(fulu.DataColumnSidecar)
+		if err := s.config.SSZ().UnmarshalSSZ(column, payload); err != nil {
+			return nil, err
+		}
+		return da.FromFulu(s.config, column)
+	}
+	column := new(izar.DataColumnSidecar)
+	return column, s.config.SSZ().UnmarshalSSZ(column, payload)
+}
+
 func (s *Service) columns(ctx context.Context, id peer.ID, p *protocol, request []byte, count uint64,
 	check func(before []*izar.DataColumnSidecar, column *izar.DataColumnSidecar) error) ([]*izar.DataColumnSidecar, error) {
 	var columns []*izar.DataColumnSidecar
 	err := s.request(ctx, id, p, request, count, func(digest types.ForkDigest, payload []byte) error {
-		if fork := s.forks[digest]; fork < types.Gloas {
-			return exchange.Bad("column of %s", fork)
-		}
-		column := new(izar.DataColumnSidecar)
-		if err := s.config.SSZ().UnmarshalSSZ(column, payload); err != nil {
+		column, err := s.decodeColumn(s.forks[digest], payload)
+		if err != nil {
 			return exchange.Bad("%v", err)
 		}
 		if err := s.checkDigest(column.Slot, digest); err != nil {

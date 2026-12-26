@@ -22,10 +22,11 @@ func TestFuluSidecars(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sidecars, err := ToFulu(c, block, columns[3:5])
+	toFulu, err := ToFulu(c, block)
 	if err != nil {
 		t.Fatal(err)
 	}
+	sidecars := []*fulu.DataColumnSidecar{toFulu(columns[3]), toFulu(columns[4])}
 	for i, sidecar := range sidecars {
 		got, err := FromFulu(c, sidecar)
 		if err != nil || !reflect.DeepEqual(got, columns[3+i]) {

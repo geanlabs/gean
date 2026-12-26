@@ -125,7 +125,12 @@ func start(c *types.Config, st *store.Store, root types.Root, block *versioned.B
 	if err != nil {
 		return nil, err
 	}
-	i.forkChoice, err = forkchoice.New(c, anchor.GenesisTime(), anchor.Slot(), root, *forkChoiceBlock(block), *post, i.votersAt)
+	start := forkChoiceBlock(block)
+	if anchor.Fulu != nil {
+		// The genesis block has no payload in it, though the execution chain has a genesis block.
+		start.BlockHash = anchor.LatestBlockHash()
+	}
+	i.forkChoice, err = forkchoice.New(c, anchor.GenesisTime(), anchor.Slot(), root, *start, *post, i.votersAt)
 	if err != nil {
 		return nil, err
 	}

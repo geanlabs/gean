@@ -32,6 +32,9 @@ import (
 // simulation is a network of nodes at one slot.
 type simulation struct {
 	t       *testing.T
+	config  *types.Config
+	genesis anchor
+	// blocks is nil unless the chain is one of Izar.
 	blocks  *testchain.Chain
 	network *memnet.Network
 	clock   *clock.Fake
@@ -39,10 +42,23 @@ type simulation struct {
 }
 
 func newSimulation(t *testing.T, blocks *testchain.Chain, slot types.Slot) *simulation {
+	s := newSimulationOn(t, blocks.Config, anchor{&versioned.Block{Izar: blocks.Genesis.Signed}, &versioned.State{Izar: blocks.Genesis.State}}, slot)
+	s.blocks = blocks
+	return s
+}
+
+// anchor is a block to start from, with its post state.
+type anchor struct {
+	block *versioned.Block
+	state *versioned.State
+}
+
+// newSimulationOn is newSimulation for a genesis of any fork.
+func newSimulationOn(t *testing.T, config *types.Config, genesis anchor, slot types.Slot) *simulation {
 	network := memnet.New()
 	t.Cleanup(func() { _ = network.Close() })
-	start := blocks.Genesis.State.GenesisTime*1000 + uint64(slot)*blocks.Config.SlotDurationMs
-	return &simulation{t: t, blocks: blocks, network: network, clock: clock.NewFake(clock.FromUnixMilli(start))}
+	start := genesis.state.GenesisTime()*1000 + uint64(slot)*config.SlotDurationMs
+	return &simulation{t: t, config: config, genesis: genesis, network: network, clock: clock.NewFake(clock.FromUnixMilli(start))}
 }
 
 type node struct {
@@ -58,6 +74,8 @@ type options struct {
 	backend storage.Backend
 	// anchor is the block to start from, unless the backend has a chain.
 	anchor *testchain.Block
+	// from is the same for a block of any fork.
+	from *anchor
 	// groups is how many custody groups it has, or 0 for all.
 	groups uint64
 	// serve, when set, answers peers in place of the chain.
@@ -66,7 +84,7 @@ type options struct {
 
 // newNode starts a node that keeps all columns, and samples the first four.
 func (s *simulation) newNode(o options) *node {
-	t, config := s.t, s.blocks.Config
+	t, config := s.t, s.config
 	t.Helper()
 	if o.backend == nil {
 		o.backend = storage.NewInMemoryBackend()
@@ -74,13 +92,17 @@ func (s *simulation) newNode(o options) *node {
 	if o.groups == 0 {
 		o.groups = config.NumberOfCustodyGroups
 	}
-	if o.anchor == nil {
-		o.anchor = s.blocks.Genesis
+	from := s.genesis
+	if o.anchor != nil {
+		from = anchor{&versioned.Block{Izar: o.anchor.Signed}, &versioned.State{Izar: o.anchor.State}}
+	}
+	if o.from != nil {
+		from = *o.from
 	}
 	st := store.New(config, o.backend)
 	i, err := importer.Open(config, st, testchain.AnySignature)
 	if errors.Is(err, store.ErrEmpty) {
-		i, err = importer.New(config, st, &versioned.Block{Izar: o.anchor.Signed}, &versioned.State{Izar: o.anchor.State}, testchain.AnySignature)
+		i, err = importer.New(config, st, from.block, from.state, testchain.AnySignature)
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -100,10 +122,10 @@ func (s *simulation) newNode(o options) *node {
 		t.Fatal(err)
 	}
 	n := &node{simulation: s, host: h}
-	genesis := s.blocks.Genesis.State
+	genesis := s.genesis.state
 	if n.chain, err = chain.New(ctx, chain.Options{
 		Config: config, Importer: i, Store: st, Engine: testchain.NewEngine(config), Clock: s.clock,
-		GenesisRoot: genesis.GenesisValidatorsRoot, GenesisTimeMs: genesis.GenesisTime * 1000,
+		GenesisRoot: genesis.GenesisValidatorsRoot(), GenesisTimeMs: genesis.GenesisTime() * 1000,
 		Sampled: []types.ColumnIndex{0, 1, 2, 3}, Custody: chain.Custody{MetaData: p2p.MetaData{CustodyGroupCount: o.groups}},
 		Wanted: func(from peer.ID, missing validate.Missing) { n.syncer.Want(from, missing) },
 	}); err != nil {
@@ -113,7 +135,7 @@ func (s *simulation) newNode(o options) *node {
 	if o.serve != nil {
 		serve = o.serve(n.chain)
 	}
-	n.syncer = New(ctx, n.chain, p2p.New(ctx, config, h, genesis.GenesisValidatorsRoot, serve))
+	n.syncer = New(ctx, n.chain, p2p.New(ctx, config, h, genesis.GenesisValidatorsRoot(), serve))
 	n.syncer.poll = 5 * time.Millisecond
 
 	n.running.Go(n.chain.Run)

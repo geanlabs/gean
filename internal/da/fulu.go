@@ -58,10 +58,10 @@ func VerifyFulu(c *types.Config, sidecar *fulu.DataColumnSidecar) error {
 	return VerifySidecar(&izar.DataColumnSidecar{Index: sidecar.Index, Column: sidecar.Column, KZGProofs: sidecar.KZGProofs}, sidecar.KZGCommitments)
 }
 
-// ToFulu returns the columns of a block of Fulu as peers of that fork want them.
+// ToFulu returns what makes the columns of a block of Fulu ones that peers of that fork want.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/validator.md#get_data_column_sidecars_from_block
-func ToFulu(c *types.Config, block *fulu.SignedBeaconBlock, columns []*izar.DataColumnSidecar) ([]*fulu.DataColumnSidecar, error) {
+func ToFulu(c *types.Config, block *fulu.SignedBeaconBlock) (func(*izar.DataColumnSidecar) *fulu.DataColumnSidecar, error) {
 	m := &block.Message
 	tree, err := c.SSZ().GetTree(&m.Body)
 	if err != nil {
@@ -83,11 +83,9 @@ func ToFulu(c *types.Config, block *fulu.SignedBeaconBlock, columns []*izar.Data
 	for i, hash := range proof.Hashes {
 		all.KZGCommitmentsInclusionProof[i] = types.Root(hash)
 	}
-	sidecars := make([]*fulu.DataColumnSidecar, len(columns))
-	for i, column := range columns {
+	return func(column *izar.DataColumnSidecar) *fulu.DataColumnSidecar {
 		sidecar := all
 		sidecar.Index, sidecar.Column, sidecar.KZGProofs = column.Index, column.Column, column.KZGProofs
-		sidecars[i] = &sidecar
-	}
-	return sidecars, nil
+		return &sidecar
+	}, nil
 }

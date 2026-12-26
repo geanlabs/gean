@@ -68,7 +68,7 @@ func (a *api) forkOf(r *http.Request) (types.Fork, error) {
 		return a.config.ForkAt(types.Epoch(uint64(a.Chain.CurrentSlot()) / a.config.SlotsPerEpoch)), nil
 	}
 	fork, ok := types.ForkNamed(name)
-	if !ok || fork < types.Gloas {
+	if !ok || fork < types.Fulu {
 		return 0, badRequest("Eth-Consensus-Version %q is not a fork that gean runs", name)
 	}
 	return fork, nil

@@ -343,6 +343,14 @@ func (s *State) RandaoMixes() [][32]byte {
 	return s.AsHeze().RandaoMixes
 }
 
+// GasLimit returns that of the payload that the state's latest block has or commits to.
+func (s *State) GasLimit() uint64 {
+	if s.Fulu != nil {
+		return s.Fulu.LatestExecutionPayloadHeader.GasLimit
+	}
+	return s.LatestBid().GasLimit
+}
+
 // LatestBid returns the bid that the state's latest block has, or nil for a state of Fulu.
 func (s *State) LatestBid() *izar.ExecutionPayloadBid {
 	switch {
@@ -436,6 +444,14 @@ func (b *Block) Bid() *izar.ExecutionPayloadBid {
 		return &b.Heze.Message.Body.SignedExecutionPayloadBid.Message
 	}
 	return &b.Izar.Message.Body.SignedExecutionPayloadBid.Message
+}
+
+// Commitments returns those to the blobs of the block's payload.
+func (b *Block) Commitments() []types.KZGCommitment {
+	if b.Fulu != nil {
+		return b.Fulu.Message.Body.BlobKZGCommitments
+	}
+	return b.Bid().BlobKZGCommitments
 }
 
 // Attestations returns the block's attestations.
