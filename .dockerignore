@@ -2,6 +2,8 @@
 bin
 spectests
 spectests.download
+spectests-lean
+spectests-lean.download
 .claude
 .gocache
 internal/lean/xmss/lib

@@ -40,7 +40,7 @@ func testsDir() string {
 	if root := os.Getenv("GEAN_LEAN_SPEC_TESTS"); root != "" {
 		return root
 	}
-	return "../../../spectests/lean"
+	return "../../../spectests-lean"
 }
 
 const keysOfBefore = "these are of the scheme before leanVM's"

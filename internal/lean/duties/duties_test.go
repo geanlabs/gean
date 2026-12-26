@@ -18,6 +18,9 @@ import (
 	"github.com/geanlabs/gean/internal/lean/types"
 )
 
+// patient is how long to wait for a proof. One uses all of the machine, which other tests may be using too.
+const patient = 2 * time.Minute
+
 func must(t *testing.T, err error) {
 	t.Helper()
 	if err != nil {
@@ -96,7 +99,7 @@ func (n *node) at(slot types.Slot, interval uint64) {
 // counts waits for a histogram or counter to have counted so many.
 func (n *node) counts(what string, m prometheus.Metric, want uint64) {
 	n.t.Helper()
-	for end := time.Now().Add(20 * time.Second); ; time.Sleep(time.Millisecond) {
+	for end := time.Now().Add(patient); ; time.Sleep(time.Millisecond) {
 		var got dto.Metric
 		must(n.t, m.Write(&got))
 		if got.GetHistogram().GetSampleCount() == want {
@@ -114,7 +117,7 @@ func (n *node) next(what string) published {
 	select {
 	case p := <-n.sent:
 		return p
-	case <-time.After(20 * time.Second):
+	case <-time.After(patient):
 		n.t.Fatalf("no %s", what)
 		return published{}
 	}
@@ -140,7 +143,6 @@ func (n *node) quiet(why string) {
 
 // A node with all of a network's validators finalizes blocks.
 func TestSlots(t *testing.T) {
-	t.Parallel()
 	network := leantest.New(t, 4, 15)
 	n := newNode(t, network, 4)
 	n.run()
@@ -180,7 +182,6 @@ func TestSlots(t *testing.T) {
 
 // With most votes there a proof is started early, but it is not sent before others expect it.
 func TestEarlyProof(t *testing.T) {
-	t.Parallel()
 	network := leantest.New(t, 4, 15)
 	n := newNode(t, network, 3)
 	n.run()
@@ -201,7 +202,6 @@ func TestEarlyProof(t *testing.T) {
 
 // Without most votes it waits for more.
 func TestNoEarlyProof(t *testing.T) {
-	t.Parallel()
 	network := leantest.New(t, 4, 15)
 	n := newNode(t, network, 2)
 	n.run()
@@ -217,7 +217,6 @@ func TestNoEarlyProof(t *testing.T) {
 }
 
 func TestSyncing(t *testing.T) {
-	t.Parallel()
 	n := newNode(t, leantest.New(t, 4, 31), 4)
 	n.ahead = 9
 	n.run()
@@ -234,7 +233,6 @@ func TestSyncing(t *testing.T) {
 
 // A node that syncs does not start on a block either.
 func TestSyncingMakesNoBlock(t *testing.T) {
-	t.Parallel()
 	for _, syncing := range []bool{true, false} {
 		n := newNode(t, leantest.New(t, 1, 7), 1)
 		n.syncing.Store(syncing)
@@ -250,7 +248,6 @@ func TestSyncingMakesNoBlock(t *testing.T) {
 }
 
 func TestNotAggregator(t *testing.T) {
-	t.Parallel()
 	n := newNode(t, leantest.New(t, 4, 15), 1)
 	n.SetAggregator(false)
 	n.run()
@@ -309,7 +306,6 @@ func TestNetworkHeadFails(t *testing.T) {
 
 // Each place in which votes are counted has those of the slot, by subnet.
 func TestCoverage(t *testing.T) {
-	t.Parallel()
 	network := leantest.New(t, 4, 15)
 	n := newNode(t, network, 3)
 	n.Committees.Count = 2
@@ -368,7 +364,6 @@ func TestCoverage(t *testing.T) {
 
 // Nothing is proved while something else is, nor what is late by then.
 func TestOneProofAtATime(t *testing.T) {
-	t.Parallel()
 	network := leantest.New(t, 1, 15)
 	n := newNode(t, network, 1)
 	n.run()
