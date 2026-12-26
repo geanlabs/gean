@@ -11,17 +11,10 @@ import (
 	"github.com/libp2p/go-libp2p/core/network"
 )
 
-// Timeout is the idle deadline applied to each individual req/resp read and
-// write. It bounds how long a single stalled operation may block, not the whole
-// exchange — a transfer that keeps making progress is never cut.
+// Timeout bounds the opening of a stream, the reading of a request, and the writing
+// of each response chunk. The reader of a response sets a deadline of its own: one
+// that starts anew with each chunk lets a peer hold it up by sending them slowly.
 const Timeout = 15 * time.Second
-
-// Req/resp streams are bounded by an idle deadline, reset before every read and
-// write: a peer making progress is never cut, one that stalls is aborted within
-// Timeout. A single total deadline would instead sever a slow-but-valid
-// large backfill mid-transfer. The context passed to NewStream covers only stream
-// establishment, so without these the response read is unbounded and one stalled
-// peer can wedge the fetch loop indefinitely.
 
 func ArmReadDeadline(s network.Stream) {
 	_ = s.SetReadDeadline(time.Now().Add(Timeout))
@@ -41,14 +34,13 @@ func IsStreamTimeout(err error) bool {
 	return errors.As(err, &ne) && ne.Timeout()
 }
 
-// ReadChunk arms the idle read deadline, decodes one response frame of at most
-// maxLen bytes, and on a deadline expiry records the stall and returns a clear error.
-func ReadChunk(s network.Stream, r io.Reader, protocol string, context []byte, maxLen uint32) (byte, []byte, error) {
-	ArmReadDeadline(s)
+// ReadChunk decodes one response frame of at most maxLen bytes, and when the stream's
+// read deadline expires records that and returns a clear error.
+func ReadChunk(r io.Reader, protocol string, context []byte, maxLen uint32) (byte, []byte, error) {
 	code, data, err := DecodeResponse(r, context, maxLen)
 	if err != nil && IsStreamTimeout(err) {
 		OnTimeout(protocol, "read")
-		return code, data, fmt.Errorf("%s: response read stalled beyond %s: %w", protocol, Timeout, err)
+		return code, data, fmt.Errorf("%s: response is too slow: %w", protocol, err)
 	}
 	return code, data, err
 }

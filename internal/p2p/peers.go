@@ -11,6 +11,7 @@ import (
 
 	"github.com/geanlabs/gean/internal/core/logger"
 	"github.com/geanlabs/gean/internal/core/p2p/discovery"
+	"github.com/geanlabs/gean/internal/core/p2p/reqresp"
 	"github.com/geanlabs/gean/internal/da"
 	"github.com/geanlabs/gean/internal/types"
 )
@@ -23,7 +24,7 @@ const (
 	maxMisses = 3
 )
 
-// timing is when peers are checked on.
+// timing is when peers are checked on, and how long they have for things.
 type timing struct {
 	// greeting is how long a peer that dialed in has to send its status before it is asked.
 	greeting time.Duration
@@ -35,11 +36,16 @@ type timing struct {
 	settle time.Duration
 	// goodbye is how long a peer has to take a goodbye.
 	goodbye time.Duration
+	// answer is how long a peer has to answer a request, on top of a second for each answerRate bytes
+	// that it sends.
+	answer     time.Duration
+	answerRate int
 }
 
 func defaultTiming(c *types.Config) timing {
 	return timing{
 		greeting: 5 * time.Second, check: 20 * time.Second, settle: 4 * time.Second, goodbye: time.Second,
+		answer: reqresp.Timeout, answerRate: 256 << 10,
 		status: time.Duration(c.SlotsPerEpoch) * slotDuration(c), //nolint:gosec // An epoch has few slots.
 	}
 }
