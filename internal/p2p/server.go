@@ -18,6 +18,10 @@ import (
 	"github.com/geanlabs/gean/internal/types/izar"
 )
 
+// limits end an answer early, as a full one could take over a gigabyte, and a peer that gives up on it
+// halfway has nothing. One that gets less asks again.
+var limits = exchange.Limits{Answer: 16 << 20, Rate: 8 << 20, Burst: 32 << 20}
+
 var (
 	// ErrUnavailable is of a request for slots that the node does not have, though the network expects nodes to.
 	ErrUnavailable = exchange.ErrUnavailable
@@ -80,7 +84,7 @@ type Service struct {
 func New(ctx context.Context, c *types.Config, h *host.Host, genesisRoot types.Root, node Node) *Service {
 	s := &Service{
 		config: c, host: h, genesisRoot: genesisRoot, node: node,
-		exchange: exchange.New(h), remotes: map[peer.ID]*remote{}, timing: defaultTiming(c),
+		exchange: exchange.New(h, limits), remotes: map[peer.ID]*remote{}, timing: defaultTiming(c),
 		forks: map[types.ForkDigest]types.Fork{},
 	}
 	for epoch := types.Epoch(0); epoch != types.FarFutureEpoch; epoch = c.NextForkEpoch(epoch) {

@@ -49,6 +49,7 @@ type Host struct {
 	hooks       Hooks
 	connectedMu sync.Mutex
 	connected   map[peer.ID]*connectedPeer
+	banned      map[peer.ID]time.Time // and until when
 	peerHandler PeerHandler
 
 	// tasks tracks the goroutines the host starts, the req/resp handlers it
@@ -124,6 +125,7 @@ func New(ctx context.Context, cfg Config) (*Host, error) {
 		cancel:    cancel,
 		peerStore: peers.NewStore(),
 		connected: make(map[peer.ID]*connectedPeer),
+		banned:    make(map[peer.ID]time.Time),
 		scored:    cfg.Scoring != nil,
 		hooks:     cfg.Hooks,
 	}
