@@ -568,12 +568,39 @@ func (i *Importer) committeeState(data *izar.AttestationData) (*versioned.State,
 	slot, _ := i.forkChoice.Slot(data.BeaconBlockRoot)
 	epoch := transition.ComputeEpochAtSlot(i.config, slot)
 	if epoch+1 >= data.Target.Epoch && i.config.ForkAt(epoch) == i.config.ForkAt(data.Target.Epoch) {
+		if s := i.withCommittees(data); s != nil {
+			return s, nil
+		}
 		return i.State(data.BeaconBlockRoot)
 	}
 	if !i.forkChoice.CouldBeCheckpoint(data.Target) {
 		return nil, fmt.Errorf("attestation target %x is no chain's checkpoint of epoch %d", data.Target.Root, data.Target.Epoch)
 	}
 	return i.checkpointState(data.Target)
+}
+
+// withCommittees returns a state that is held and has the committees of an attestation's target epoch, or nil. That is the
+// attested block's, or else one of the target epoch or a neighbor of it whose chain is the same up to where the
+// committees are settled. The transition checks the votes of blocks by such states too.
+func (i *Importer) withCommittees(data *izar.AttestationData) *versioned.State {
+	if s := i.states[data.BeaconBlockRoot]; s != nil {
+		return s
+	}
+	target := data.Target.Epoch
+	settled, err := i.forkChoice.CheckpointRoot(data.BeaconBlockRoot, max(target, 1)-1)
+	if err != nil {
+		return nil
+	}
+	for root, s := range i.states {
+		epoch := transition.ComputeEpochAtSlot(i.config, s.Slot())
+		if epoch+1 < target || epoch > target+1 || i.config.ForkAt(epoch) != i.config.ForkAt(target) {
+			continue
+		}
+		if own, err := i.forkChoice.CheckpointRoot(root, max(target, 1)-1); err == nil && own == settled {
+			return s
+		}
+	}
+	return nil
 }
 
 // onAttestation skips the signatures if they are settled.
@@ -758,19 +785,28 @@ func seatsOf(committee []types.ValidatorIndex, validator types.ValidatorIndex) [
 }
 
 // limitLists drops the oldest states until those held have few enough lists of validators. The head's stays, as messages
-// are checked with it.
+// are checked with it, and so do those of its latest checkpoints, which are needed when they are justified and finalized.
 func (i *Importer) limitLists() {
 	lists := map[any]bool{}
 	head := i.forkChoice.Head().Root
-	if s := i.states[head]; s != nil {
-		lists[s.ValidatorList()] = true
+	epoch := transition.ComputeEpochAtSlot(i.config, i.newest)
+	keep := []types.Root{head, i.forkChoice.Justified().Root}
+	for e := epoch - min(epoch, recentEpochs); e <= epoch; e++ {
+		if root, err := i.forkChoice.CheckpointRoot(head, e); err == nil {
+			keep = append(keep, root)
+		}
+	}
+	for _, root := range keep {
+		if s := i.states[root]; s != nil {
+			lists[s.ValidatorList()] = true
+		}
 	}
 	newestFirst := slices.SortedFunc(maps.Keys(i.states), func(a, b types.Root) int {
 		return cmp.Compare(i.states[b].Slot(), i.states[a].Slot())
 	})
 	for _, root := range newestFirst {
 		list := i.states[root].ValidatorList()
-		if !lists[list] && len(lists) == maxValidatorLists {
+		if !lists[list] && len(lists) >= maxValidatorLists {
 			delete(i.states, root)
 			continue
 		}

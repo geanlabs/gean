@@ -152,7 +152,7 @@ func TestVotersBeforeIzar(t *testing.T) {
 	}
 }
 
-// However many blocks change a validator, few lists are held: the newest ones and the head's.
+// However many blocks change a validator, few lists are held: the newest ones, the head's and the justified block's.
 func TestValidatorListsAreFew(t *testing.T) {
 	i, first, head := newImporter(t)
 	if got := i.forkChoice.Head().Root; got != head {
@@ -166,7 +166,7 @@ func TestValidatorListsAreFew(t *testing.T) {
 	var want []types.Root
 	for slot := types.Slot(10); slot < 30; slot++ {
 		root := add(slot, make([]heze.Validator, 2))
-		if slot >= 30-(maxValidatorLists-1) {
+		if slot >= 30-(maxValidatorLists-2) {
 			want = append(want, root)
 		}
 	}
@@ -175,11 +175,11 @@ func TestValidatorListsAreFew(t *testing.T) {
 	for slot := types.Slot(2); slot < 10; slot++ {
 		want = append(want, add(slot, shared))
 	}
-	want = append(want, head)
+	want = append(want, head, first)
 	if err := i.prune(); err != nil {
 		t.Fatal(err)
 	}
-	if len(i.states) != len(want) || i.states[first] != nil {
+	if len(i.states) != len(want) {
 		t.Errorf("%d states are held, want %d", len(i.states), len(want))
 	}
 	for _, root := range want {
