@@ -196,8 +196,11 @@ func TestPeers(t *testing.T) {
 	other := leantest.New(t, 3, 15)
 	start(t.Context(), hosts[2], other.Open(t), quick)
 	leantest.Connect(t, hosts[2], hosts[0])
-	eventually(t, "the node of another network is gone", func() bool { return hosts[2].ConnectedPeers() == 0 })
-	if hosts[0].ConnectedPeers() != 1 {
+	// Either may find out first.
+	eventually(t, "the node of another network is gone", func() bool {
+		return hosts[2].ConnectedPeers() == 0 && hosts[0].ConnectedPeers() == 1
+	})
+	if !knows(a, hosts[1].PeerID(), two.Status().Head)() {
 		t.Error("the other peer is gone too")
 	}
 	a.Failed(hosts[1].PeerID(), errors.New("it is slow"))
