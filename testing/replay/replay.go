@@ -51,9 +51,6 @@ func (r *replay) is(block *versioned.Block) (err error) {
 
 // add imports a block on the last one.
 func (r *replay) add(block *versioned.Block) error {
-	if parent := block.Header().ParentRoot; parent != r.root {
-		return fmt.Errorf("block of slot %d is on %x, not on %x of slot %d", block.Slot(), parent, r.root, r.last.Slot())
-	}
 	fc := r.chain.ForkChoice()
 	// The files have no payloads of Gloas. If a block is on that of its parent, it was there and valid.
 	own, _ := r.last.ExecutionHashes()

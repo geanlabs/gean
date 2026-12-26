@@ -132,6 +132,11 @@ func TestReplay(t *testing.T) {
 			if r.root != want.Root || !r.chain.ForkChoice().Contains(r.root) || seen != len(blocks) {
 				t.Errorf("%d blocks up to %x, want %d up to %x", seen, r.root, len(blocks), want.Root)
 			}
+			// The chain starts with the first block of an epoch's first slot.
+			after := slices.IndexFunc(blocks, func(b *testchain.FuluBlock) bool { return uint64(b.Signed.Message.Slot)%c.SlotsPerEpoch == 0 }) + 1
+			if len(r.took) != len(blocks)-after {
+				t.Errorf("imported %d blocks into the chain, want %d", len(r.took), len(blocks)-after)
+			}
 			if r, _, err = run(paths[1:], 3); err != nil || len(r.took) != 3 {
 				t.Errorf("imported %d blocks, want 3: %v", len(r.took), err)
 			}

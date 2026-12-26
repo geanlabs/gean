@@ -66,13 +66,8 @@ func (e *era) readIndices() error {
 	if e.state.first == 0 {
 		return nil // The first file has only the genesis state.
 	}
-	if _, err := e.readIndex(start, &e.blocks); err != nil {
-		return err
-	}
-	if slots := e.config.SlotsPerHistoricalRoot; uint64(len(e.blocks.at)) != slots || uint64(e.blocks.first)+slots != uint64(e.state.first) {
-		return fmt.Errorf("%d slots from %d on, with the state of slot %d", len(e.blocks.at), e.blocks.first, e.state.first)
-	}
-	return nil
+	_, err = e.readIndex(start, &e.blocks)
+	return err
 }
 
 // readIndex reads the index that ends where end is, and returns where it starts.
