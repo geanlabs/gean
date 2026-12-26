@@ -102,7 +102,7 @@ func TestValidatorsFinalize(t *testing.T) {
 	cfg := Config{
 		NetworkDir: dir, DataDir: filepath.Join(dir, "data"), KeysDir: filepath.Join(dir, "keys"), SecretsDir: filepath.Join(dir, "secrets"),
 		Leaves: keys.Range{Last: 255}, Slots: keys.Range{Last: 255}, NewKeys: true, FeeRecipient: types.ExecutionAddress{5}, GasLimit: 50_000_000,
-		Graffiti: [32]byte{'g'}, MetricsAddress: "127.0.0.1:38064",
+		Graffiti: [32]byte{'g'}, MetricsAddress: "127.0.0.1:18064",
 		Telemetry: telemetry.Events{Orbit: true}, Version: "gean",
 	}
 	blocks := testchain.NewWith(t, func(index int) (izar.XMSSPubkey, izar.VRFRoot) {
@@ -256,7 +256,7 @@ func TestValidatorsAcrossForks(t *testing.T) {
 		NetworkDir: dir, DataDir: filepath.Join(dir, "data"), KeysDir: filepath.Join(dir, "keys"), SecretsDir: filepath.Join(dir, "secrets"),
 		BLSKeysDir: filepath.Join(dir, "bls-keys"), BLSSecretsDir: filepath.Join(dir, "bls-secrets"),
 		Leaves: keys.Range{Last: 255}, Slots: keys.Range{Last: 255}, NewKeys: true, FeeRecipient: types.ExecutionAddress{5}, GasLimit: 50_000_000,
-		MetricsAddress: "127.0.0.1:38065",
+		MetricsAddress: "127.0.0.1:18065",
 	}
 	blocks := testchain.NewBLSWith(t, hezeEpoch, izarEpoch, func(index int) (izar.XMSSPubkey, izar.VRFRoot) {
 		return testkeys.Write(t, cfg.KeysDir, cfg.SecretsDir, [32]byte{byte(index)}, cfg.Leaves.Last, cfg.Slots.Last)
