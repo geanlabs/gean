@@ -25,6 +25,7 @@ import (
 
 // runners has the code for each kind of test, by the name of its directory.
 var runners = map[string]func(t *testing.T, raw json.RawMessage){
+	"fork_choice":      runForkChoice,
 	"justifiability":   runJustifiability,
 	"slot_clock":       runSlotClock,
 	"ssz":              runSSZ,

@@ -20,7 +20,7 @@ func processAttestations(state *types.State, attestations []types.AggregatedAtte
 	if len(distinct) > types.MaxAttestationsData {
 		return fmt.Errorf("%w: %d, at most %d", ErrTooManyVotes, len(distinct), types.MaxAttestationsData)
 	}
-	votes, err := unpackVotes(state)
+	votes, err := UnpackVotes(state)
 	if err != nil {
 		return err
 	}
@@ -59,7 +59,7 @@ func processAttestations(state *types.State, attestations []types.AggregatedAtte
 		}
 		state.JustifiedSlots.Set(int(data.Target.Slot - state.LatestFinalized.Slot - 1)) //nolint:gosec // CheckVote found it in the list
 		delete(votes, data.Target.Root)
-		if canFinalize(state, data) {
+		if CanFinalize(data, state.LatestFinalized.Slot) {
 			finalize(state, data.Source, votes)
 		}
 	}
@@ -139,9 +139,9 @@ func IsJustifiable(slot, finalized types.Slot) bool {
 	return delta <= 5 || delta == n*n || delta == n*(n+1)
 }
 
-// canFinalize reports whether justifying the target of data finalizes its source.
-func canFinalize(state *types.State, data *types.AttestationData) bool {
-	finalized := state.LatestFinalized.Slot
+// CanFinalize reports whether justifying the target of data finalizes its source, while finalized is the
+// latest finalized slot.
+func CanFinalize(data *types.AttestationData, finalized types.Slot) bool {
 	if data.Source.Slot <= finalized {
 		return false
 	}
@@ -169,8 +169,8 @@ func finalize(state *types.State, c types.Checkpoint, votes map[types.Root]types
 	})
 }
 
-// unpackVotes returns which validators voted for each of state's targets.
-func unpackVotes(state *types.State) (map[types.Root]types.Bitlist, error) {
+// UnpackVotes returns which validators voted for each of state's targets.
+func UnpackVotes(state *types.State) (map[types.Root]types.Bitlist, error) {
 	validators := len(state.Validators)
 	if validators == 0 {
 		return nil, ErrNoValidators
@@ -188,7 +188,7 @@ func unpackVotes(state *types.State) (map[types.Root]types.Bitlist, error) {
 	return votes, nil
 }
 
-// packVotes is the inverse of unpackVotes.
+// packVotes is the inverse of UnpackVotes.
 func packVotes(state *types.State, votes map[types.Root]types.Bitlist) {
 	validators := len(state.Validators)
 	state.JustificationsRoots = slices.SortedFunc(maps.Keys(votes), func(a, b types.Root) int {
