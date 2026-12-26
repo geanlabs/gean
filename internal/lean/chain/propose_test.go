@@ -37,7 +37,7 @@ func newChain(t *testing.T, last types.Slot) *Chain {
 	t.Helper()
 	c := open(t, newNetwork(), storage.NewInMemoryBackend())
 	for slot := types.Slot(1); slot <= last; slot++ {
-		must(t, c.Tick(uint64(slot)*types.IntervalsPerSlot, false))
+		must(t, c.Tick(uint64(slot)*types.IntervalsPerSlot))
 		must(t, c.AddOwnBlock(build(t, c, c.head, slot, nil)))
 	}
 	return c
@@ -276,7 +276,7 @@ func TestTwoNodes(t *testing.T) {
 	one, two := open(t, network, storage.NewInMemoryBackend()), open(t, network, storage.NewInMemoryBackend())
 	for _, c := range []*Chain{one, two} {
 		extend(t, c, 1)
-		must(t, c.Tick(6, false))
+		must(t, c.Tick(6))
 	}
 	data, err := one.Vote(1)
 	must(t, err)
@@ -306,12 +306,12 @@ func TestTwoNodes(t *testing.T) {
 	}
 	prove(0, 1)
 	// The known pool then has two proofs of one vote, neither of which has all voters.
-	must(t, one.Tick(9, false))
+	must(t, one.Tick(9))
 	fresh := one.known
 	one.known = votePool{}
 	prove(2, 3)
 	one.fresh.take(&fresh)
-	must(t, one.Tick(10, true))
+	must(t, one.Tick(10))
 	p, err := one.Propose(2, 3)
 	must(t, err)
 	if votes := p.Block.Body.Attestations; len(p.votes) != 2 || len(votes) != 1 || votes[0].AggregationBits.Count() != 4 {
@@ -325,7 +325,7 @@ func TestTwoNodes(t *testing.T) {
 	b, err := p.Finish(signature)
 	must(t, err)
 	must(t, one.AddOwnBlock(b))
-	must(t, two.Tick(10, false))
+	must(t, two.Tick(10))
 	must(t, two.AddBlock(b))
 	if status := two.Status(); status.Head.Root != p.Root || status.Justified.Slot != 1 {
 		t.Errorf("%+v", status)

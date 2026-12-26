@@ -81,8 +81,14 @@ func runForkChoice(t *testing.T, raw json.RawMessage) {
 		t.Fatal(err)
 	}
 	tick := func(intervals uint64, proposing bool) {
-		if err := c.Tick(intervals, proposing); err != nil {
+		moved := intervals > c.Status().Intervals
+		if err := c.Tick(intervals); err != nil {
 			t.Fatal(err)
+		}
+		if proposing && moved && intervals%types.IntervalsPerSlot == 0 {
+			if err := c.AcceptVotes(); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	tick(uint64(state.Slot)*types.IntervalsPerSlot, false)
@@ -104,6 +110,9 @@ func runForkChoice(t *testing.T, raw json.RawMessage) {
 				tick(uint64(step.Block.Slot)*types.IntervalsPerSlot, true)
 			}
 			err = c.AddOwnBlock(&types.SignedBlock{Block: step.Block})
+			if errors.Is(err, chain.ErrKnownBlock) {
+				err = nil
+			}
 			if err == nil {
 				for _, a := range step.Block.Body.Attestations {
 					seen.add(&a.Data, a.AggregationBits)

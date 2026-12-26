@@ -82,7 +82,9 @@ func (p *votePool) proofs(root types.Root) []types.SingleMessageAggregate {
 	return nil
 }
 
-// add keeps proof, unless another one has all its voters. It drops those whose voters proof has.
+// add keeps proof, unless another one has all its voters. It drops those whose voters proof has. When there
+// are more than limit the oldest votes go, but one vote has no more than half of the room, so that many
+// proofs of it do not push out the others.
 func (p *votePool) add(v vote, proof types.SingleMessageAggregate, limit int) {
 	p.count(v, proof.Participants.Indices())
 	i := 0
@@ -102,7 +104,17 @@ func (p *votePool) add(v vote, proof types.SingleMessageAggregate, limit int) {
 			proofs = append(proofs, other)
 		}
 	}
-	p.votes[i].Proofs = append(proofs, proof)
+	proofs = append(proofs, proof)
+	if len(proofs) > limit/2 {
+		smallest := 0
+		for n := range proofs {
+			if proofs[n].Participants.Count() < proofs[smallest].Participants.Count() {
+				smallest = n
+			}
+		}
+		proofs = slices.Delete(proofs, smallest, smallest+1)
+	}
+	p.votes[i].Proofs = proofs
 
 	total := 0
 	for _, v := range p.votes {

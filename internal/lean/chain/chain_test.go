@@ -85,7 +85,7 @@ func extend(t *testing.T, c *Chain, last types.Slot) {
 			must(t, err)
 			votes = append(votes, *vote)
 		}
-		must(t, c.Tick(uint64(slot)*types.IntervalsPerSlot, false))
+		must(t, c.Tick(uint64(slot)*types.IntervalsPerSlot))
 		b := build(t, c, c.Status().Head.Root, slot, votes, 0, 1, 2, 3)
 		must(t, c.AddOwnBlock(b))
 		// Votes of blocks alone do not move the safe block, so these do as if they came as proofs.
@@ -174,7 +174,7 @@ func TestStartFromState(t *testing.T) {
 	if got := other.Status(); got.Head != finalized || got.Justified != finalized || got.Finalized != finalized {
 		t.Fatalf("started at %+v, not %+v", got, finalized)
 	}
-	must(t, other.Tick(50*types.IntervalsPerSlot, false))
+	must(t, other.Tick(50*types.IntervalsPerSlot))
 	for _, b := range c.Tree() {
 		if b.Slot > finalized.Slot {
 			block, err := c.store.SignedBlock(b.Root)
@@ -212,7 +212,7 @@ func TestSignatures(t *testing.T) {
 	}
 	c := open(t, network, storage.NewInMemoryBackend())
 	extend(t, c, 1)
-	must(t, c.Tick(6, false))
+	must(t, c.Tick(6))
 	data, err := c.Vote(1)
 	must(t, err)
 	root, err := data.HashTreeRoot()
@@ -256,12 +256,12 @@ func TestSignatures(t *testing.T) {
 	if err := c.AddProof(&more); !errors.Is(err, ErrNoVoters) {
 		t.Errorf("proof of no voters: %v", err)
 	}
-	must(t, c.Tick(9, false))
+	must(t, c.Tick(9))
 	if status := c.Status(); status.Safe != status.Head || c.Tree()[1].Weight != 3 {
 		t.Errorf("after the votes: %+v", status)
 	}
 
-	must(t, c.Tick(10, false))
+	must(t, c.Tick(10))
 	b := build(t, c, c.head, 2, []types.AttestationData{*data}, 0, 1, 2)
 	blockRoot := rootOf(t, b)
 	signature, err := propose[2].Sign(2, blockRoot)
@@ -277,7 +277,9 @@ func TestSignatures(t *testing.T) {
 	}
 	b.Proof.Proof = all
 	must(t, c.AddBlock(b))
-	must(t, c.AddBlock(b))
+	if err := c.AddBlock(b); !errors.Is(err, ErrKnownBlock) {
+		t.Errorf("the block again: %v", err)
+	}
 	if status := c.Status(); status.Head.Root != blockRoot || status.Justified.Slot != 1 {
 		t.Errorf("after the block: %+v", status)
 	}
@@ -379,7 +381,7 @@ func TestConcurrentUse(t *testing.T) {
 		})
 	}
 	for slot := types.Slot(1); slot < 60; slot++ {
-		must(t, c.Tick(uint64(slot)*types.IntervalsPerSlot, false))
+		must(t, c.Tick(uint64(slot)*types.IntervalsPerSlot))
 		must(t, c.AddOwnBlock(build(t, c, c.Status().Head.Root, slot, nil)))
 	}
 	close(done)
@@ -395,19 +397,25 @@ func TestTickAndVote(t *testing.T) {
 	voters.Set(0)
 	proof := &types.SignedAggregatedAttestation{Data: *data, Proof: types.SingleMessageAggregate{Participants: voters}}
 
-	// Only the interval in which a validator proposes takes votes early, not one on the way there.
 	must(t, c.AddOwnProof(proof))
-	must(t, c.Tick(51, false))
-	must(t, c.Tick(53, false))
-	c.intervals = 54
-	must(t, c.Tick(56, true))
+	must(t, c.Tick(53))
 	if len(c.Fresh()) != 1 || len(c.Known()) != 0 {
-		t.Error("took votes in an interval that was over")
+		t.Error("took votes before interval 4")
 	}
-	c.intervals = 54
-	must(t, c.Tick(55, true))
+	must(t, c.Tick(54))
 	if len(c.Fresh()) != 0 || len(c.Known()) != 1 {
+		t.Error("did not take votes at interval 4")
+	}
+	voters = types.NewBitlist(validators)
+	voters.Set(1)
+	proof.Proof.Participants = voters
+	must(t, c.AddOwnProof(proof))
+	must(t, c.AcceptVotes())
+	if known := c.Known(); len(c.Fresh()) != 0 || len(known) != 1 || len(known[0].Proofs) != 2 {
 		t.Error("did not take votes to propose")
+	}
+	if c.known.latest[1].data == &proof.Data {
+		t.Error("the latest vote keeps the proof that it came with")
 	}
 
 	// The safe block is so far back that the target would be before the source.

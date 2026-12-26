@@ -1,6 +1,7 @@
 package chain
 
 import (
+	"errors"
 	"slices"
 
 	"github.com/geanlabs/gean/internal/lean/store"
@@ -24,6 +25,63 @@ func (c *Chain) Status() Status {
 		Justified: c.justified,
 		Finalized: c.finalized,
 	}
+}
+
+// ErrPruned is of a part of the chain that is not here, as the chain started after it.
+var ErrPruned = errors.New("the chain does not go back that far")
+
+// Range returns the blocks of the head's chain from slot start up to end, which it leaves out.
+func (c *Chain) Range(start, end types.Slot) ([]types.Checkpoint, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if start < c.oldest {
+		return nil, ErrPruned
+	}
+	// The store has the first block of the tree, and those before it.
+	first := c.tree.Blocks()[0].Slot
+	var blocks []types.Checkpoint
+	var err error
+	if start <= first {
+		if blocks, err = c.store.FinalizedRange(start, min(end, first+1)); err != nil {
+			return nil, err
+		}
+	}
+	n := len(blocks)
+	for b := c.blocks[c.head]; b != nil && b.Slot > first && b.Slot >= start; b = c.blocks[b.Parent] {
+		if b.Slot < end {
+			blocks = append(blocks, types.Checkpoint{Root: b.Root, Slot: b.Slot})
+		}
+	}
+	slices.Reverse(blocks[n:])
+	return blocks, nil
+}
+
+// FinalizedAt returns the finalized block of a slot, and whether there is one here.
+func (c *Chain) FinalizedAt(slot types.Slot) (types.Root, bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if slot > c.finalized.Slot {
+		return types.Root{}, false, nil
+	}
+	for b := c.blocks[c.finalized.Root]; b != nil && b.Slot >= slot; b = c.blocks[b.Parent] {
+		if b.Slot == slot {
+			return b.Root, true, nil
+		}
+	}
+	return c.store.Finalized(slot)
+}
+
+// Has reports whether the chain has a block.
+func (c *Chain) Has(root types.Root) (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, ok, err := c.slotOf(root)
+	return ok, err
+}
+
+// SignedBlock returns a block with its proof, or nil if the chain does not have both.
+func (c *Chain) SignedBlock(root types.Root) (*types.SignedBlock, error) {
+	return c.store.SignedBlock(root)
 }
 
 // State returns the state after a block of Tree.

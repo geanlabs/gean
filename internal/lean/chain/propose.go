@@ -17,12 +17,16 @@ type Proposal struct {
 	key   types.Pubkey
 }
 
-// Propose makes a block for slot on the head, with the known votes that do the most for the chain. The
+// Propose makes a block for slot on the head, with the votes that do the most for the chain. All that came
+// count from then on. The
 // block's proof takes about as long to make for each of the proofs in it, of which there are at most
 // maxProofs.
 func (c *Chain) Propose(slot types.Slot, maxProofs int) (*Proposal, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if err := c.acceptVotes(); err != nil {
+		return nil, err
+	}
 	o, err := c.outlook()
 	if err != nil {
 		return nil, err

@@ -25,6 +25,7 @@ const (
 var (
 	networkKey = []byte("network")
 	rootKey    = []byte("root")
+	oldestKey  = []byte("oldest")
 )
 
 // Summary is a block without its content, and the checkpoints of the state after it.
@@ -39,8 +40,8 @@ type Store struct{ db storage.Backend }
 func New(db storage.Backend) *Store { return &Store{db} }
 
 // Start makes b, the block of state, the first block of an empty store. network says which network the
-// store is of.
-func (s *Store) Start(network []byte, b Summary, state *types.State) error {
+// store is of. before are blocks of its chain that the store is only to know the slots of.
+func (s *Store) Start(network []byte, b Summary, state *types.State, before ...types.Checkpoint) error {
 	encoded, err := state.MarshalSSZ()
 	if err != nil {
 		return err
@@ -49,10 +50,13 @@ func (s *Store) Start(network []byte, b Summary, state *types.State) error {
 	return s.write(func(w *writer) {
 		w.put(meta, networkKey, network)
 		w.put(meta, rootKey, b.Root[:])
-		w.put(slots, b.Root[:], slotKey(b.Slot))
+		w.put(meta, oldestKey, slotKey(b.Slot))
 		w.put(summaries, key, b.encode())
 		w.put(states, key, encoded)
-		w.put(finalized, slotKey(b.Slot), b.Root[:])
+		for _, known := range append(before, types.Checkpoint{Root: b.Root, Slot: b.Slot}) {
+			w.put(slots, known.Root[:], slotKey(known.Slot))
+			w.put(finalized, slotKey(known.Slot), known.Root[:])
+		}
 	})
 }
 
@@ -161,6 +165,28 @@ func (s *Store) Finalized(slot types.Slot) (types.Root, bool, error) {
 		return types.Root{}, false, err
 	}
 	return types.Root(value), true, nil
+}
+
+// FinalizedRange returns the finalized chain's blocks from slot start up to end, which it leaves out.
+func (s *Store) FinalizedRange(start, end types.Slot) (chain []types.Checkpoint, err error) {
+	err = s.each(finalized, slotKey(start), func(it storage.Iterator) (bool, error) {
+		slot := decodeSlot(it.Key())
+		if slot >= end {
+			return false, nil
+		}
+		chain = append(chain, types.Checkpoint{Root: types.Root(it.Value()), Slot: slot})
+		return true, nil
+	})
+	return chain, err
+}
+
+// Oldest returns the slot of the block that the store started from.
+func (s *Store) Oldest() (types.Slot, error) {
+	value, err := s.get(meta, oldestKey)
+	if err != nil || value == nil {
+		return 0, errors.Join(err, errors.New("the store does not say where it starts"))
+	}
+	return decodeSlot(value), nil
 }
 
 // Finalize makes the last block of chain the first that Load returns. chain is the finalized blocks

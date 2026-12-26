@@ -21,7 +21,8 @@ type Chain struct {
 	store   *store.Store
 
 	mu        sync.Mutex
-	intervals uint64 // since genesis, up to which Tick has come
+	oldest    types.Slot // of the block that the chain started from
+	intervals uint64     // since genesis, up to which Tick has come
 	tree      *forkchoice.Tree
 	blocks    map[types.Root]*block // those of tree
 	states    states
@@ -84,12 +85,18 @@ func (c *Chain) start(id []byte, anchor *types.State) (first store.Summary, err 
 	if err := c.network.Check(anchor); err != nil {
 		return first, err
 	}
+	// Empty slots after the block may have changed these two. Its own state is what its header has the root of.
+	anchor = anchor.Copy()
 	header := anchor.LatestBlockHeader
-	if header.StateRoot == (types.Root{}) {
-		if header.StateRoot, err = anchor.HashTreeRoot(); err != nil {
-			return first, err
-		}
+	anchor.Slot, anchor.LatestBlockHeader.StateRoot = header.Slot, types.Root{}
+	stateRoot, err := anchor.HashTreeRoot()
+	if err != nil {
+		return first, err
 	}
+	if header.StateRoot != (types.Root{}) && header.StateRoot != stateRoot {
+		return first, fmt.Errorf("the state has the root %x, but its block says %x", stateRoot, header.StateRoot)
+	}
+	header.StateRoot = stateRoot
 	root, err := header.HashTreeRoot()
 	if err != nil {
 		return first, err
@@ -105,11 +112,25 @@ func (c *Chain) start(id []byte, anchor *types.State) (first store.Summary, err 
 	if first.Finalized.Root == (types.Root{}) {
 		first.Finalized.Root = root
 	}
-	return first, c.store.Start(id, first, anchor)
+	// Votes on this block have its justified checkpoint as their source.
+	var before []types.Checkpoint
+	for _, checkpoint := range []types.Checkpoint{first.Finalized, first.Justified} {
+		if checkpoint.Slot >= first.Slot {
+			continue
+		}
+		if history := anchor.HistoricalBlockHashes; uint64(checkpoint.Slot) >= uint64(len(history)) || history[checkpoint.Slot] != checkpoint.Root {
+			return first, fmt.Errorf("the state's history does not have its checkpoint of slot %d", checkpoint.Slot)
+		}
+		before = append(before, checkpoint)
+	}
+	return first, c.store.Start(id, first, anchor, before...)
 }
 
 // load takes in what the store has: a finalized block, and those after it.
-func (c *Chain) load(summaries []store.Summary) error {
+func (c *Chain) load(summaries []store.Summary) (err error) {
+	if c.oldest, err = c.store.Oldest(); err != nil {
+		return err
+	}
 	first := summaries[0]
 	c.tree = forkchoice.New(first.Slot, first.Root, first.Parent)
 	c.blocks[first.Root] = &block{Summary: first, onHead: true}
@@ -174,7 +195,10 @@ func (c *Chain) updateHead() error {
 
 	// A chain that did not start at genesis may name a finalized block from before.
 	finalized := c.blocks[head].Finalized
-	if _, ok, err := c.slotOf(finalized.Root); err != nil || !ok || finalized == c.finalized {
+	if finalized.Slot < c.oldest || finalized == c.finalized {
+		return nil
+	}
+	if _, ok, err := c.slotOf(finalized.Root); err != nil || !ok {
 		return err
 	}
 	c.finalized = finalized
@@ -201,17 +225,23 @@ func (c *Chain) finalize() error {
 	}
 	slices.Reverse(passed)
 	var left []store.Summary
-	for _, b := range c.tree.Prune(last.Root) {
-		if !c.blocks[b.Root].onHead {
-			left = append(left, c.blocks[b.Root].Summary)
+	after := map[types.Root]bool{last.Root: true}
+	for _, b := range c.tree.Blocks() {
+		if after[b.ParentRoot] {
+			after[b.Root] = true
+		} else if b := c.blocks[b.Root]; !b.onHead {
+			left = append(left, b.Summary)
 		}
+	}
+	// If this fails nothing has changed, and the next finalized block makes up for it.
+	if err := c.store.Finalize(passed, left); err != nil {
+		return err
+	}
+	for _, b := range c.tree.Prune(last.Root) {
 		delete(c.blocks, b.Root)
 	}
 	if !c.tree.Has(c.safe) {
 		c.safe = last.Root
-	}
-	if err := c.store.Finalize(passed, left); err != nil {
-		return err
 	}
 	if last.Slot <= proofSlots {
 		return nil
@@ -247,15 +277,15 @@ func (c *Chain) slotOf(root types.Root) (types.Slot, bool, error) {
 // isAncestor reports whether the block of a, which the chain has, is root or an ancestor of it.
 func (c *Chain) isAncestor(a types.Checkpoint, root types.Root) (bool, error) {
 	other := c.blocks[a.Root]
-	for b := c.blocks[root]; b != nil; b = c.blocks[b.Parent] {
+	for b := c.blocks[root]; b != nil && other != nil; b = c.blocks[b.Parent] {
 		switch {
 		case b.Slot <= a.Slot:
 			return b.Root == a.Root, nil
-		case b.onHead && other != nil:
+		case b.onHead:
 			return other.onHead, nil
 		}
 	}
-	// Before the first block of the tree there is one chain.
+	// Before the first block of the tree there is one chain. All of the tree comes after it.
 	finalized, _, err := c.store.Finalized(a.Slot)
 	return finalized == a.Root, err
 }

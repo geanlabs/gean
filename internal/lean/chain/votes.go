@@ -31,11 +31,15 @@ func (c *Chain) CheckVote(data *types.AttestationData) error {
 }
 
 func (c *Chain) checkVote(data *types.AttestationData) error {
-	for _, checkpoint := range []types.Checkpoint{data.Source, data.Target, data.Head} {
+	for i, checkpoint := range []types.Checkpoint{data.Head, data.Target, data.Source} {
 		slot, ok, err := c.slotOf(checkpoint.Root)
 		if err != nil {
 			return err
 		}
+		if !ok && i == 0 {
+			return &Missing{ErrUnknownBlock, checkpoint.Root}
+		}
+		// The head's ancestors are here, so this is not one, or from before the block the chain started at.
 		if !ok {
 			return fmt.Errorf("%w: %x", ErrUnknownBlock, checkpoint.Root)
 		}
@@ -77,6 +81,24 @@ func (c *Chain) AddVote(signed *types.SignedAttestation, keep bool) error {
 	if err := c.CheckVote(&signed.Data); err != nil {
 		return err
 	}
+	if err := c.VerifyVote(signed); err != nil {
+		return err
+	}
+	if keep {
+		root, err := signed.Data.HashTreeRoot()
+		if err != nil {
+			return err
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		data := signed.Data // so that the signature does not stay in memory with it
+		c.signatures.add(vote{root, &data}, signed.ValidatorIndex, signed.Signature)
+	}
+	return nil
+}
+
+// VerifyVote checks a vote's signature, for which the blocks it names need not be here.
+func (c *Chain) VerifyVote(signed *types.SignedAttestation) error {
 	if uint64(signed.ValidatorIndex) >= uint64(len(c.network.Validators)) {
 		return fmt.Errorf("%w: %d", ErrUnknownVoter, signed.ValidatorIndex)
 	}
@@ -90,11 +112,6 @@ func (c *Chain) AddVote(signed *types.SignedAttestation, keep bool) error {
 	}
 	if !signature.Verify() {
 		return ErrVoteSignature
-	}
-	if keep {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		c.signatures.add(vote{root, &signed.Data}, signed.ValidatorIndex, signed.Signature)
 	}
 	return nil
 }
@@ -113,28 +130,50 @@ func (c *Chain) addProof(signed *types.SignedAggregatedAttestation, verify bool)
 	if err := c.CheckVote(&signed.Data); err != nil {
 		return err
 	}
-	root, err := signed.Data.HashTreeRoot()
-	if err != nil {
-		return err
-	}
-	voters := signed.Proof.Participants.Indices()
-	if len(voters) == 0 {
-		return ErrNoVoters
-	}
-	claim, err := c.claim(root, signed.Data.Slot, voters)
+	root, claim, err := c.proofClaim(signed)
 	if err != nil {
 		return err
 	}
 	if verify {
-		if err := (&xmss.Proof{Claims: []xmss.Claim{claim}, Data: signed.Proof.Proof}).Verify(); err != nil {
-			return ErrVoteProof
+		if err := verifyProof(claim, signed); err != nil {
+			return err
 		}
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.fresh.add(vote{root, &signed.Data}, signed.Proof, maxFresh)
+	data := signed.Data // so that the proof does not stay in memory with it
+	c.fresh.add(vote{root, &data}, signed.Proof, maxFresh)
 	if !verify {
-		c.signatures.drop(root, voters)
+		c.signatures.drop(root, signed.Proof.Participants.Indices())
+	}
+	return nil
+}
+
+// VerifyProof checks a proof of votes, for which the blocks that they name need not be here.
+func (c *Chain) VerifyProof(signed *types.SignedAggregatedAttestation) error {
+	_, claim, err := c.proofClaim(signed)
+	if err != nil {
+		return err
+	}
+	return verifyProof(claim, signed)
+}
+
+// proofClaim returns the root of what a proof's voters voted for, and that they signed it.
+func (c *Chain) proofClaim(signed *types.SignedAggregatedAttestation) (root types.Root, claim xmss.Claim, err error) {
+	if root, err = signed.Data.HashTreeRoot(); err != nil {
+		return root, claim, err
+	}
+	voters := signed.Proof.Participants.Indices()
+	if len(voters) == 0 {
+		return root, claim, ErrNoVoters
+	}
+	claim, err = c.claim(root, signed.Data.Slot, voters)
+	return root, claim, err
+}
+
+func verifyProof(claim xmss.Claim, signed *types.SignedAggregatedAttestation) error {
+	if err := (&xmss.Proof{Claims: []xmss.Claim{claim}, Data: signed.Proof.Proof}).Verify(); err != nil {
+		return ErrVoteProof
 	}
 	return nil
 }
