@@ -136,7 +136,10 @@ func (b *batch) putSSZ(table storage.Table, key, prefix []byte, value any) {
 		b.err = errors.Join(b.err, err)
 		return
 	}
-	b.put(table, key, append(prefix, encoded...))
+	if len(prefix) > 0 {
+		encoded = append(prefix, encoded...)
+	}
+	b.put(table, key, encoded)
 }
 
 func (b *batch) putBlock(root types.Root, signed *versioned.Block) {
@@ -161,8 +164,8 @@ func (b *batch) putColumn(sidecar *izar.DataColumnSidecar) {
 // Init starts the chain of an empty store at a finalized block and its post state.
 func (s *Store) Init(root types.Root, block *versioned.Block, state *versioned.State) error {
 	return s.write(func(b *batch) {
-		b.putBlock(root, block)
 		b.putSSZ(states, blockKey(block.Slot(), root), nil, state.Value())
+		b.putBlock(root, block)
 		b.put(meta, finalizedKey, blockKey(block.Slot(), root))
 	})
 }
@@ -170,10 +173,11 @@ func (s *Store) Init(root types.Root, block *versioned.Block, state *versioned.S
 // PutBlock stores a block, and its post state unless that is nil.
 func (s *Store) PutBlock(root types.Root, block *versioned.Block, state *versioned.State) error {
 	return s.write(func(b *batch) {
-		b.putBlock(root, block)
+		// The state is first, as the batch's buffer is made to fit what it begins with.
 		if state != nil {
 			b.putSSZ(states, blockKey(block.Slot(), root), nil, state.Value())
 		}
+		b.putBlock(root, block)
 	})
 }
 

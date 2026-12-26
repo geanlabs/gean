@@ -70,11 +70,11 @@ func participants(c *types.Config, s *heze.BeaconState, flagIndex int, epoch typ
 		flags = s.CurrentEpochParticipation
 	}
 	in := make([]bool, len(s.Validators))
-	for i := range s.Validators {
+	balance, err := getTotalBalance(c, s, func(i int) bool {
 		v := &s.Validators[i]
-		in[i] = isActiveValidator(v, epoch) && !v.Slashed && flags[i]>>flagIndex&1 == 1
-	}
-	balance, err := getTotalBalance(c, s, func(i int) bool { return in[i] })
+		in[i] = flags[i]>>flagIndex&1 == 1 && isActiveValidator(v, epoch) && !v.Slashed
+		return in[i]
+	})
 	return in, balance, err
 }
 

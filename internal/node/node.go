@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -83,10 +84,22 @@ type node struct {
 	custodyGroups uint64
 }
 
+// garbagePercent is how much garbage there may be for what is in use. Go's own 100 is a balance for memory full of
+// pointers, which take long to follow. That of a node is states: some gigabytes of few, large arrays without any.
+const garbagePercent = 40
+
+// LimitGarbage has the garbage collected often, unless the operator set GOGC.
+func LimitGarbage() {
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(garbagePercent)
+	}
+}
+
 // Run runs a node until ctx is done, or until it cannot go on.
 func Run(asked context.Context, cfg Config) (err error) {
 	ctx, cancel := context.WithCancel(asked)
 	defer cancel()
+	LimitGarbage()
 	if cfg.Clock == nil {
 		cfg.Clock = clock.Real{}
 	}

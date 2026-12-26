@@ -25,7 +25,7 @@ func (p *PebbleBackend) BeginRead() (ReadView, error) {
 }
 
 func (p *PebbleBackend) BeginWrite() (WriteBatch, error) {
-	return &pebbleWriteBatch{batch: p.db.NewBatch()}, nil
+	return &pebbleWriteBatch{db: p.db, batch: p.db.NewBatch()}, nil
 }
 
 // EstimateTableBytes reports approximate on-disk (SST) bytes for a table.
@@ -135,7 +135,11 @@ func prefixUpperBound(prefix []byte) []byte {
 	return nil
 }
 
+// largeEntries is how many bytes a batch is given that may be more than its buffer grows to in small steps.
+const largeEntries = 1 << 20
+
 type pebbleWriteBatch struct {
+	db     *pebble.DB
 	batch  *pebble.Batch
 	closed bool
 }
@@ -143,6 +147,17 @@ type pebbleWriteBatch struct {
 func (b *pebbleWriteBatch) PutBatch(table Table, entries []KV) error {
 	if b.closed {
 		return errBatchClosed
+	}
+	size := 0
+	for _, e := range entries {
+		size += len(e.Key) + len(e.Value)
+	}
+	// A batch doubles its buffer when it is full. That of a state is so large that it is made to fit.
+	if size > largeEntries && b.batch.Empty() {
+		if err := b.batch.Close(); err != nil {
+			return err
+		}
+		b.batch = b.db.NewBatchWithSize(size + largeEntries)
 	}
 	for _, e := range entries {
 		if err := b.batch.Set(tableKey(table, e.Key), e.Value, nil); err != nil {

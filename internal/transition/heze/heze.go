@@ -3,6 +3,7 @@
 package heze
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
@@ -94,16 +95,25 @@ func getActiveValidatorIndices(s *heze.BeaconState, epoch types.Epoch) []types.V
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#get_total_balance
 func getTotalBalance(c *types.Config, s *heze.BeaconState, in func(int) bool) (types.Gwei, error) {
+	var mu sync.Mutex
 	var total types.Gwei
-	for i := range s.Validators {
-		if in(i) {
-			var err error
-			if total, err = transition.CheckedAdd(total, s.Validators[i].EffectiveBalance, "total balance"); err != nil {
-				return 0, err
+	var failed error
+	transition.InParts(len(s.Validators), func(start, end int) {
+		var part types.Gwei
+		var err error
+		for i := start; i < end && err == nil; i++ {
+			if in(i) {
+				part, err = transition.CheckedAdd(part, s.Validators[i].EffectiveBalance, "total balance")
 			}
 		}
-	}
-	return max(c.EffectiveBalanceIncrement, total), nil
+		mu.Lock()
+		defer mu.Unlock()
+		if err == nil {
+			total, err = transition.CheckedAdd(total, part, "total balance")
+		}
+		failed = cmp.Or(failed, err)
+	})
+	return max(c.EffectiveBalanceIncrement, total), failed
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#get_total_active_balance
