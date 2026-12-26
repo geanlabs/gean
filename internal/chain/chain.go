@@ -140,7 +140,7 @@ func New(ctx context.Context, o Options) (*Chain, error) {
 // Run runs the chain until its context is done, and returns when all its goroutines have.
 func (c *Chain) Run() {
 	defer c.group.Close()
-	timer := c.Clock.NewTimer(0)
+	timer := c.Clock.NewTimer(c.untilSlotAfter(c.onSlot()))
 	defer timer.Stop()
 	for {
 		select {
@@ -149,8 +149,8 @@ func (c *Chain) Run() {
 		case call := <-c.calls:
 			call()
 		case <-timer.C():
-			c.onSlot()
-			timer.Reset(c.untilNextSlot())
+			// A slot that starts while this is under way is due at once.
+			timer.Reset(c.untilSlotAfter(c.onSlot()))
 		}
 	}
 }
@@ -217,16 +217,18 @@ func (c *Chain) CurrentSlot() types.Slot {
 	return types.Slot((now - min(now, c.GenesisTimeMs)) / c.Config.SlotDurationMs)
 }
 
-// advance brings the chain's time up to now.
-func (c *Chain) advance() {
-	if err := c.Importer.OnTick(c.nowMs()); err != nil {
+// advance brings the chain's time up to now, which it returns.
+func (c *Chain) advance() uint64 {
+	now := c.nowMs()
+	if err := c.Importer.OnTick(now); err != nil {
 		logger.Error(logger.Chain, "advance the clock: %v", err)
 	}
+	return now
 }
 
-// onSlot does what is due at the start of a slot.
-func (c *Chain) onSlot() {
-	c.advance()
+// onSlot does what is due at the start of a slot, and returns the time that it took it to be.
+func (c *Chain) onSlot() uint64 {
+	now := c.advance()
 	slot := c.Importer.ForkChoice().CurrentSlot()
 	c.checker.Prune()
 	store := c.Importer.ForkChoice()
@@ -260,12 +262,14 @@ func (c *Chain) onSlot() {
 	c.updateHead()
 	ahead := time.Duration(c.Config.SlotDurationMs*2/3) * time.Millisecond //nolint:gosec // A slot is short.
 	c.after(ahead, func() { c.buildAhead(slot + 1) })
+	return now
 }
 
-func (c *Chain) untilNextSlot() time.Duration {
-	now, next := c.nowMs(), c.GenesisTimeMs
-	if now >= next {
-		next += ((now-next)/c.Config.SlotDurationMs + 1) * c.Config.SlotDurationMs
+// untilSlotAfter returns how long it is until the first start of a slot after ms, which may be over.
+func (c *Chain) untilSlotAfter(ms uint64) time.Duration {
+	next := c.GenesisTimeMs
+	if ms >= next {
+		next += ((ms-next)/c.Config.SlotDurationMs + 1) * c.Config.SlotDurationMs
 	}
 	return time.UnixMilli(int64(next)).Sub(c.Clock.Now()) //nolint:gosec // It is a time not far from now.
 }
