@@ -22,6 +22,7 @@ Commands:
   validator export-history    write what the keys have signed to a file, to move them
   validator import-history    add what the keys have signed from a file
   validator accept-copy       sign on with a history that was put back from a copy
+  lean                        follow a lean chain, with the keys of validators if it has some
   lean keygen                 make a lean network: its config, and keys for its validators and nodes
 
 gean <command> --help lists the flags of a command.
@@ -56,7 +57,7 @@ func runCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	case "validator":
 		return runValidator(ctx, args[1:], stdout, stderr)
 	case "lean":
-		return runLean(args[1:], stdout, stderr)
+		return runLean(ctx, args[1:], stdout, stderr)
 	}
 	fmt.Fprintf(stderr, "unknown command %q\n\n%s", args[0], usage)
 	return 2
@@ -74,16 +75,7 @@ func parseBeacon(args []string, stderr io.Writer) (*node.Config, error) {
 	flags.StringVar(&cfg.CheckpointURL, "checkpoint-sync-url", "", "`URL` of a trusted Beacon API server, whose finalized block an empty data directory starts from instead of genesis")
 	flags.IntVar(&cfg.Port, "port", 9000, "TCP and UDP port for peers")
 	flags.IntVar(&cfg.DiscoveryPort, "discovery-port", 9001, "UDP port for discovery, which cannot be the one for peers")
-	flags.Func("advertise-ip", "`IP` that peers can reach the node at (default: what they see)", func(value string) error {
-		if cfg.AdvertiseIP = net.ParseIP(value); cfg.AdvertiseIP == nil {
-			return errors.New("not an IP")
-		}
-		return nil
-	})
-	flags.Func("bootnodes", "comma-separated `list` of ENRs and multiaddrs to add to the network's", func(value string) error {
-		cfg.Bootnodes = append(cfg.Bootnodes, strings.Split(value, ",")...)
-		return nil
-	})
+	reachFlags(flags, &cfg.AdvertiseIP, &cfg.Bootnodes)
 	flags.Uint64Var(&cfg.CustodyGroups, "custody-group-count", 0, "how many groups of data columns to keep, if more than the attached validators call for. A node never goes back to fewer")
 	flags.Func("telemetry-events", "comma-separated `list` of the events to send to the OpenTelemetry collector that OTEL_EXPORTER_OTLP_LOGS_ENDPOINT names: "+
 		"cl is of when blocks and payloads are published, received and imported, cl-attestation of when attestations are published and received, "+
@@ -92,10 +84,7 @@ func parseBeacon(args []string, stderr io.Writer) (*node.Config, error) {
 		func(list string) error { return telemetry.ParseSlots(&cfg.Telemetry.AttestationSlots, list) })
 	flags.Func("telemetry-ptc-slots", "comma-separated `list` of the slots of an epoch, from 0, whose payload attestations to measure, if not all",
 		func(list string) error { return telemetry.ParseSlots(&cfg.Telemetry.PTCSlots, list) })
-	apiAddress := flags.String("http-address", "127.0.0.1", "`IP` to serve the Beacon API at")
-	apiPort := flags.Int("http-port", 5052, "port to serve the Beacon API at, or 0 for none")
-	metricsAddress := flags.String("metrics-address", "127.0.0.1", "`IP` to serve metrics and profiles at")
-	metricsPort := flags.Int("metrics-port", 5054, "port to serve metrics and profiles at, or 0 for none")
+	serve := serverFlags(flags, "the Beacon API")
 	if err := flags.Parse(args); err != nil {
 		return nil, err
 	}
@@ -107,15 +96,41 @@ func parseBeacon(args []string, stderr io.Writer) (*node.Config, error) {
 		fmt.Fprintf(stderr, "--port and --discovery-port are both %d\n", cfg.Port)
 		return nil, errUsage
 	}
-	if *apiPort != 0 {
-		cfg.APIAddress = net.JoinHostPort(*apiAddress, strconv.Itoa(*apiPort))
-	}
-	if *metricsPort == 0 && !cfg.Telemetry.None() {
+	cfg.APIAddress, cfg.MetricsAddress = serve()
+	if cfg.MetricsAddress == "" && !cfg.Telemetry.None() {
 		fmt.Fprintln(stderr, "--telemetry-events needs a --metrics-port, where records that are lost are counted")
 		return nil, errUsage
 	}
-	if *metricsPort != 0 {
-		cfg.MetricsAddress = net.JoinHostPort(*metricsAddress, strconv.Itoa(*metricsPort))
-	}
 	return cfg, nil
+}
+
+// reachFlags adds the flags for how a node and its peers find each other.
+func reachFlags(flags *flag.FlagSet, advertise *net.IP, bootnodes *[]string) {
+	flags.Func("advertise-ip", "`IP` that peers can reach the node at (default: what they see)", func(value string) error {
+		if *advertise = net.ParseIP(value); *advertise == nil {
+			return errors.New("not an IP")
+		}
+		return nil
+	})
+	flags.Func("bootnodes", "comma-separated `list` of ENRs and multiaddrs to add to the network's", func(value string) error {
+		*bootnodes = append(*bootnodes, strings.Split(value, ",")...)
+		return nil
+	})
+}
+
+// serverFlags adds the flags for where to serve an API and metrics. The function that it returns has the two
+// addresses once the flags are parsed, each empty if it is not to be served.
+func serverFlags(flags *flag.FlagSet, api string) func() (api, metrics string) {
+	server := func(name, what string, port int) func() string {
+		ip := flags.String(name+"-address", "127.0.0.1", "`IP` to serve "+what+" at")
+		number := flags.Int(name+"-port", port, "port to serve "+what+" at, or 0 for none")
+		return func() string {
+			if *number == 0 {
+				return ""
+			}
+			return net.JoinHostPort(*ip, strconv.Itoa(*number))
+		}
+	}
+	apiAddress, metricsAddress := server("http", api, 5052), server("metrics", "metrics and profiles", 5054)
+	return func() (string, string) { return apiAddress(), metricsAddress() }
 }

@@ -13,8 +13,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/geanlabs/gean/internal/core/version"
 	"github.com/geanlabs/gean/internal/crypto/keys"
-	"github.com/geanlabs/gean/internal/node"
 	"github.com/geanlabs/gean/internal/signer"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/validator"
@@ -40,7 +40,7 @@ func runValidator(ctx context.Context, args []string, stdout, stderr io.Writer) 
 	} else {
 		var cfg *validator.Config
 		if cfg, err = parseValidator(name, args, stderr); err == nil {
-			cfg.Version = node.Version()
+			cfg.Version = version.String()
 			run = func() error { return validator.Run(ctx, *cfg) }
 		}
 	}

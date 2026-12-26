@@ -73,8 +73,8 @@ func New(o Options, aggregator bool) *Duties {
 // Aggregator reports whether the node makes proofs of votes.
 func (d *Duties) Aggregator() bool { return d.aggregator.Load() }
 
-// SetAggregator has the node make proofs of votes from now on, or stop doing so.
-func (d *Duties) SetAggregator(on bool) { d.aggregator.Store(on) }
+// SetAggregator has the node make proofs of votes from now on, or stop doing so. It returns what it did before.
+func (d *Duties) SetAggregator(on bool) (before bool) { return d.aggregator.Swap(on) }
 
 // Syncing reports whether validators do nothing for now as the node is behind.
 func (d *Duties) Syncing() bool { return d.syncing.Load() }
