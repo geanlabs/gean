@@ -78,6 +78,18 @@ func copyState(s *versioned.State) *versioned.State {
 	return &versioned.State{Izar: state.Copy(s.Izar)}
 }
 
+// share makes s hold the lists of from that it has too, if both are of one fork.
+func share(s, from *versioned.State) {
+	switch {
+	case s.Gloas != nil && from.Gloas != nil:
+		state.Share(s.Gloas, from.Gloas)
+	case s.Heze != nil && from.Heze != nil:
+		state.Share(s.Heze, from.Heze)
+	case s.Izar != nil && from.Izar != nil:
+		state.Share(s.Izar, from.Izar)
+	}
+}
+
 // Advance returns the state brought forward to slot, through the forks that start on the way, a fork at slot included. It
 // leaves s as it is, and returns it if it is at slot or later.
 func (r *Rules) Advance(s *versioned.State, slot types.Slot) (*versioned.State, error) {
@@ -187,6 +199,7 @@ func (r *Rules) Apply(parent *versioned.State, b *versioned.Block, v Verifiers) 
 	if err != nil {
 		return nil, err
 	}
+	share(s, parent)
 	return s, nil
 }
 

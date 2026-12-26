@@ -36,3 +36,36 @@ func copySharesNoSlice[S gloas.BeaconState | heze.BeaconState | izar.BeaconState
 		}
 	}
 }
+
+func TestShare(t *testing.T) {
+	t.Run("gloas", sharesEqualLists[gloas.BeaconState])
+	t.Run("heze", sharesEqualLists[heze.BeaconState])
+	t.Run("izar", sharesEqualLists[izar.BeaconState])
+}
+
+func sharesEqualLists[S gloas.BeaconState | heze.BeaconState | izar.BeaconState](t *testing.T) {
+	from := new(S)
+	v := reflect.ValueOf(from).Elem()
+	fields := []string{"Validators", "Balances", "InactivityScores", "PreviousEpochParticipation", "CurrentEpochParticipation"}
+	if v.FieldByName("ValidatorPQRegistrations").IsValid() {
+		fields = append(fields, "ValidatorPQRegistrations")
+	}
+	for _, name := range fields {
+		f := v.FieldByName(name)
+		f.Set(reflect.MakeSlice(f.Type(), 2, 2))
+	}
+	s := Copy(from)
+	w := reflect.ValueOf(s).Elem()
+	w.FieldByName("Balances").Index(1).SetUint(3)
+	want := Copy(s)
+	Share(s, from)
+	if !reflect.DeepEqual(s, want) {
+		t.Fatal("the state changed")
+	}
+	for _, name := range fields {
+		shared := v.FieldByName(name).Pointer() == w.FieldByName(name).Pointer()
+		if differs := name == "Balances"; shared == differs {
+			t.Errorf("%s is shared: %t", name, shared)
+		}
+	}
+}
