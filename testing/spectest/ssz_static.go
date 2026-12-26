@@ -180,6 +180,11 @@ func gloasContainers() map[string]func() any {
 
 // hezeContainers has Izar's for those that are the same in both forks.
 var hezeContainers = map[string]func() any{
+	"LightClientBootstrap":           zero[gloas.LightClientBootstrap],
+	"LightClientFinalityUpdate":      zero[gloas.LightClientFinalityUpdate],
+	"LightClientHeader":              zero[gloas.LightClientHeader],
+	"LightClientOptimisticUpdate":    zero[gloas.LightClientOptimisticUpdate],
+	"LightClientUpdate":              zero[gloas.LightClientUpdate],
 	"AggregateAndProof":              zero[heze.AggregateAndProof],
 	"Attestation":                    zero[heze.Attestation],
 	"AttestationData":                zero[izar.AttestationData],

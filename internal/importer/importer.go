@@ -12,6 +12,7 @@ import (
 	"github.com/geanlabs/gean/internal/core/logger"
 	"github.com/geanlabs/gean/internal/execution"
 	"github.com/geanlabs/gean/internal/forkchoice"
+	"github.com/geanlabs/gean/internal/lightclient"
 	"github.com/geanlabs/gean/internal/store"
 	bits "github.com/geanlabs/gean/internal/transition"
 	"github.com/geanlabs/gean/internal/transition/heze"
@@ -52,6 +53,7 @@ type Importer struct {
 	requests map[types.Root]*izar.ExecutionRequests
 	// invalid holds the slots of blocks that failed the state transition, until finality passes them.
 	invalid map[types.Root]types.Slot
+	light   *lightclient.Keeper
 }
 
 // ErrInvalidBlock is why a block on one that failed the state transition is refused.
@@ -117,6 +119,7 @@ func start(c *types.Config, st *store.Store, root types.Root, block *versioned.B
 		checkpointStates: map[izar.Checkpoint]*versioned.State{},
 		requests:         map[types.Root]*izar.ExecutionRequests{},
 		invalid:          map[types.Root]types.Slot{},
+		light:            lightclient.NewKeeper(c, st),
 	}
 	post, err := i.settled(anchor, block.Slot())
 	if err != nil {
@@ -129,6 +132,9 @@ func start(c *types.Config, st *store.Store, root types.Root, block *versioned.B
 	i.fastConfirmation = forkchoice.NewFastConfirmation(i.forkChoice, i.attestersOf)
 	return i, nil
 }
+
+// LightClients returns the light client data of the imported blocks.
+func (i *Importer) LightClients() *lightclient.Keeper { return i.light }
 
 // ForkChoice returns the store the importer feeds, for reading.
 func (i *Importer) ForkChoice() *forkchoice.Store { return i.forkChoice }
@@ -443,6 +449,9 @@ func (i *Importer) AddBlock(p *PendingBlock, err error) error {
 		return err
 	}
 	i.newest = max(i.newest, block.Slot)
+	if err := i.light.Add(i.rules, root, signed, p.parent); err != nil {
+		logger.Warn(logger.Chain, "light client data of slot %d: %v", block.Slot, err)
+	}
 	// The block is valid whether or not fork choice can use all it carries: it may hold votes for
 	// blocks this node has not seen.
 	for _, attestation := range signed.Attestations() {
@@ -712,6 +721,7 @@ func seatsOf(committee []types.ValidatorIndex, validator types.ValidatorIndex) [
 
 // prune drops what finality has settled, and states that are not recent.
 func (i *Importer) prune() error {
+	i.settleLightClients()
 	for _, root := range i.forkChoice.Prune() {
 		delete(i.states, root)
 		delete(i.requests, root)
@@ -732,6 +742,26 @@ func (i *Importer) prune() error {
 		}
 	}
 	return nil
+}
+
+// settleLightClients stores the light client data of newly finalized blocks, before fork choice forgets their chain.
+func (i *Importer) settleLightClients() {
+	finalized := i.forkChoice.Finalized().Root
+	if finalized == i.finalized {
+		return
+	}
+	var chain []lightclient.Place
+	for root := range i.forkChoice.Ancestors(finalized) {
+		slot, _ := i.forkChoice.Slot(root)
+		chain = append(chain, lightclient.Place{Slot: slot, Root: root})
+		if root == i.finalized {
+			break
+		}
+	}
+	slices.Reverse(chain)
+	if err := i.light.Settle(chain); err != nil {
+		logger.Warn(logger.Chain, "light client data of finalized blocks: %v", err)
+	}
 }
 
 // finalize tells the store of a new finalized block, and deletes what peers no longer ask for.

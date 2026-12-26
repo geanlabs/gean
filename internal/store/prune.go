@@ -13,6 +13,7 @@ func (s *Store) deleteBlock(b *batch, entry *Entry) {
 	key := blockKey(entry.Slot, entry.Root)
 	b.delete(chain, key)
 	b.delete(states, key)
+	b.delete(bootstraps, key)
 	b.delete(blocks, entry.Root[:])
 	b.delete(envelopes, entry.Root[:])
 	for it, err := range s.scan(columns, key) {
@@ -89,6 +90,7 @@ func (s *Store) Expire(blockSlot, columnSlot types.Slot) error {
 			}
 			s.deleteBlock(b, &entry)
 		}
+		s.expireLightClientData(b, min(blockSlot, finalized))
 		for it, err := range s.scan(columns, nil) {
 			if err != nil {
 				b.err = errors.Join(b.err, err)

@@ -173,6 +173,7 @@ var supported = registry{
 			"rewards":                                      rewards(transition.GetFlagIndexDeltas, transition.GetInactivityPenaltyDeltas),
 		}},
 	excluded: map[string]string{
+		"light_client/sync":                             "gean serves light clients, and is not one itself",
 		"networking/gossip_partial_data_column_sidecar": "gean does not take part in the partial column extension",
 	},
 }
@@ -181,6 +182,8 @@ func init() {
 	for fork := types.Gloas; fork <= types.Izar; fork++ {
 		maps.Copy(supported.forks[fork.String()], networking(fork))
 	}
+	maps.Copy(supported.forks["gloas"], lightClient)
+	supported.forks["heze"]["light_client/single_merkle_proof"] = merkleProof
 }
 
 // TestSpec runs the reference tests in spectests/, which make spec-tests downloads and stamps with the

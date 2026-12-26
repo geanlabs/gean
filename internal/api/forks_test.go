@@ -25,11 +25,13 @@ import (
 type blsFixture struct {
 	*fixture
 	keys *testchain.BLS
+	// unsigned are the slots in which the sync committee does nothing.
+	unsigned map[types.Slot]bool
 }
 
 func newBLSFixture(t *testing.T, izarEpoch types.Epoch) *blsFixture {
 	keys := testchain.NewBLS(t, 1, izarEpoch)
-	return &blsFixture{newFixtureOn(t, keys.Config, keys.Genesis, keys.State, 1), keys}
+	return &blsFixture{fixture: newFixtureOn(t, keys.Config, keys.Genesis, keys.State, 1), keys: keys}
 }
 
 // ask returns the answer of a request that has to go well.
@@ -222,7 +224,9 @@ func (f *blsFixture) attest(slot types.Slot) {
 		})
 	}
 	f.submit("/eth/v1/beacon/pool/payload_attestations", payloadVotes)
-	f.syncCommittee(slot, data.BeaconBlockRoot)
+	if !f.unsigned[slot] {
+		f.syncCommittee(slot, data.BeaconBlockRoot)
+	}
 }
 
 // syncCommittee has the sync committee sign a block, and one member of each part send the contribution.
@@ -410,6 +414,17 @@ func TestDutiesAcrossForks(t *testing.T) {
 			if up, down := f.checkAttestationRewards(epoch - 1); up != testchain.Validators-lost || down != lost {
 				t.Errorf("epoch %d: %d validators got something, and %d lost", epoch-1, up, down)
 			}
+		}
+		// The last sync committee signs the blocks up to the one before the last of Heze.
+		if slot < 5*perEpoch-1 {
+			continue
+		}
+		if got := f.ask("GET", "/eth/v1/beacon/light_client/optimistic_update", ""); at(t, got, "version") != "heze" || at(t, got, "data.signature_slot") != decimal(5*perEpoch-1) {
+			t.Errorf("slot %d: an optimistic update of %v, signed in slot %v", slot, at(t, got, "version"), at(t, got, "data.signature_slot"))
+		}
+		root := hexRoot(f.hash(block.Message()))
+		if code, _ := f.get("GET", "/eth/v1/beacon/light_client/bootstrap/"+root, ""); code != map[bool]int{true: 200, false: 404}[block.Izar == nil] {
+			t.Errorf("slot %d: status %d of a bootstrap", slot, code)
 		}
 	}
 }
