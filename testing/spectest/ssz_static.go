@@ -165,24 +165,26 @@ func fuluContainers() map[string]func() any {
 	containers := gloasContainers()
 	// These are of the network, and not the same.
 	for _, name := range []string{
-		"AggregateAndProof", "SignedAggregateAndProof", "NewPayloadRequest", "PartialDataColumnGroupID",
+		"NewPayloadRequest", "PartialDataColumnGroupID",
 		"PartialDataColumnPartsMetadata", "PartialDataColumnSidecar", "LightClientBootstrap", "LightClientFinalityUpdate",
 		"LightClientHeader", "LightClientOptimisticUpdate", "LightClientUpdate",
 	} {
 		delete(containers, name)
 	}
 	maps.Copy(containers, map[string]func() any{
-		"Attestation":            zero[fulu.Attestation],
-		"AttesterSlashing":       zero[fulu.AttesterSlashing],
-		"BeaconBlock":            zero[fulu.BeaconBlock],
-		"BeaconBlockBody":        zero[fulu.BeaconBlockBody],
-		"BeaconState":            zero[fulu.BeaconState],
-		"DataColumnSidecar":      zero[fulu.DataColumnSidecar],
-		"ExecutionPayload":       zero[fulu.ExecutionPayload],
-		"ExecutionPayloadHeader": zero[fulu.ExecutionPayloadHeader],
-		"ExecutionRequests":      zero[fulu.ExecutionRequests],
-		"IndexedAttestation":     zero[fulu.IndexedAttestation],
-		"SignedBeaconBlock":      zero[fulu.SignedBeaconBlock],
+		"AggregateAndProof":       zero[fulu.AggregateAndProof],
+		"SignedAggregateAndProof": zero[fulu.SignedAggregateAndProof],
+		"Attestation":             zero[fulu.Attestation],
+		"AttesterSlashing":        zero[fulu.AttesterSlashing],
+		"BeaconBlock":             zero[fulu.BeaconBlock],
+		"BeaconBlockBody":         zero[fulu.BeaconBlockBody],
+		"BeaconState":             zero[fulu.BeaconState],
+		"DataColumnSidecar":       zero[fulu.DataColumnSidecar],
+		"ExecutionPayload":        zero[fulu.ExecutionPayload],
+		"ExecutionPayloadHeader":  zero[fulu.ExecutionPayloadHeader],
+		"ExecutionRequests":       zero[fulu.ExecutionRequests],
+		"IndexedAttestation":      zero[fulu.IndexedAttestation],
+		"SignedBeaconBlock":       zero[fulu.SignedBeaconBlock],
 	})
 	return containers
 }

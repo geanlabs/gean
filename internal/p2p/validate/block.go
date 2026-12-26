@@ -1,6 +1,7 @@
 package validate
 
 import (
+	"errors"
 	"fmt"
 	"math/bits"
 	"slices"
@@ -18,7 +19,7 @@ import (
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#modified-beacon_block
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/p2p-interface.md#modified-beacon_block
 func (c *Checker) BeaconBlock(signed *versioned.Block, nowMs uint64) (*Pending, error) {
-	block, bid := signed.Header(), signed.Bid()
+	block := signed.Header()
 	store := c.chain.ForkChoice()
 	key := proposal{block.Slot, block.ProposerIndex}
 	epoch := transition.ComputeEpochAtSlot(c.config, block.Slot)
@@ -42,41 +43,49 @@ func (c *Checker) BeaconBlock(signed *versioned.Block, nowMs uint64) (*Pending, 
 		return nil, fmt.Errorf("parent: %w", err)
 	}
 	parentSlot, _ := store.Slot(block.ParentRoot)
-	parentFull := bid.ParentBlockHash == parent.LatestBid().BlockHash
 	switch {
 	case block.Slot <= parentSlot:
 		return nil, reject("block of slot %d on a block of slot %d", block.Slot, parentSlot)
 	case !c.onFinalized(block.ParentRoot):
 		return nil, reject("block does not descend from the finalized block")
-	case uint64(len(bid.BlobKZGCommitments)) > c.config.GetBlobParameters(epoch).MaxBlobsPerBlock:
-		return nil, reject("block has %d blobs, over the limit", len(bid.BlobKZGCommitments))
-	case bid.ParentBlockRoot != block.ParentRoot:
-		return nil, reject("bid's parent is not the block's")
-	case !parentFull && bid.ParentBlockHash != parent.LatestBlockHash():
-		return nil, reject("bid does not build on a payload of the parent's chain")
-	case parentFull && !store.PayloadVerified(block.ParentRoot):
-		return nil, &Missing{Block: block.ParentRoot, Payload: true}
+	case parent.Fulu != nil && store.PayloadInvalid(block.ParentRoot):
+		return nil, errors.New("the parent's payload is invalid")
+	}
+	if signed.Fulu != nil {
+		err = c.checkFuluPayload(signed.Fulu, parent)
+	} else {
+		err = c.checkBid(signed, parent)
+	}
+	if err != nil {
+		return nil, err
 	}
 	return &Pending{
 		Verify: func() error {
-			if err := c.rules.VerifyProposer(parent, signed, c.verify); err != nil {
-				return err
-			}
-			if _, ok := c.rules.ProposerAt(parent, block.Slot); ok {
-				return nil
-			}
-			// The parent is too old to know the proposer.
-			s, err := c.rules.Advance(parent, block.Slot)
-			if err != nil {
-				return err
-			}
-			if want, _ := c.rules.ProposerAt(s, block.Slot); block.ProposerIndex != want {
-				return fmt.Errorf("block proposer %d, want %d", block.ProposerIndex, want)
-			}
-			return nil
+			return c.verifyProposer(parent, block.Slot, block.ProposerIndex, func() error { return c.rules.VerifyProposer(parent, signed, c.verify) })
 		},
 		Accept: func() error { return mark(c.blocks, key) },
 	}, nil
+}
+
+// checkBid checks the bid in a block against the state of its parent.
+func (c *Checker) checkBid(signed *versioned.Block, parent *versioned.State) error {
+	block, bid := signed.Header(), signed.Bid()
+	// A parent of Fulu has its payload in it.
+	parentFull := bid.ParentBlockHash == parent.LatestBlockHash()
+	if parent.Fulu == nil {
+		parentFull = bid.ParentBlockHash == parent.LatestBid().BlockHash
+	}
+	switch {
+	case uint64(len(bid.BlobKZGCommitments)) > c.config.GetBlobParameters(transition.ComputeEpochAtSlot(c.config, block.Slot)).MaxBlobsPerBlock:
+		return reject("block has %d blobs, over the limit", len(bid.BlobKZGCommitments))
+	case bid.ParentBlockRoot != block.ParentRoot:
+		return reject("bid's parent is not the block's")
+	case !parentFull && bid.ParentBlockHash != parent.LatestBlockHash():
+		return reject("bid does not build on a payload of the parent's chain")
+	case parentFull && !c.chain.ForkChoice().PayloadVerified(block.ParentRoot):
+		return &Missing{Block: block.ParentRoot, Payload: true}
+	}
+	return nil
 }
 
 func (c *Checker) checkSignatureCounts(body *izar.BeaconBlockBody) error {

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,6 +21,7 @@ import (
 	"github.com/geanlabs/gean/internal/p2p/validate"
 	"github.com/geanlabs/gean/internal/store"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/fulu"
 	hezetypes "github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
 	"github.com/geanlabs/gean/internal/types/versioned"
@@ -91,6 +93,11 @@ func networking(fork types.Fork) handlers {
 			return v.ExecutionPayloadEnvelope(envelope)
 		},
 		"data_column_sidecar": func(v *validate.Checker, read decoder, at arrival) (*validate.Pending, error) {
+			if fork == types.Fulu {
+				var m fulu.DataColumnSidecar
+				read(&m)
+				return v.FuluDataColumnSidecar(&m, at.subnet, at.timeMs)
+			}
 			var m izar.DataColumnSidecar
 			read(&m)
 			return v.DataColumnSidecar(&m, at.subnet, at.timeMs)
@@ -138,6 +145,11 @@ func networking(fork types.Fork) handlers {
 			return v.ProposerSlashing(m)
 		},
 		"attester_slashing": func(v *validate.Checker, read decoder, at arrival) (*validate.Pending, error) {
+			if fork == types.Fulu {
+				var m fulu.AttesterSlashing
+				read(&m)
+				return v.AttesterSlashing(&versioned.AttesterSlashing{BLS: m.Heze()}, at.timeMs)
+			}
 			m := of(fork, func(m *hezetypes.AttesterSlashing) *versioned.AttesterSlashing {
 				return &versioned.AttesterSlashing{BLS: m}
 			},
@@ -149,6 +161,11 @@ func networking(fork types.Fork) handlers {
 	}
 	if fork != types.Izar {
 		topics["beacon_aggregate_and_proof"] = func(v *validate.Checker, read decoder, at arrival) (*validate.Pending, error) {
+			if fork == types.Fulu {
+				var m fulu.SignedAggregateAndProof
+				read(&m)
+				return v.FuluAggregateAndProof(&m, at.timeMs)
+			}
 			var m hezetypes.SignedAggregateAndProof
 			read(&m)
 			return v.AggregateAndProof(&m, at.timeMs)
@@ -177,6 +194,13 @@ func networking(fork types.Fork) handlers {
 			read(&m)
 			return v.ContributionAndProof(&m, at.timeMs)
 		}
+	}
+	if fork == types.Fulu {
+		// The rest came with Gloas.
+		maps.DeleteFunc(topics, func(name string, _ topic) bool {
+			return name == "execution_payload_envelope" || name == "payload_attestation_message" || name == "execution_payload_bid" ||
+				name == "proposer_preferences"
+		})
 	}
 	for name, check := range topics {
 		h["networking/gossip_"+name] = gossip(topics, check)
@@ -290,7 +314,7 @@ func (g *gossipCase) chain(t *testing.T, config *types.Config, c Case) *importer
 			i.VerifyBLS = nobody.BLS
 		} else if b.Failed {
 			// The case says so: the block itself may be a good one.
-			i.SetInvalid(root, block.Slot())
+			i.SetInvalid(root, block.Slot(), b.PayloadStatus == "VALID" || b.PayloadStatus == "INVALIDATED")
 		} else if !b.Pending {
 			at := i.ForkChoice().SlotStartMs(block.Slot())
 			if b.Late {
@@ -299,7 +323,9 @@ func (g *gossipCase) chain(t *testing.T, config *types.Config, c Case) *importer
 			if err := i.OnTick(at); err != nil {
 				t.Fatal(err)
 			}
-			if err := i.OnBlock(block); err != nil {
+			if fork == types.Fulu {
+				importJudged(t, i, block, b.PayloadStatus)
+			} else if err := i.OnBlock(block); err != nil {
 				t.Fatalf("block %d: %v", n, err)
 			}
 		}
@@ -319,6 +345,25 @@ func (g *gossipCase) chain(t *testing.T, config *types.Config, c Case) *importer
 		}
 	}
 	return i
+}
+
+// importJudged imports a block of Fulu after the execution client judged its payload.
+func importJudged(t *testing.T, i *importer.Importer, block *versioned.Block, status string) {
+	t.Helper()
+	pending, err := i.CheckBlock(block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	validity, ok := map[string]execution.Validity{
+		"": execution.Valid, "VALID": execution.Valid, "NOT_VALIDATED": execution.Unknown, "INVALIDATED": execution.Invalid,
+	}[status]
+	if !ok {
+		t.Fatalf("payload status %q", status)
+	}
+	pending.Payload.Validity = validity
+	if err := i.AddBlock(pending, pending.Transition()); (err != nil) != (validity == execution.Invalid) {
+		t.Fatalf("block with a payload of status %q: %v", status, err)
+	}
 }
 
 func (g *gossipCase) importPayload(t *testing.T, config *types.Config, c Case, i *importer.Importer, root types.Root, b gossipBlock) {

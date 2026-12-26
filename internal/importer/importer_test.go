@@ -46,7 +46,7 @@ func newImporter(t *testing.T) (i *Importer, first, tip types.Root) {
 		verify:           newVerifier(func(xmss.PublicKey, xmss.Message, xmss.Signature) error { return errSignature }),
 		states:           map[types.Root]*versioned.State{first: at(0), tip: at(1)},
 		checkpointStates: map[izar.Checkpoint]*versioned.State{},
-		invalid:          map[types.Root]types.Slot{},
+		invalid:          map[types.Root]refused{},
 		rules:            rules.New(c),
 		store:            store.New(c, storage.NewInMemoryBackend()),
 		finalized:        first,

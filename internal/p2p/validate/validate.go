@@ -116,6 +116,7 @@ type Checker struct {
 	envelopes           map[types.Root]bool
 	payloads            map[types.Hash32]knownPayload
 	columns             map[blockColumn]bool
+	proposalColumns     map[proposalColumn]bool
 	attestations        map[epochVote]bool
 	payloadAttestations map[slotVote]bool
 	bidCounts           map[builderBids]uint64
@@ -146,6 +147,7 @@ func New(c *types.Config, chain *importer.Importer, verify rules.Verifiers) *Che
 		envelopes:           map[types.Root]bool{},
 		payloads:            map[types.Hash32]knownPayload{},
 		columns:             map[blockColumn]bool{},
+		proposalColumns:     map[proposalColumn]bool{},
 		attestations:        map[epochVote]bool{},
 		payloadAttestations: map[slotVote]bool{},
 		bidCounts:           map[builderBids]uint64{},
@@ -178,6 +180,7 @@ func (c *Checker) Prune() {
 	last, _ := store.ExecutionHash(forkchoice.Node{Root: store.Finalized().Root, Status: forkchoice.Empty})
 	maps.DeleteFunc(c.payloads, func(hash types.Hash32, p knownPayload) bool { return p.slot < finalized && hash != last })
 	maps.DeleteFunc(c.columns, func(k blockColumn, _ bool) bool { return !store.Contains(k.block) })
+	maps.DeleteFunc(c.proposalColumns, func(k proposalColumn, _ bool) bool { return k.slot <= finalized })
 	maps.DeleteFunc(c.attestations, func(k epochVote, _ bool) bool { return k.epoch+2 < epoch })
 	maps.DeleteFunc(c.payloadAttestations, func(k slotVote, _ bool) bool { return old(k.slot) })
 	maps.DeleteFunc(c.bidCounts, func(k builderBids, _ uint64) bool { return old(k.slot) })
@@ -231,6 +234,10 @@ func (c *Checker) within(first types.Slot, count, nowMs uint64) bool {
 // block returns the post state of a block that a message names.
 func (c *Checker) block(root types.Root) (*versioned.State, error) {
 	if c.chain.Invalid(root) {
+		if c.chain.PayloadJudged(root) {
+			// A peer that did not ask its execution client yet may pass on what builds on it.
+			return nil, fmt.Errorf("block %x, or its payload, is invalid", root)
+		}
 		return nil, reject("block %x is invalid", root)
 	}
 	s := c.chain.RecentState(root)

@@ -7,6 +7,7 @@ import (
 	"github.com/geanlabs/gean/internal/transition"
 	"github.com/geanlabs/gean/internal/transition/heze"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/fulu"
 	hezetypes "github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
 	"github.com/geanlabs/gean/internal/types/versioned"
@@ -66,6 +67,16 @@ func markAggregate[A, V comparable](aggregators map[A]bool, by A, aggregates map
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#modified-beacon_aggregate_and_proof
 func (c *Checker) AggregateAndProof(signed *hezetypes.SignedAggregateAndProof, nowMs uint64) (*Pending, error) {
+	return c.aggregateAndProof(signed, &signed.Message, nowMs)
+}
+
+// FuluAggregateAndProof is AggregateAndProof for one of Fulu.
+func (c *Checker) FuluAggregateAndProof(signed *fulu.SignedAggregateAndProof, nowMs uint64) (*Pending, error) {
+	return c.aggregateAndProof(signed.Heze(), &signed.Message, nowMs)
+}
+
+// aggregateAndProof takes what the aggregator signed as its fork has it.
+func (c *Checker) aggregateAndProof(signed *hezetypes.SignedAggregateAndProof, message any, nowMs uint64) (*Pending, error) {
 	aggregator, aggregate := signed.Message.AggregatorIndex, &signed.Message.Aggregate
 	index, count := uint64(0), 0
 	for i := range 8 * uint64(len(aggregate.CommitteeBits)) {
@@ -101,7 +112,7 @@ func (c *Checker) AggregateAndProof(signed *hezetypes.SignedAggregateAndProof, n
 	}
 	return &Pending{
 		Verify: func() error {
-			if err := heze.VerifyAggregator(c.config, s.AsHeze(), signed, c.verify.BLS); err != nil {
+			if err := heze.VerifyAggregator(c.config, s.AsHeze(), signed, message, c.verify.BLS); err != nil {
 				return err
 			}
 			_, err := c.rules.CheckAttestation(s, attestation, &c.verify)

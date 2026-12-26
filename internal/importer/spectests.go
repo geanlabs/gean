@@ -10,7 +10,9 @@ import (
 )
 
 // SetInvalid records a block as one that failed the state transition, as some reference tests ask.
-func (i *Importer) SetInvalid(root types.Root, slot types.Slot) { i.invalid[root] = slot }
+func (i *Importer) SetInvalid(root types.Root, slot types.Slot, judged bool) {
+	i.invalid[root] = refused{slot, judged}
+}
 
 // SetFinalized overrides the finalized checkpoint of fork choice and of the states near the head, as
 // some reference tests ask. It may be one that a state could not have, which would fail the processing
@@ -27,6 +29,8 @@ func (i *Importer) SetFinalized(checkpoint izar.Checkpoint) error {
 		}
 		for _, s := range []*versioned.State{s, next} {
 			switch {
+			case s.Fulu != nil:
+				s.Fulu.FinalizedCheckpoint = checkpoint
 			case s.Gloas != nil:
 				s.Gloas.FinalizedCheckpoint = checkpoint
 			case s.Heze != nil:

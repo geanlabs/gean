@@ -20,3 +20,22 @@ type DataColumnSidecar struct {
 	SignedBlockHeader            heze.SignedBeaconBlockHeader
 	KZGCommitmentsInclusionProof [4]types.Root
 }
+
+type AggregateAndProof struct {
+	AggregatorIndex types.ValidatorIndex
+	Aggregate       Attestation
+	SelectionProof  types.BLSSignature
+}
+
+type SignedAggregateAndProof struct {
+	Message   AggregateAndProof
+	Signature types.BLSSignature
+}
+
+// Heze returns the same in Heze's containers, which have other roots. The two share their memory.
+func (s *SignedAggregateAndProof) Heze() *heze.SignedAggregateAndProof {
+	m := &s.Message
+	return &heze.SignedAggregateAndProof{Signature: s.Signature, Message: heze.AggregateAndProof{
+		AggregatorIndex: m.AggregatorIndex, Aggregate: heze.Attestation(m.Aggregate), SelectionProof: m.SelectionProof,
+	}}
+}
