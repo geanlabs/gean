@@ -457,10 +457,10 @@ index aba2597..f8bec3b 100644
                      "the pq fork builds on a Heze genesis, so {0} must be 0, got {1}".format(
 diff --git a/src/vc/gean.star b/src/vc/gean.star
 new file mode 100644
-index 0000000..2401cf9
+index 0000000..82160d3
 --- /dev/null
 +++ b/src/vc/gean.star
-@@ -0,0 +1,132 @@
+@@ -0,0 +1,137 @@
 +constants = import_module("../package_io/constants.star")
 +shared_utils = import_module("../shared_utils/shared_utils.star")
 +vc_shared = import_module("./vc_shared.star")
@@ -515,8 +515,6 @@ index 0000000..2401cf9
 +        "--network=" + constants.GENESIS_CONFIG_MOUNT_PATH_ON_CONTAINER,
 +        "--data-dir=/data/gean/validator-data",
 +        "--beacon-nodes=" + beacon_http_urls[0],
-+        "--keys-dir=" + validator_keys_dirpath,
-+        "--secrets-dir=" + validator_secrets_dirpath,
 +        # The keys are made for this network.
 +        "--new-keys",
 +        "--xmss-leaves=" + constants.DEFAULT_XMSS_LEAVES,
@@ -526,7 +524,14 @@ index 0000000..2401cf9
 +        "--fee-recipient=" + constants.VALIDATING_REWARDS_ACCOUNT,
 +    ]
 +
-+    if network_params.pq_fork_epoch != 0:
++    if network_params.pq_fork_epoch == constants.FAR_FUTURE_EPOCH:
++        # There are BLS keystores only.
++        cmd.append("--bls-keys-dir=" + validator_keys_dirpath)
++        cmd.append("--bls-secrets-dir=" + validator_secrets_dirpath)
++    else:
++        cmd.append("--keys-dir=" + validator_keys_dirpath)
++        cmd.append("--secrets-dir=" + validator_secrets_dirpath)
++    if network_params.pq_fork_epoch not in (0, constants.FAR_FUTURE_EPOCH):
 +        # node_keystore_files names the leanXMSS keystores. The BLS ones are beside them.
 +        bls_dirpath = shared_utils.path_join(
 +            constants.VALIDATOR_KEYS_DIRPATH_ON_SERVICE_CONTAINER,
