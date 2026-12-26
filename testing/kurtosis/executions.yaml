@@ -1,0 +1,84 @@
+# A chain with blobs that gets from Fulu to Gloas in epoch 2, where each node of gean has another execution client. Their
+# versions are those for the devnet that the other networks have Geth for.
+participants:
+  - cl_type: prysm
+    cl_image: ethpandaops/prysm-beacon-chain:orb-devnet-1-minimal-940976c
+    vc_type: gean
+    vc_image: gean:ci
+    el_type: geth
+    el_image: ethpandaops/geth:hegota-devnet-1-137e737
+    validator_count: 16
+    supernode: true
+  - cl_type: gean
+    cl_image: gean:ci
+    el_type: nethermind
+    el_image: ethpandaops/nethermind:hegota-devnet-1-6acfcfb
+    validator_count: 16
+    # It finds out from its validators how many columns to keep.
+    supernode: false
+  - cl_type: gean
+    cl_image: gean:ci
+    el_type: geth
+    el_image: ethpandaops/geth:hegota-devnet-1-137e737
+    validator_count: 16
+    supernode: true
+  - cl_type: gean
+    cl_image: gean:ci
+    el_type: besu
+    el_image: ethpandaops/besu:hegota-devnet-1-ff95061
+    validator_count: 16
+    supernode: false
+  - cl_type: gean
+    cl_image: gean:ci
+    el_type: reth
+    el_image: ethpandaops/reth:hegota-devnet-1-e9b4fda
+    validator_count: 16
+    supernode: false
+  - cl_type: gean
+    cl_image: gean:ci
+    el_type: erigon
+    el_image: ethpandaops/erigon:hegota-devnet-1-defc7d7
+    validator_count: 16
+    supernode: false
+  - cl_type: gean
+    cl_image: gean:ci
+    el_type: ethrex
+    el_image: ethpandaops/ethrex:hegota-devnet-1-d308eb9
+    validator_count: 16
+    supernode: false
+
+network_params:
+  preset: minimal
+  fulu_fork_epoch: 0
+  gloas_fork_epoch: 2
+  genesis_delay: 240
+  withdrawal_type: "0x02"
+
+ethereum_genesis_generator_params:
+  image: ethpandaops/ethereum-genesis-generator:spec-v1.7.3
+  extra_env:
+    IZAR_FORK_EPOCH: "18446744073709551615"
+
+additional_services:
+  - spamoor
+
+spamoor_params:
+  image: ethpandaops/spamoor:v1.2.6-e6bc9fb
+  start_chainload: false
+  spammers:
+    - scenario: eoatx
+      name: transfers
+      config:
+        throughput: 20
+        max_pending: 40
+        max_wallets: 20
+        base_fee: 20
+    - scenario: blob-combined
+      name: blobs
+      config:
+        throughput: 3
+        sidecars: 2
+        max_pending: 6
+        max_wallets: 10
+        base_fee: 20
+        blob_fee: 20

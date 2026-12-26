@@ -11,17 +11,29 @@ import (
 	"math/bits"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
 
-const (
-	slotsPerEpoch = 8
-	// Enough slots that each node with validators proposes in them.
-	wantFinalized = 8
-)
+// slotsPerEpoch is that of the network's preset.
+var slotsPerEpoch int
+
+// wantFinalized has enough slots that each node with validators proposes in them.
+var wantFinalized = number("EPOCHS")
+
+func number(name string) int {
+	n, err := strconv.Atoi(os.Getenv(name))
+	if err != nil {
+		panic(fmt.Errorf("%s: %w", name, err))
+	}
+	return n
+}
+
+// withBlobs is set if transactions with blobs are sent to the network.
+var withBlobs = os.Getenv("BLOBS") == "true"
 
 // validators has the number of validators of each of the first nodes of BEACON_NODES, in order, as VALIDATORS gives them.
 // The rest follow.
@@ -91,8 +103,12 @@ type block struct {
 				Message struct {
 					ParentHash string `json:"parent_block_hash"`
 					Hash       string `json:"block_hash"`
+					// Commitments are there from Gloas on.
+					Commitments []string `json:"blob_kzg_commitments"`
 				} `json:"message"`
 			} `json:"signed_execution_payload_bid"`
+			// Commitments are there in Fulu.
+			Commitments []string `json:"blob_kzg_commitments"`
 			// Payload is there in Fulu, in place of the bid.
 			Payload *struct {
 				ParentHash string `json:"parent_hash"`
@@ -109,6 +125,20 @@ func (b *block) payload() (hash, parent string) {
 	}
 	bid := &b.Message.Body.Bid.Message
 	return bid.Hash, bid.ParentHash
+}
+
+// checkBlobs checks that a node has the blobs that a block commits to, and returns how many there are.
+func checkBlobs(t *testing.T, url, root string, b *block) int {
+	t.Helper()
+	want := len(b.Message.Body.Commitments) + len(b.Message.Body.Bid.Message.Commitments)
+	if want == 0 {
+		return 0
+	}
+	var blobs []string
+	if ok, err := get(fmt.Sprintf("%s/eth/v1/beacon/blobs/%s", url, root), &blobs); err != nil || !ok || len(blobs) != want {
+		t.Errorf("block %s: %d blobs, %v, want %d", root, len(blobs), err, want)
+	}
+	return want
 }
 
 // checkVotes checks that most validators of each node have votes in the chain.
@@ -197,7 +227,7 @@ func TestNetworkFinalizes(t *testing.T) {
 		name, url, _ := strings.Cut(node, "=")
 		names, urls = append(names, name), append(urls, url)
 	}
-	deadline := time.Now().Add(20 * time.Minute)
+	deadline := time.Now().Add(time.Duration(number("MINUTES")) * time.Minute)
 	for i := 0; i < len(urls); {
 		var checkpoints struct {
 			Finalized struct {
@@ -216,27 +246,30 @@ func TestNetworkFinalizes(t *testing.T) {
 		time.Sleep(15 * time.Second)
 	}
 
-	checkVotes(t, names, urls[0])
-	checkPeers(t, names, urls)
-	checkCustody(t, names[1], urls[1], validators[1])
-
 	var spec struct {
-		Gloas        uint64 `json:"GLOAS_FORK_EPOCH,string"`
-		GloasVersion string `json:"GLOAS_FORK_VERSION"`
-		Heze         uint64 `json:"HEZE_FORK_EPOCH,string"`
-		HezeVersion  string `json:"HEZE_FORK_VERSION"`
-		Izar         uint64 `json:"IZAR_FORK_EPOCH,string"`
-		IzarVersion  string `json:"IZAR_FORK_VERSION"`
+		SlotsPerEpoch int    `json:"SLOTS_PER_EPOCH,string"`
+		Gloas         uint64 `json:"GLOAS_FORK_EPOCH,string"`
+		GloasVersion  string `json:"GLOAS_FORK_VERSION"`
+		Heze          uint64 `json:"HEZE_FORK_EPOCH,string"`
+		HezeVersion   string `json:"HEZE_FORK_VERSION"`
+		Izar          uint64 `json:"IZAR_FORK_EPOCH,string"`
+		IzarVersion   string `json:"IZAR_FORK_VERSION"`
 	}
 	if _, err := get(urls[1]+"/eth/v1/config/spec", &spec); err != nil {
 		t.Fatal(err)
 	}
+	slotsPerEpoch = spec.SlotsPerEpoch
+
+	checkVotes(t, names, urls[0])
+	checkPeers(t, names, urls)
+	checkCustody(t, names[1], urls[1], validators[1])
+
 	// The network is past the forks that do not come after the test.
 	version := spec.GloasVersion
-	if spec.Heze <= wantFinalized {
+	if spec.Heze <= uint64(wantFinalized) {
 		version = spec.HezeVersion
 	}
-	if spec.Izar <= wantFinalized {
+	if spec.Izar <= uint64(wantFinalized) {
 		version = spec.IzarVersion
 	}
 	for i, url := range urls {
@@ -250,6 +283,8 @@ func TestNetworkFinalizes(t *testing.T) {
 	// signers has how many of the sync committee signed, and members how many could have.
 	signers, members := 0, 0
 	proposed, withheld, empty := make([]int, len(validators)), make([]int, len(validators)), 0
+	// blobs has how many the blocks of each fork have. The node that keeps all columns has to have them.
+	blobs, keeper := map[bool]int{}, slices.IndexFunc(names, func(name string) bool { return strings.HasPrefix(name, "gean-supernode") })
 	var parent block
 	for slot := 1; slot <= wantFinalized*slotsPerEpoch; slot++ {
 		var first header
@@ -297,11 +332,20 @@ func TestNetworkFinalizes(t *testing.T) {
 			t.Logf("slot %d: the payload of the block before it is missing", slot)
 			withheld[node(parent.Message.Proposer)]++
 		}
+		if withBlobs {
+			blobs[epoch < spec.Gloas] += checkBlobs(t, urls[keeper], first.Root, &b)
+		}
 		parent = b
 		proposed[node(first.Header.Message.Proposer)]++
 	}
 	if empty > wantFinalized*slotsPerEpoch/8 {
 		t.Errorf("%d of %d slots have no block", empty, wantFinalized*slotsPerEpoch)
+	}
+	if withBlobs {
+		t.Logf("%d blobs in Fulu, and %d after it", blobs[true], blobs[false])
+		if spec.Gloas > 0 && blobs[true] == 0 || blobs[false] == 0 {
+			t.Error("a fork has no blobs")
+		}
 	}
 	if spec.Izar > 0 {
 		t.Logf("%d of %d signatures of sync committees are in blocks", signers, members)
