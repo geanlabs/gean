@@ -58,18 +58,10 @@ func (c *Chain) Receive(from peer.ID, message any) {
 		c.seen(m.AttesterIndex, m.Data.Slot)
 		c.votes[m.Data] = append(c.votes[m.Data], m.AttesterIndex)
 		c.blsPool.AddVote(m)
+	case *fulu.SignedAggregateAndProof:
+		c.countAggregate(&m.Heze().Message.Aggregate)
 	case *heze.SignedAggregateAndProof:
-		aggregate := &m.Message.Aggregate
-		voters, err := c.Importer.Attesters(&versioned.Attestation{BLS: aggregate})
-		if err != nil {
-			logger.Warn(logger.Chain, "aggregate of slot %d: %v", aggregate.Data.Slot, err)
-			return
-		}
-		for _, voter := range voters {
-			c.seen(voter, aggregate.Data.Slot)
-		}
-		c.votes[aggregate.Data] = append(c.votes[aggregate.Data], voters...)
-		c.blsPool.AddAggregate(aggregate)
+		c.countAggregate(&m.Message.Aggregate)
 	case *izar.SingleAttestation:
 		c.seen(m.AttesterIndex, m.Data.Slot)
 		c.votes[m.Data] = append(c.votes[m.Data], m.AttesterIndex)
@@ -99,13 +91,32 @@ func (c *Chain) Receive(from peer.ID, message any) {
 		c.prefer(from, &m.Message)
 	case *izar.SignedProposerPreferences:
 		c.prefer(from, &m.Message)
+	case *fulu.AttesterSlashing:
+		slashing := m.Heze()
+		c.blsPool.AddAttesterSlashing(slashing)
+		c.countSlashing(&versioned.AttesterSlashing{BLS: slashing})
 	case *heze.AttesterSlashing:
 		c.blsPool.AddAttesterSlashing(m)
 		c.countSlashing(&versioned.AttesterSlashing{BLS: m})
 	case *izar.AttesterSlashing:
 		c.pool.AddAttesterSlashing(m)
 		c.countSlashing(&versioned.AttesterSlashing{Izar: m})
+	default:
+		logger.Error(logger.Chain, "nothing takes a %T", message)
 	}
+}
+
+func (c *Chain) countAggregate(aggregate *heze.Attestation) {
+	voters, err := c.Importer.Attesters(&versioned.Attestation{BLS: aggregate})
+	if err != nil {
+		logger.Warn(logger.Chain, "aggregate of slot %d: %v", aggregate.Data.Slot, err)
+		return
+	}
+	for _, voter := range voters {
+		c.seen(voter, aggregate.Data.Slot)
+	}
+	c.votes[aggregate.Data] = append(c.votes[aggregate.Data], voters...)
+	c.blsPool.AddAggregate(aggregate)
 }
 
 func (c *Chain) countPayloadVote(message *versioned.PayloadAttestationMessage) {
@@ -156,6 +167,7 @@ func (c *Chain) Missing(from peer.ID, message any, missing *validate.Missing, ch
 	large := true
 	switch message.(type) {
 	case *heze.SingleAttestation, *heze.PayloadAttestationMessage, *heze.SignedExecutionPayloadBid, *heze.SignedAggregateAndProof,
+		*fulu.SignedAggregateAndProof,
 		*izar.SingleAttestation, *izar.PayloadAttestationMessage, *izar.SignedExecutionPayloadBid:
 		large = false
 	}

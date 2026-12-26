@@ -2,12 +2,16 @@ package chain
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/geanlabs/gean/internal/p2p/validate"
+	hezerules "github.com/geanlabs/gean/internal/transition/heze"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/fulu"
 	"github.com/geanlabs/gean/internal/types/gloas"
+	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
 	"github.com/geanlabs/gean/internal/types/versioned"
 	"github.com/geanlabs/gean/testing/testchain"
@@ -233,5 +237,44 @@ func TestMessagesOfGloasForFulu(t *testing.T) {
 	envelope.Message.BeaconBlockRoot, envelope.Message.Payload.SlotNumber = b.Root, 1
 	if err := n.ImportPayload(t.Context(), &versioned.Envelope{Gloas: envelope}); err != nil {
 		t.Errorf("an envelope of a payload that is here: %v", err)
+	}
+}
+
+// The votes that aggregators send in Fulu count, and a slashing gets ready for a block.
+func TestFuluVotesCount(t *testing.T) {
+	f, n := newFuluNode(t, 2)
+	b := f.Build(f.First(), 1, 0, 0)
+	n.sends(b.Signed)
+	n.eventually("the head", func() bool { return n.Status().HeadRoot == b.Root })
+	data := izar.AttestationData{Slot: 1, BeaconBlockRoot: b.Root, Target: izar.Checkpoint{Root: f.First().Root}}
+	committees, err := n.Importer.Rules().Committees(b.State, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var signed []*heze.SingleAttestation
+	for _, attester := range committees[0] {
+		signed = append(signed, &heze.SingleAttestation{AttesterIndex: attester, Data: data, Signature: f.Sign(attester, &data, [4]byte{1}, 0)})
+	}
+	aggregate, err := hezerules.Aggregate(f.Config, &data, committees, 0, signed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	voters := slices.Sorted(slices.Values(committees[0]))
+	other := data
+	other.BeaconBlockRoot = types.Root{1}
+	slashing := &fulu.AttesterSlashing{
+		Attestation1: fulu.IndexedAttestation{AttestingIndices: voters, Data: data}, Attestation2: fulu.IndexedAttestation{AttestingIndices: voters, Data: other},
+	}
+	if err := n.Do(t.Context(), func(*validate.Checker) {
+		n.Receive("", &fulu.SignedAggregateAndProof{Message: fulu.AggregateAndProof{Aggregate: fulu.Attestation(*aggregate)}})
+		if got := slices.Sorted(slices.Values(n.votes[data])); !slices.Equal(got, voters) {
+			t.Errorf("votes of %v, want %v", got, voters)
+		}
+		n.Receive("", slashing)
+		if got := n.blsPool.Operations(2); len(got.AttesterSlashings) != 1 {
+			t.Errorf("%d slashings for a block", len(got.AttesterSlashings))
+		}
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

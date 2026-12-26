@@ -173,8 +173,10 @@ func (a *api) eventMessages(event any) (map[string]any, error) {
 		return map[string]any{"proposer_preferences": map[string]any{"version": a.forkAt(e.Message.ProposalSlot), "data": lazy{e}}}, nil
 	case *heze.ProposerSlashing, *izar.ProposerSlashing:
 		return map[string]any{"proposer_slashing": lazy{e}}, nil
-	case *heze.AttesterSlashing, *izar.AttesterSlashing:
+	case *fulu.AttesterSlashing, *heze.AttesterSlashing, *izar.AttesterSlashing:
 		return map[string]any{"attester_slashing": lazy{e}}, nil
+	case *fulu.SignedAggregateAndProof:
+		return map[string]any{"attestation": lazy{&e.Message.Aggregate}}, nil
 	case *heze.SignedAggregateAndProof:
 		return map[string]any{"attestation": lazy{&e.Message.Aggregate}}, nil
 	case *heze.SignedVoluntaryExit:
