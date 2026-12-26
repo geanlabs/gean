@@ -268,10 +268,9 @@ func TestGossip(t *testing.T) {
 	t.Parallel()
 	hosts := leantest.Hosts(t, 2)
 	in, out := &receiver{got: make(chan any, 100)}, &receiver{got: make(chan any, 100)}
-	from, err := JoinGossip(hosts[0], out, 4, nil)
-	must(t, err)
-	_, err = JoinGossip(hosts[1], in, 4, []uint64{1, 3})
-	must(t, err)
+	from := NewGossip(hosts[0], out, 4)
+	must(t, from.Join(nil))
+	must(t, NewGossip(hosts[1], in, 4).Join([]uint64{1, 3}))
 	leantest.Connect(t, hosts[0], hosts[1])
 
 	proof := types.SingleMessageAggregate{Participants: types.BitlistOf(1), Proof: []byte{1}}
@@ -310,7 +309,7 @@ func TestGossip(t *testing.T) {
 			}
 		})
 	}
-	if _, err := JoinGossip(leantest.Hosts(t, 1)[0], in, 4, []uint64{4}); err == nil {
+	if err := NewGossip(leantest.Hosts(t, 1)[0], in, 4).Join([]uint64{4}); err == nil {
 		t.Error("joined a subnet that there is not")
 	}
 	if len(out.got) != 0 {

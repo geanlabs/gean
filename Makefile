@@ -51,8 +51,8 @@ docker-build: ## Build the Docker image DOCKER_IMAGE:DOCKER_TAG
 test: $(LEAN_XMSS_LIB) ## Run unit tests
 	go test ./... -v -count=1
 
-spectest: ## Run the reference tests (make spec-tests, or GEAN_SPEC_TESTS_DIR)
-	go test -tags spectests ./testing/spectest/ -count=1 -v
+spectest: $(LEAN_XMSS_LIB) ## Run the reference tests (make spec-tests, or GEAN_SPEC_TESTS_DIR and GEAN_LEAN_SPEC_TESTS)
+	go test -tags spectests ./testing/spectest/ ./testing/spectest/lean -count=1 -v
 
 # The reference tests of the consensus-specs release pins.env names, one tarball per preset and one
 # for what no preset changes, each checked against its pinned digest. A tarball holds every fork's
@@ -60,7 +60,11 @@ spectest: ## Run the reference tests (make spec-tests, or GEAN_SPEC_TESTS_DIR)
 SPEC_TESTS_STAMP := spectests/.commit-$(CONSENSUS_SPECS_COMMIT)
 SPEC_TESTS_URL := https://github.com/ethereum/consensus-specs/releases/download/$(CONSENSUS_SPECS_VERSION)
 
-spec-tests: $(SPEC_TESTS_STAMP) ## Download the reference tests into spectests/
+# Those of lean, which its spec publishes under a tag that moves.
+LEAN_SPEC_TESTS_STAMP := spectests-lean/.sha256-$(LEAN_SPEC_TESTS_SHA256)
+LEAN_SPEC_TESTS_URL := https://github.com/leanEthereum/leanSpec/releases/download/latest/fixtures-prod-scheme.tar.gz
+
+spec-tests: $(SPEC_TESTS_STAMP) $(LEAN_SPEC_TESTS_STAMP) ## Download the reference tests into spectests/ and spectests-lean/
 
 $(SPEC_TESTS_STAMP):
 	@rm -rf spectests.download
@@ -80,6 +84,17 @@ $(SPEC_TESTS_STAMP):
 	rm -rf spectests
 	mv spectests.download/tests spectests
 	rm -rf spectests.download
+	touch $@
+
+$(LEAN_SPEC_TESTS_STAMP):
+	@rm -rf spectests-lean.download
+	@mkdir spectests-lean.download
+	curl --fail --silent --show-error --location --retry 3 --output spectests-lean.download/fixtures.tar.gz $(LEAN_SPEC_TESTS_URL)
+	@printf '%s  %s\n' $(LEAN_SPEC_TESTS_SHA256) spectests-lean.download/fixtures.tar.gz | sha256sum --check --quiet
+	tar -xzf spectests-lean.download/fixtures.tar.gz -C spectests-lean.download fixtures/consensus
+	rm -rf spectests-lean
+	mv spectests-lean.download/fixtures spectests-lean
+	rm -rf spectests-lean.download
 	touch $@
 
 SPECS_DIR := specs/consensus-specs-$(CONSENSUS_SPECS_COMMIT)
@@ -115,7 +130,7 @@ generate: ## Regenerate the SSZ code from the containers
 
 lint: $(LEAN_XMSS_LIB) ## Run linters; any finding fails
 	@command -v golangci-lint >/dev/null || { echo "golangci-lint not found: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@latest"; exit 1; }
-	go vet -tags spectests,geth,kurtosis ./...
+	go vet -tags spectests,geth,kurtosis,leannode ./...
 	golangci-lint run ./...
 
 fmt: ## Format Go code

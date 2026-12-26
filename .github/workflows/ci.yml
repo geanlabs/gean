@@ -57,6 +57,22 @@ jobs:
         env:
           GOFLAGS: -race
 
+  # Whole lean nodes, which have to make proofs in time, and so need a machine to themselves.
+  leannode:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: $/.github/actions/lean-xmss
+      - run: go test -tags leannode ./internal/lean/node -count=1 -v
+
   # The Engine API client against a released Geth. Its development genesis has every fork active and
   # the contracts they call deployed.
   geth:
@@ -101,19 +117,24 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      - uses: $/.github/actions/lean-xmss
       - id: pins
         run: echo "key=spectests-$(cat pins.env Makefile | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
       - id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: spectests
+          path: |
+            spectests
+            spectests-lean
           key: ${{ steps.pins.outputs.key }}
       - if: steps.cache.outputs.cache-hit != 'true'
         run: make spec-tests
       - if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: spectests
+          path: |
+            spectests
+            spectests-lean
           key: ${{ steps.cache.outputs.cache-primary-key }}
       - run: make spec-links
       - run: make spectest
@@ -160,7 +181,7 @@ jobs:
   # The one check branch protection requires, so adding a job doesn't mean updating the rule.
   success:
     if: always()
-    needs: [lint, test, geth, docker, spectest]
+    needs: [lint, test, leannode, geth, docker, spectest]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}

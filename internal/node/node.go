@@ -3,15 +3,11 @@ package node
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
-	"runtime/debug"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -27,6 +23,7 @@ import (
 	"github.com/geanlabs/gean/internal/core/p2p/discovery"
 	"github.com/geanlabs/gean/internal/core/p2p/host"
 	"github.com/geanlabs/gean/internal/core/storage"
+	"github.com/geanlabs/gean/internal/core/version"
 	"github.com/geanlabs/gean/internal/da"
 	"github.com/geanlabs/gean/internal/execution"
 	"github.com/geanlabs/gean/internal/importer"
@@ -120,7 +117,7 @@ func Run(ctx context.Context, cfg Config) (err error) {
 	}
 
 	keyPath := filepath.Join(cfg.DataDir, "node.key")
-	if err := ensureKey(keyPath); err != nil {
+	if err := host.EnsureKey(keyPath); err != nil {
 		return err
 	}
 	n := &node{config: c, clock: cfg.Clock}
@@ -154,7 +151,7 @@ func Run(ctx context.Context, cfg Config) (err error) {
 	if !cfg.Telemetry.None() {
 		recorder, err = telemetry.New(telemetry.Options{
 			Events: cfg.Telemetry, Config: c, GenesisRoot: genesis.GenesisValidatorsRoot(), GenesisTime: genesis.GenesisTime(),
-			Version: Version(), Registry: registry,
+			Version: version.String(), Registry: registry,
 		})
 		if err != nil {
 			return fmt.Errorf("telemetry: %w", err)
@@ -181,7 +178,7 @@ func Run(ctx context.Context, cfg Config) (err error) {
 
 	var servers []*httpapi.Server
 	if cfg.APIAddress != "" {
-		handler := api.Handler(api.Options{Chain: n.chain, Host: n.host, Gossip: n.gossip, Behind: n.syncer.Behind, Version: Version()})
+		handler := api.Handler(api.Options{Chain: n.chain, Host: n.host, Gossip: n.gossip, Behind: n.syncer.Behind, Version: version.String()})
 		servers = append(servers, httpapi.New("beacon API", cfg.APIAddress, handler, 0))
 	}
 	if cfg.MetricsAddress != "" {
@@ -223,19 +220,6 @@ func Run(ctx context.Context, cfg Config) (err error) {
 	case err := <-failed:
 		return err
 	}
-}
-
-// version names the client and the commit it was built from, if that is known.
-// Version names the program and the commit that it was built from.
-func Version() string {
-	if info, ok := debug.ReadBuildInfo(); ok {
-		for _, setting := range info.Settings {
-			if setting.Key == "vcs.revision" {
-				return "gean/" + setting.Value[:min(8, len(setting.Value))]
-			}
-		}
-	}
-	return "gean"
 }
 
 // openChain returns the importer of the chain in the store, after starting one if there is none.
@@ -293,19 +277,6 @@ func fetchCheckpoint(ctx context.Context, c *types.Config, url string, genesis *
 		case <-time.After(checkpointPause):
 		}
 	}
-}
-
-// ensureKey makes the node's key if there is none.
-func ensureKey(path string) error {
-	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	// All but one in 2^128 values are keys.
-	var key [32]byte
-	if _, err := rand.Read(key[:]); err != nil {
-		return err
-	}
-	return os.WriteFile(path, []byte(hex.EncodeToString(key[:])), 0o600)
 }
 
 // subnets returns those of the sampled columns.

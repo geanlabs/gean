@@ -1,4 +1,4 @@
-package node
+package host
 
 import (
 	"os"
@@ -10,7 +10,7 @@ func TestEnsureKey(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "node.key")
 	var keys [2]string
 	for i := range keys {
-		if err := ensureKey(path); err != nil {
+		if err := EnsureKey(path); err != nil {
 			t.Fatal(err)
 		}
 		key, err := os.ReadFile(path)

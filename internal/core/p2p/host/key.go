@@ -1,13 +1,29 @@
 package host
 
 import (
+	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"strings"
 
 	libp2pcrypto "github.com/libp2p/go-libp2p/core/crypto"
 )
+
+// EnsureKey makes a node's key at path if there is no file.
+func EnsureKey(path string) error {
+	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	// All but one in 2^128 values are keys.
+	var key [32]byte
+	if _, err := rand.Read(key[:]); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(hex.EncodeToString(key[:])), 0o600)
+}
 
 func loadNodeKey(path string) (libp2pcrypto.PrivKey, error) {
 	content, err := os.ReadFile(path)

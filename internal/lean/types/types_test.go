@@ -54,25 +54,27 @@ func TestSlotClock(t *testing.T) {
 		ms        uint64
 		slot      Slot
 		intervals uint64
-		next      uint64
 	}{
-		{0, 0, 0, 100_000},
-		{99_999, 0, 0, 100_000},
-		{100_000, 0, 0, 101_600},
-		{101_599, 0, 0, 101_600},
-		{101_600, 0, 1, 103_200},
-		{108_000, 1, 5, 109_600},
+		{0, 0, 0},
+		{99_999, 0, 0},
+		{100_000, 0, 0},
+		{101_599, 0, 0},
+		{101_600, 0, 1},
+		{108_000, 1, 5},
 	} {
-		if s, i, n := c.Slot(test.ms), c.Intervals(test.ms), c.NextInterval(test.ms); s != test.slot || i != test.intervals || n != test.next {
-			t.Errorf("%d ms: slot %d, %d intervals, next at %d", test.ms, s, i, n)
+		if s, i := c.Slot(test.ms), c.Intervals(test.ms); s != test.slot || i != test.intervals {
+			t.Errorf("%d ms: slot %d, %d intervals", test.ms, s, i)
 		}
 		if got := c.Interval(test.ms); got != test.intervals%IntervalsPerSlot {
 			t.Errorf("%d ms: interval %d", test.ms, got)
 		}
 	}
+	if got := c.StartOf(6); got != 109_600 {
+		t.Errorf("interval 6 starts at %d", got)
+	}
 	never := SlotClock{GenesisTime: math.MaxUint64, SlotMs: DefaultSlotMs}
-	if s, n := never.Slot(1e15), never.NextInterval(1e15); s != 0 || n != math.MaxUint64 {
-		t.Errorf("genesis out of range: slot %d, next interval at %d", s, n)
+	if s, n := never.Slot(1e15), never.StartOf(0); s != 0 || n != math.MaxUint64 {
+		t.Errorf("genesis out of range: slot %d, starts at %d", s, n)
 	}
 }
 

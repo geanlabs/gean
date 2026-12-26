@@ -34,6 +34,8 @@ type Chain struct {
 	signatures signaturePool
 	fresh      votePool // votes that do not count for the head yet
 	known      votePool // those that do
+
+	metrics metrics
 }
 
 type block struct {
@@ -55,7 +57,7 @@ func Open(network *genesis.Config, s *store.Store, anchor *types.State) (*Chain,
 	if found != nil && !bytes.Equal(found, id) {
 		return nil, errors.New("the data directory has the chain of another network")
 	}
-	c := &Chain{network: network, store: s, blocks: make(map[types.Root]*block)}
+	c := &Chain{network: network, store: s, blocks: make(map[types.Root]*block), metrics: newMetrics()}
 	if found == nil {
 		first, err := c.start(id, anchor)
 		if err != nil {
@@ -185,8 +187,14 @@ func (c *Chain) updateHead() error {
 	for ; !b.onHead; b = c.blocks[b.Parent] {
 		added = append(added, b)
 	}
+	left := 0
 	for old := c.blocks[c.head]; old != b; old = c.blocks[old.Parent] {
 		old.onHead = false
+		left++
+	}
+	if left > 0 {
+		c.metrics.reorgs.Inc()
+		c.metrics.reorgDepth.Observe(float64(left))
 	}
 	for _, b := range added {
 		b.onHead = true

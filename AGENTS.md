@@ -10,7 +10,7 @@ gean is an Ethereum consensus client in Go, becoming a client for the post-quant
 ```
 cmd/gean/              CLI: subcommands and flags
 internal/core/         chain-agnostic: clock, crypto/xmss (leanVM bindings), crypto/bls, httpapi, lifecycle,
-                       logger, p2p, pending, storage
+                       logger, p2p, pending, storage, version
 internal/crypto/       vrf, keys, kzg
 internal/types/        config, presets, the fork table, containers and their JSON: a package for each fork, and
                        versioned for a container of any of them
@@ -34,8 +34,9 @@ internal/validator/    the validator client, which talks to a node by the Beacon
 internal/node/         wires the node together; only cmd/gean imports it
 internal/lean/         lean Ethereum, a chain of its own that shares only core with the rest: types, transition,
                        forkchoice, chain (head, votes and blocks), store (chain on disk), importer (what peers
-                       send, in order), p2p, syncer, xmss (its own leanVM, in Rust), genesis, keys, keygen,
-                       and leantest (networks for tests)
+                       send, in order), p2p, syncer, duties (votes, blocks and proofs of votes, when they are
+                       due), checkpoint, api, node (wires it together), xmss (its own leanVM, in Rust),
+                       genesis, keys, keygen, and leantest (networks for tests)
 testing/spectest/      consensus-spec reference tests
 testing/spectest/lean/ leanSpec reference tests
 testing/commithook/    tests the hook that wants a change prepared before a commit
@@ -79,8 +80,8 @@ go test ./internal/forkchoice/ -run TestName -count=1   # one test
   Above it, `types` and `crypto` import only core and each other, and `state`, `transition` and
   `forkchoice` add only each other. `.golangci.yml` enforces the imports; `make lint` fails on a
   violation.
-- **Only `cmd/gean` starts `internal/node`.** Nothing else under `internal/` imports it; tests
-  under `testing/` may.
+- **Only `cmd/gean` starts `internal/node` and `internal/lean/node`.** Nothing else under
+  `internal/` imports them; tests under `testing/` may.
 - **No backward compatibility.** gean is devnet-only: remove old flags, formats and code paths
   instead of keeping aliases, default subcommands or fallbacks.
 - **Every bug fix comes with a regression test**, written like the tests around it.

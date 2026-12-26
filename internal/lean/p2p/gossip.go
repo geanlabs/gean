@@ -19,16 +19,17 @@ import (
 // forkDigest is where the beacon chain's topics have a fork digest. All lean networks have this one.
 const forkDigest = "12345678"
 
-func topicName(name string) string {
+// Topic returns the full name of a topic.
+func Topic(name string) string {
 	return fmt.Sprintf("/leanconsensus/%s/%s/ssz_snappy", forkDigest, name)
 }
 
 var (
-	blockTopic = topicName("block")
-	proofTopic = topicName("aggregation")
+	blockTopic = Topic("block")
+	proofTopic = Topic("aggregation")
 )
 
-func voteTopic(subnet uint64) string { return topicName(fmt.Sprintf("attestation_%d", subnet)) }
+func voteTopic(subnet uint64) string { return Topic(fmt.Sprintf("attestation_%d", subnet)) }
 
 // Subnet returns the subnet that a validator's votes go to, of committees many.
 func Subnet(i types.ValidatorIndex, committees uint64) uint64 { return uint64(i) % committees }
@@ -67,22 +68,27 @@ type Gossip struct {
 	checking chan struct{}
 }
 
-// JoinGossip joins the topics, with votes of the given subnets out of committees many.
-func JoinGossip(h *host.Host, r Receiver, committees uint64, subnets []uint64) (*Gossip, error) {
-	g := &Gossip{host: h, receiver: r, committees: committees, checking: make(chan struct{}, runtime.GOMAXPROCS(0))}
+// NewGossip returns gossip that has votes on subnets out of committees many. It can send at once, and
+// receives once Join is called.
+func NewGossip(h *host.Host, r Receiver, committees uint64) *Gossip {
+	return &Gossip{host: h, receiver: r, committees: committees, checking: make(chan struct{}, runtime.GOMAXPROCS(0))}
+}
+
+// Join joins the topics, with the votes of the given subnets.
+func (g *Gossip) Join(subnets []uint64) error {
 	topics := map[string]func(peer.ID, []byte) error{blockTopic: g.block, proofTopic: g.proof}
 	for _, subnet := range subnets {
-		if subnet >= committees {
-			return nil, fmt.Errorf("no attestation subnet %d of %d", subnet, committees)
+		if subnet >= g.committees {
+			return fmt.Errorf("no attestation subnet %d of %d", subnet, g.committees)
 		}
 		topics[voteTopic(subnet)] = func(from peer.ID, encoded []byte) error { return g.vote(from, subnet, encoded) }
 	}
 	for name, receive := range topics {
-		if err := h.JoinTopic(name, g.validator(receive), nil); err != nil {
-			return nil, err
+		if err := g.host.JoinTopic(name, g.validator(receive), nil); err != nil {
+			return err
 		}
 	}
-	return g, nil
+	return nil
 }
 
 // malformed is an error of a message that no node takes.
