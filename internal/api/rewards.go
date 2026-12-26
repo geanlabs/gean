@@ -109,6 +109,10 @@ func (a *api) attestationRewards(r *http.Request) (*answer, error) {
 		return nil, notFound("votes of epoch %d still count", epoch)
 	}
 	slot := izar.ComputeStartSlotAtEpoch(a.config, epoch+2) - 1
+	// Without the blocks up to there, it would look as if nobody had voted.
+	if a.Behind() && a.Chain.Status().HeadSlot < slot {
+		return nil, httpError{http.StatusServiceUnavailable, "the node is syncing"}
+	}
 	s, err := a.Chain.StateAt(r.Context(), slot)
 	if err != nil {
 		return nil, err
@@ -129,8 +133,11 @@ func (a *api) attestationRewards(r *http.Request) (*answer, error) {
 		votes
 	}
 	ideals := []ideal{}
-	increment := a.config.EffectiveBalanceIncrement
-	for balance := increment; balance <= a.config.MaxEffectiveBalanceElectra; balance += increment {
+	increment, most := a.config.EffectiveBalanceIncrement, a.config.MaxEffectiveBalanceElectra
+	if s.Izar != nil {
+		most = a.config.MaxEffectiveBalanceIzar
+	}
+	for balance := increment; balance <= most; balance += increment {
 		of := func(flag int) string { return decimal(rewards.Ideal[flag].Of(balance)) }
 		ideals = append(ideals, ideal{decimal(balance), votes{
 			of(izar.TimelyHeadFlagIndex), of(izar.TimelyTargetFlagIndex), of(izar.TimelySourceFlagIndex), "0",

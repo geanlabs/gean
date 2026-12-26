@@ -169,6 +169,10 @@ func TestRewardsInIzar(t *testing.T) {
 	if got, err := f.node.Importer.Rules().BlockRewards(&versioned.State{Izar: f.blocks[38].State}, &versioned.Block{Izar: &twice}); err != nil || got != once {
 		t.Errorf("the votes twice: %+v, %v, want %+v", got, err, once)
 	}
+	_, ideals := f.get("POST", "/eth/v1/beacon/rewards/attestations/2", "")
+	if rows := at(t, ideals, "data.ideal_rewards").([]any); len(rows) != int(f.config.MaxEffectiveBalanceIzar/f.config.EffectiveBalanceIncrement) { //nolint:gosec // It is small.
+		t.Errorf("ideal rewards of %d balances", len(rows))
+	}
 	key := hexString(f.blocks[0].State.Validators[3].Pubkey[:])
 	code, got := f.get("POST", "/eth/v1/beacon/rewards/attestations/2", `["5","`+key+`"]`)
 	if list := at(t, got, "data.total_rewards").([]any); code != 200 || len(list) != 2 || at(t, list[0], "validator_index") != "3" || at(t, list[1], "validator_index") != "5" {
@@ -182,6 +186,13 @@ func TestRewardsInIzar(t *testing.T) {
 		f.clock.Set(clock.FromUnixMilli(f.node.GenesisTimeMs + uint64(slot)*f.config.SlotDurationMs)) //nolint:gosec // It is a slot.
 		if code, _ := f.get("POST", "/eth/v1/beacon/rewards/attestations/4", ""); code != want {
 			t.Errorf("in slot %d: status %d, want %d", slot, code, want)
+		}
+	}
+	// The blocks up to there may be missing only here.
+	f.behind = true
+	for epoch, want := range map[int]int{3: 200, 4: 503} {
+		if code, _ := f.get("POST", fmt.Sprintf("/eth/v1/beacon/rewards/attestations/%d", epoch), ""); code != want {
+			t.Errorf("epoch %d while syncing: status %d, want %d", epoch, code, want)
 		}
 	}
 }
