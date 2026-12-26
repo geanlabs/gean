@@ -28,4 +28,5 @@ These would go if the spec bounded the work and the blocks itself.
 
 The spec weighs votes in Izar by a state of Izar, and has none if too few validators have finalized a
 key for the upgrade to draw proposers from. gean then keeps the voters from before Izar and tries
-again each epoch, as fork choice would stop otherwise. This would go if the spec said what to do.
+again each epoch, as fork choice would stop otherwise. Fast confirmation confirms nothing by the
+balances of such a state. This would go if the spec said what to do.

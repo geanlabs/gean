@@ -143,7 +143,9 @@ func TestVotersBeforeIzar(t *testing.T) {
 		},
 	}}
 	got, err := i.votersAt(checkpoint)
-	want := []forkchoice.Voter{{Index: 0, Balance: 5, Counts: true}, {Index: 1, Balance: 6}, {Index: 2, Balance: 7}, {Index: 3, Balance: 8}}
+	want := []forkchoice.Voter{
+		{Index: 0, Balance: 5, Active: true, Counts: true}, {Index: 1, Balance: 6}, {Index: 2, Balance: 7}, {Index: 3, Balance: 8, Active: true},
+	}
 	if err != nil || !slices.Equal(got, want) {
 		t.Errorf("voters %v, %v, want %v", got, err, want)
 	}

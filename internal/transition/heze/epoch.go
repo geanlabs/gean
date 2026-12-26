@@ -445,8 +445,13 @@ func isValidDepositSignature(c *types.Config, domainType [4]byte, message *heze.
 	if err != nil {
 		return false, err
 	}
-	return bls.Verify([]*bls.PublicKey{key}, root, signature) == nil, nil
+	return depositVerifier(c)([]*bls.PublicKey{key}, root, signature) == nil, nil
 }
+
+type depositCheck = func(keys []*bls.PublicKey, message [32]byte, signature [96]byte) error
+
+// depositVerifier returns what checks the signatures of deposits. Only some reference tests need another.
+var depositVerifier = func(*types.Config) depositCheck { return bls.Verify }
 
 // depositSigningRoot returns what the signature of a deposit is of. A deposit is valid in every fork, so its domain is
 // of the first.

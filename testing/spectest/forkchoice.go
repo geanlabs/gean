@@ -24,6 +24,7 @@ import (
 	"github.com/geanlabs/gean/internal/forkchoice"
 	"github.com/geanlabs/gean/internal/importer"
 	"github.com/geanlabs/gean/internal/store"
+	hezerules "github.com/geanlabs/gean/internal/transition/heze"
 	"github.com/geanlabs/gean/internal/transition/rules"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/heze"
@@ -53,6 +54,14 @@ type checks struct {
 	Leaves     []leaf  `yaml:"viable_for_head_roots_and_weights"`
 	Timeliness *votes  `yaml:"payload_timeliness_vote"`
 	Available  *votes  `yaml:"payload_data_availability_vote"`
+
+	PreviousObserved   *check  `yaml:"previous_epoch_observed_justified_checkpoint"`
+	CurrentObserved    *check  `yaml:"current_epoch_observed_justified_checkpoint"`
+	GreatestUnrealized *check  `yaml:"previous_epoch_greatest_unrealized_checkpoint"`
+	PreviousHead       *string `yaml:"previous_slot_head"`
+	CurrentHead        *string `yaml:"current_slot_head"`
+	Confirmed          *string `yaml:"confirmed_root"`
+	SafeHash           *string `yaml:"safe_execution_block_hash"`
 }
 
 type leaf struct {
@@ -92,6 +101,10 @@ func forkChoice(t *testing.T, c Case) {
 		t.Fatal(err)
 	}
 	i.VerifyBLS = m.hezeVerifier()
+	if m.BLSSetting == signaturesIgnored {
+		hezerules.IgnoreDepositSignatures(config)
+		t.Cleanup(func() { hezerules.CheckDepositSignatures(config) })
+	}
 	data, err := os.ReadFile(filepath.Join(c.Dir, "steps.yaml"))
 	if err != nil {
 		t.Fatal(err)
@@ -105,6 +118,13 @@ func forkChoice(t *testing.T, c Case) {
 	}
 	for n, s := range steps {
 		if s.Checks != nil {
+			// These checks follow each run of the rule, which has no step of its own.
+			if s.Checks.Confirmed != nil {
+				if err := i.FastConfirmation().Run(); err != nil {
+					t.Fatalf("step %d: %v", n, err)
+				}
+				s.Checks.compareConfirmation(t, n, i)
+			}
 			s.Checks.compare(t, n, anchor.GenesisTime(), i.ForkChoice())
 			continue
 		}
@@ -345,6 +365,27 @@ func (want *checks) compare(t *testing.T, n int, genesis uint64, store *forkchoi
 	want.Available.compare(t, n, "data availability", store, func(_, available []forkchoice.PayloadVote) []forkchoice.PayloadVote {
 		return available
 	})
+}
+
+func (want *checks) compareConfirmation(t *testing.T, n int, i *importer.Importer) {
+	t.Helper()
+	got := i.FastConfirmation()
+	want.PreviousObserved.compare(t, n, "previous observed", got.PreviousObserved)
+	want.CurrentObserved.compare(t, n, "current observed", got.CurrentObserved)
+	want.GreatestUnrealized.compare(t, n, "greatest unrealized", got.GreatestUnrealized)
+	safe, _ := i.ForkChoice().ExecutionHash(forkchoice.Node{Root: got.Safe(), Status: forkchoice.Empty})
+	for _, root := range []struct {
+		name string
+		got  types.Root
+		want *string
+	}{
+		{"previous head", got.PreviousHead, want.PreviousHead}, {"current head", got.CurrentHead, want.CurrentHead},
+		{"confirmed block", got.Confirmed, want.Confirmed}, {"safe payload", types.Root(safe), want.SafeHash},
+	} {
+		if root.want == nil || hexRoot(root.got) != *root.want {
+			t.Errorf("step %d: %s %x, want %v", n, root.name, root.got, root.want)
+		}
+	}
 }
 
 func (want *check) compare(t *testing.T, n int, name string, got izar.Checkpoint) {

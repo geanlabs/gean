@@ -20,6 +20,7 @@ import (
 
 var eventTopics = []string{
 	"head", "head_v2", "block", "chain_reorg", "finalized_checkpoint", "execution_payload", "execution_payload_available",
+	"fast_confirmation",
 }
 
 // gossipTopics are of messages that passed the gossip checks.
@@ -170,6 +171,10 @@ func (a *api) eventMessages(event any) (map[string]any, error) {
 		return map[string]any{"bls_to_execution_change": lazy{e}}, nil
 	case *heze.SignedContributionAndProof:
 		return map[string]any{"contribution_and_proof": lazy{e}}, nil
+	case chain.ConfirmedEvent:
+		return map[string]any{"fast_confirmation": map[string]any{
+			"block": hexString(e.Root[:]), "slot": decimal(e.Slot), "current_slot": decimal(e.CurrentSlot),
+		}}, nil
 	case chain.FinalizedEvent:
 		state, err := a.stateRootOf(e.Root)
 		return map[string]any{"finalized_checkpoint": map[string]any{

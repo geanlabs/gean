@@ -36,7 +36,8 @@ type Importer struct {
 	rules  *rules.Rules
 	store  *store.Store
 
-	forkChoice *forkchoice.Store
+	forkChoice       *forkchoice.Store
+	fastConfirmation *forkchoice.FastConfirmation
 	// states holds the post states of blocks of the last epochs. Those of the others that fork choice
 	// holds are rebuilt from what is stored.
 	states map[types.Root]*versioned.State
@@ -126,11 +127,15 @@ func start(c *types.Config, st *store.Store, root types.Root, block *versioned.B
 	if err != nil {
 		return nil, err
 	}
+	i.fastConfirmation = forkchoice.NewFastConfirmation(i.forkChoice, i.attestersOf)
 	return i, nil
 }
 
 // ForkChoice returns the store the importer feeds, for reading.
 func (i *Importer) ForkChoice() *forkchoice.Store { return i.forkChoice }
+
+// FastConfirmation returns the rule that tells which block of the store is confirmed.
+func (i *Importer) FastConfirmation() *forkchoice.FastConfirmation { return i.fastConfirmation }
 
 // RecentState returns the post state of an imported block of the last epochs, or nil. It never changes,
 // so any goroutine may read it. The same goes for the states below.

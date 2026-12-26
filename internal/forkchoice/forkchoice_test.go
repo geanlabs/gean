@@ -141,7 +141,7 @@ func TestShouldApplyProposerBoost(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newStore(2)
 			tc.setup(t, s)
-			if got := s.shouldApplyProposerBoost(s.attestationScores(), s.indices[child]); got != tc.want {
+			if got := s.shouldApplyProposerBoost(s.attestationScores(s.voters), s.indices[child]); got != tc.want {
 				t.Errorf("got %t, want %t", got, tc.want)
 			}
 		})
@@ -224,12 +224,12 @@ func TestPrune(t *testing.T) {
 	if got := s.Head(); got != (Node{child, Empty}) {
 		t.Errorf("head %x, want child", got.Root[:1])
 	}
-	if got := s.attestationScores()[s.indices[parent]][Pending]; got != unit {
+	if got := s.attestationScores(s.voters)[s.indices[parent]][Pending]; got != unit {
 		t.Errorf("finalized block weighs %d, want the one vote on its branch, %d", got, unit)
 	}
 	// The voter whose block is gone can still vote again.
 	s.vote(t, 3, child, 0)
-	if got := s.attestationScores()[s.indices[child]][Pending]; got != 2*unit {
+	if got := s.attestationScores(s.voters)[s.indices[child]][Pending]; got != 2*unit {
 		t.Errorf("child weighs %d, want %d", got, 2*unit)
 	}
 }
@@ -251,7 +251,7 @@ func TestPrunedEquivocation(t *testing.T) {
 	if got := s.Prune(); !slices.Equal(got, []types.Root{genesis, twin}) {
 		t.Fatalf("dropped %x, want genesis and the twin", got)
 	}
-	if s.shouldApplyProposerBoost(s.attestationScores(), s.indices[child]) {
+	if s.shouldApplyProposerBoost(s.attestationScores(s.voters), s.indices[child]) {
 		t.Error("boosted a block on a weak parent whose proposer equivocated")
 	}
 	if !s.isProposerEquivocation(s.indices[parent]) {
@@ -499,7 +499,7 @@ func TestInvalidPayloadLosesItsWeight(t *testing.T) {
 	if err := s.InvalidatePayload(types.Hash32(parent), nil); err != nil {
 		t.Fatal(err)
 	}
-	w := s.attestationScores()
+	w := s.attestationScores(s.voters)
 	s.addProposerBoost(w)
 	if got := w[s.indices[parent]][Pending]; got != unit {
 		t.Errorf("parent weighs %d, want only the vote beside its payload, %d", got, unit)

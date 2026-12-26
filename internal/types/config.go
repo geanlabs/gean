@@ -90,6 +90,7 @@ type Config struct {
 	PayloadAttestationDueBPS                  uint64
 	ProposerReorgCutoffBPS                    uint64
 	ProposerScoreBoost                        uint64
+	ConfirmationByzantineThreshold            uint64
 	ReorgHeadWeightThreshold                  uint64
 	ReorgParentWeightThreshold                uint64
 	ReorgMaxEpochsSinceFinalization           uint64
@@ -261,17 +262,22 @@ func ParseConfig(data []byte) (*Config, error) {
 			return nil, err
 		}
 	}
-	// The configs of networks that start with Izar lack what it does not have.
+	// The configs of networks that start with Izar lack what it does not have, and older ones the threshold.
+	const maxByzantineThreshold = 25
+	c.ConfirmationByzantineThreshold = maxByzantineThreshold
 	c.AggregateDueBPSGloas, c.SyncMessageDueBPSGloas, c.ContributionDueBPSGloas = 5000, 2500, 5000
 	for name, out := range map[string]*uint64{
 		"AGGREGATE_DUE_BPS_GLOAS": &c.AggregateDueBPSGloas, "SYNC_MESSAGE_DUE_BPS_GLOAS": &c.SyncMessageDueBPSGloas,
-		"CONTRIBUTION_DUE_BPS_GLOAS": &c.ContributionDueBPSGloas,
+		"CONTRIBUTION_DUE_BPS_GLOAS": &c.ContributionDueBPSGloas, "CONFIRMATION_BYZANTINE_THRESHOLD": &c.ConfirmationByzantineThreshold,
 	} {
 		if _, ok := raw[name]; ok {
 			if err := raw.decode(name, out); err != nil {
 				return nil, err
 			}
 		}
+	}
+	if c.ConfirmationByzantineThreshold > maxByzantineThreshold {
+		return nil, fmt.Errorf("config: CONFIRMATION_BYZANTINE_THRESHOLD is %d, more than %d", c.ConfirmationByzantineThreshold, maxByzantineThreshold)
 	}
 	// An unscheduled fork is skipped in the order check, as a devnet may leave out a fork
 	// between two it runs.
