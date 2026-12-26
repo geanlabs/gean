@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,12 +10,14 @@ import (
 	"net/http"
 	"reflect"
 	"runtime"
+	"slices"
 	"strconv"
 	"time"
 
 	"golang.org/x/sync/errgroup"
 
 	"github.com/geanlabs/gean/internal/da"
+	"github.com/geanlabs/gean/internal/execution"
 	"github.com/geanlabs/gean/internal/p2p/validate"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/fulu"
@@ -262,9 +265,12 @@ func (a *api) publishFulu(r *http.Request) (*answer, error) {
 		if columns, err = da.Sidecars(message.Slot, root, in.Blobs, in.KZGProofs); err != nil {
 			return nil, badRequest("blobs: %v", err)
 		}
-		// The execution client of this node made the ones of its own blocks. But they may have changed on the way.
-		if err := checkColumns(columns, commitments); err != nil {
-			return nil, badRequest("blobs: %v", err)
+		// The check takes long, and a block that comes late gets no votes. The execution client of this node made those of
+		// its own blocks, which need none if they came back as they were.
+		if made := a.Chain.Made(root); made == nil || !sameBlobs(&made.Blobs, in) {
+			if err := checkColumns(columns, commitments); err != nil {
+				return nil, badRequest("blobs: %v", err)
+			}
 		}
 	}
 	// The block is not imported without them.
@@ -286,6 +292,11 @@ func (a *api) publishFulu(r *http.Request) (*answer, error) {
 		}
 	}
 	return imported(r, func(ctx context.Context) error { return a.Chain.ImportBlock(ctx, block) })
+}
+
+// sameBlobs reports whether a block came back with the blobs and proofs that it was made with.
+func sameBlobs(made *execution.BlobsBundle, in *fulu.SignedBlockContents) bool {
+	return slices.Equal(made.Proofs, in.KZGProofs) && slices.EqualFunc(made.Blobs, in.Blobs, bytes.Equal)
 }
 
 // checkColumns verifies all columns of a block's blobs.

@@ -153,8 +153,11 @@ func TestNextNodeAnswers(t *testing.T) {
 			t.Errorf("node %s answers, %v, want the second", name, err)
 		}
 	}
-	if servers[0].asked != 2 {
-		t.Errorf("the node that hangs was asked %d times, want 2", servers[0].asked)
+	servers[0].mu.Lock()
+	asked := servers[0].asked
+	servers[0].mu.Unlock()
+	if asked != 2 {
+		t.Errorf("the node that hangs was asked %d times, want 2", asked)
 	}
 	// The first may have taken it, so together they did not refuse.
 	nodes.list[0].rank = ready

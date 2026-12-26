@@ -537,7 +537,7 @@ func TestValidatorsFromFulu(t *testing.T) {
 	c := blocks.Config
 	perEpoch := types.Slot(c.SlotsPerEpoch)
 	start := clock.FromUnixMilli(blocks.State.GenesisTime()*1000 - 4*c.SlotDurationMs)
-	cfg.Clock = fastClock{start: start, began: time.Now(), speed: time.Duration(c.SlotDurationMs / 750)}
+	cfg.Clock = fastClock{start: start, began: time.Now(), speed: time.Duration(c.SlotDurationMs / 1000)}
 	ctx, cancel := context.WithCancel(t.Context())
 	engine := testchain.NewEngine(c)
 	engine.SetBlobs(1)

@@ -199,6 +199,11 @@ func (f *blsFixture) proposeFulu(slot types.Slot, reveal string) *versioned.Bloc
 		if code, _ := f.get("POST", "/eth/v2/beacon/blocks", toJSON(f.t, &wrong)); code != 400 {
 			f.t.Errorf("slot %d: status %d of a block with a wrong proof, want 400", slot, code)
 		}
+		wrong.KZGProofs, wrong.Blobs = made.KZGProofs, [][]byte{slices.Clone(made.Blobs[0])}
+		wrong.Blobs[0][31] ^= 1
+		if code, _ := f.get("POST", "/eth/v2/beacon/blocks", toJSON(f.t, &wrong)); code != 400 {
+			f.t.Errorf("slot %d: status %d of a block with another blob, want 400", slot, code)
+		}
 		wrong.KZGProofs, wrong.Blobs = nil, nil
 		if code, _ := f.get("POST", "/eth/v2/beacon/blocks", toJSON(f.t, &wrong)); code != 400 {
 			f.t.Errorf("slot %d: status %d of a block without its blobs, want 400", slot, code)
