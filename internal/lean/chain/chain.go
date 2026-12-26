@@ -124,7 +124,7 @@ func (c *Chain) load(summaries []store.Summary) error {
 		if err != nil || content == nil {
 			return errors.Join(err, fmt.Errorf("the store lacks block %x", b.Root))
 		}
-		if err := c.countVotes(content); err != nil {
+		if err := countVotes(&c.known, content); err != nil {
 			return err
 		}
 	}

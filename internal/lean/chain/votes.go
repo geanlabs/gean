@@ -104,7 +104,7 @@ func (c *Chain) AddProof(signed *types.SignedAggregatedAttestation) error {
 	return c.addProof(signed, true)
 }
 
-// AddOwnProof is AddProof of a proof that this node has made.
+// AddOwnProof is AddProof of a proof that this node has made, for which it drops the signatures.
 func (c *Chain) AddOwnProof(signed *types.SignedAggregatedAttestation) error {
 	return c.addProof(signed, false)
 }
@@ -133,6 +133,9 @@ func (c *Chain) addProof(signed *types.SignedAggregatedAttestation, verify bool)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.fresh.add(vote{root, &signed.Data}, signed.Proof, maxFresh)
+	if !verify {
+		c.signatures.drop(root, voters)
+	}
 	return nil
 }
 
@@ -148,15 +151,15 @@ func (c *Chain) claim(root types.Root, slot types.Slot, voters []types.Validator
 	return claim, nil
 }
 
-// countVotes counts the votes of a block for the head at once: they come with it.
-func (c *Chain) countVotes(b *types.Block) error {
+// countVotes counts the votes of a block in p.
+func countVotes(p *votePool, b *types.Block) error {
 	for i := range b.Body.Attestations {
 		a := &b.Body.Attestations[i]
 		root, err := a.Data.HashTreeRoot()
 		if err != nil {
 			return err
 		}
-		c.known.count(vote{root, &a.Data}, a.AggregationBits.Indices())
+		p.count(vote{root, &a.Data}, a.AggregationBits.Indices())
 	}
 	return nil
 }

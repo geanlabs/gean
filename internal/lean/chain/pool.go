@@ -2,6 +2,7 @@ package chain
 
 import (
 	"bytes"
+	"slices"
 
 	"github.com/geanlabs/gean/internal/lean/types"
 )
@@ -61,6 +62,24 @@ func (p *votePool) heads() []types.Root {
 		}
 	}
 	return heads
+}
+
+// of returns the latest vote of a validator, or one without data.
+func (p *votePool) of(i types.ValidatorIndex) vote {
+	if uint64(i) >= uint64(len(p.latest)) {
+		return vote{}
+	}
+	return p.latest[i]
+}
+
+// proofs returns the proofs of the vote with the given root.
+func (p *votePool) proofs(root types.Root) []types.SingleMessageAggregate {
+	for i := range p.votes {
+		if p.votes[i].Root == root {
+			return p.votes[i].Proofs
+		}
+	}
+	return nil
 }
 
 // add keeps proof, unless another one has all its voters. It drops those whose voters proof has.
@@ -149,6 +168,24 @@ func (p *signaturePool) add(v vote, by types.ValidatorIndex, signature types.Sig
 	p.total += len(s.By)
 	for ; p.total > maxSignatures; p.votes = p.votes[1:] {
 		p.total -= len(p.votes[0].By)
+	}
+}
+
+// drop drops the signatures of the vote with the given root by voters, for whom there is a proof.
+func (p *signaturePool) drop(root types.Root, voters []types.ValidatorIndex) {
+	for i, s := range p.votes {
+		if s.Root != root {
+			continue
+		}
+		p.total -= len(s.By)
+		for _, voter := range voters {
+			delete(s.By, voter)
+		}
+		p.total += len(s.By)
+		if len(s.By) == 0 {
+			p.votes = slices.Delete(p.votes, i, i+1)
+		}
+		return
 	}
 }
 

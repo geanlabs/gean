@@ -128,7 +128,8 @@ func (c *Chain) include(root types.Root, signed *types.SignedBlock, state *types
 	if err := c.insert(summary); err != nil {
 		return err
 	}
-	if err := c.countVotes(b); err != nil {
+	// Votes in a block count for the head at once.
+	if err := countVotes(&c.known, b); err != nil {
 		return err
 	}
 	return c.updateHead()
