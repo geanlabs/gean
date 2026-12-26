@@ -46,6 +46,13 @@ type ExecutionPayload struct {
 	ExcessBlobGas uint64
 }
 
+type NewPayloadRequest struct {
+	ExecutionPayload      ExecutionPayload
+	VersionedHashes       []types.VersionedHash `ssz-max:"4096" dynssz-max:"MAX_BLOB_COMMITMENTS_PER_BLOCK"`
+	ParentBeaconBlockRoot types.Root
+	ExecutionRequests     ExecutionRequests
+}
+
 // ExecutionPayloadHeader has the roots of a payload's lists in their place.
 type ExecutionPayloadHeader struct {
 	ParentHash       types.Hash32

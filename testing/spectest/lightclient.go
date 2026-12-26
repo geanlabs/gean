@@ -12,10 +12,13 @@ import (
 	"testing"
 
 	"github.com/geanlabs/gean/internal/core/storage"
+	"github.com/geanlabs/gean/internal/da"
 	"github.com/geanlabs/gean/internal/lightclient"
 	"github.com/geanlabs/gean/internal/store"
+	transition "github.com/geanlabs/gean/internal/transition/fulu"
 	"github.com/geanlabs/gean/internal/transition/rules"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/fulu"
 	"github.com/geanlabs/gean/internal/types/gloas"
 	"github.com/geanlabs/gean/internal/types/izar"
 	"github.com/geanlabs/gean/internal/types/versioned"
@@ -37,24 +40,39 @@ func merkleProof(t *testing.T, c Case) {
 	readYAML(t, c, "proof.yaml", &want)
 	fork := caseFork(t, c)
 	var branch []types.Root
-	if want.Index == gloas.ExecutionBlockHashGindex {
+	if want.Index == gloas.ExecutionBlockHashGindex || want.Index == fulu.ExecutionPayloadGindex {
 		block, err := versioned.NewBlock(fork)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if block.Gloas != nil {
+		switch {
+		case block.Fulu != nil:
+			readSSZ(t, config, c, "object", &block.Fulu.Message.Body)
+		case block.Gloas != nil:
 			readSSZ(t, config, c, "object", &block.Gloas.Message.Body)
-		} else {
+		default:
 			readSSZ(t, config, c, "object", &block.Heze.Message.Body)
 		}
 		header, err := lightclient.Header(config, block)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := "0x" + hex.EncodeToString(header.ExecutionBlockHash[:]); got != want.Leaf {
+		leaf := types.Root(header.ExecutionBlockHash)
+		branch = header.ExecutionBranch[:]
+		if block.Fulu != nil {
+			// Light clients of Fulu get the header of the whole payload.
+			payload, err := transition.PayloadHeader(config, &block.Fulu.Message.Body.ExecutionPayload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if leaf, err = config.SSZ().HashTreeRoot(payload); err != nil {
+				t.Fatal(err)
+			}
+			branch = branch[len(branch)-len(fulu.LightClientHeader{}.ExecutionBranch):]
+		}
+		if got := "0x" + hex.EncodeToString(leaf[:]); got != want.Leaf {
 			t.Errorf("leaf %s, want %s", got, want.Leaf)
 		}
-		branch = header.ExecutionBranch[:]
 	} else {
 		state, err := versioned.NewState(fork)
 		if err != nil {
@@ -72,6 +90,12 @@ func merkleProof(t *testing.T, c Case) {
 			branch = branches.NextSyncCommittee[:]
 		case gloas.FinalizedRootGindex:
 			branch = branches.FinalizedRoot[:]
+		case fulu.CurrentSyncCommitteeGindex:
+			branch = branches.CurrentSyncCommittee[11-len(want.Branch):]
+		case fulu.NextSyncCommitteeGindex:
+			branch = branches.NextSyncCommittee[11-len(want.Branch):]
+		case fulu.FinalizedRootGindex:
+			branch = branches.FinalizedRoot[9-len(want.Branch):]
 		default:
 			t.Fatalf("no proof of index %d", want.Index)
 		}
@@ -85,6 +109,29 @@ func merkleProof(t *testing.T, c Case) {
 	}
 }
 
+// commitmentsProof checks the branch that the columns of a block have.
+func commitmentsProof(t *testing.T, c Case) {
+	config := caseConfig(t, c)
+	var want struct {
+		Index  int      `yaml:"leaf_index"`
+		Branch []string `yaml:"branch"`
+	}
+	readYAML(t, c, "proof.yaml", &want)
+	block := new(fulu.SignedBeaconBlock)
+	readSSZ(t, config, c, "object", &block.Message.Body)
+	toFulu, err := da.ToFulu(config, block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, hash := range toFulu(new(izar.DataColumnSidecar)).KZGCommitmentsInclusionProof {
+		got = append(got, "0x"+hex.EncodeToString(hash[:]))
+	}
+	if want.Index != fulu.BlobKZGCommitmentsGindex || !slices.Equal(got, want.Branch) {
+		t.Errorf("branch %v, want %v at %d", got, want.Branch, want.Index)
+	}
+}
+
 func updateRanking(t *testing.T, c Case) {
 	config := caseConfig(t, c)
 	var meta struct {
@@ -93,8 +140,17 @@ func updateRanking(t *testing.T, c Case) {
 	readYAML(t, c, "meta.yaml", &meta)
 	var ranks []lightclient.Rank
 	for n := range meta.Count {
-		update := new(gloas.LightClientUpdate)
-		readSSZ(t, config, c, fmt.Sprintf("updates_%d", n), update)
+		update, name := new(gloas.LightClientUpdate), fmt.Sprintf("updates_%d", n)
+		if caseFork(t, c) == types.Fulu {
+			older := new(fulu.LightClientUpdate)
+			readSSZ(t, config, c, name, older)
+			update.AttestedHeader.Beacon, update.FinalizedHeader.Beacon = older.AttestedHeader.Beacon, older.FinalizedHeader.Beacon
+			copy(update.NextSyncCommitteeBranch[5:], older.NextSyncCommitteeBranch[:])
+			copy(update.FinalityBranch[2:], older.FinalityBranch[:])
+			update.SyncAggregate, update.SignatureSlot = older.SyncAggregate, older.SignatureSlot
+		} else {
+			readSSZ(t, config, c, name, update)
+		}
 		ranks = append(ranks, lightclient.RankOf(config, update))
 	}
 	for i := range ranks {
@@ -156,14 +212,27 @@ func lightClientData(t *testing.T, c Case) {
 		t: t, c: c, config: config, rules: rules.New(config), keeper: lightclient.NewKeeper(config, st),
 		states: map[types.Root]*versioned.State{}, blocks: map[types.Root]*versioned.Block{},
 	}
-	s := &versioned.State{Gloas: readState[gloas.BeaconState](t, config, filepath.Join(c.Dir, "initial_state.ssz_snappy"))}
-	genesis := &versioned.Block{Gloas: new(gloas.SignedBeaconBlock)}
-	genesis.Gloas.Message.Body.SignedExecutionPayloadBid.Message = s.Gloas.LatestExecutionPayloadBid
-	genesis.Gloas.Message.Body.SyncAggregate.SyncCommitteeBits = make([]byte, config.SyncCommitteeSize/8)
-	var err error
-	if genesis.Gloas.Message.StateRoot, err = k.rules.Root(s); err != nil {
+	var s *versioned.State
+	var genesis *versioned.Block
+	var stateRoot *[32]byte
+	bits, initial := make([]byte, config.SyncCommitteeSize/8), filepath.Join(c.Dir, "initial_state.ssz_snappy")
+	if caseFork(t, c) == types.Fulu {
+		s = &versioned.State{Fulu: readState[fulu.BeaconState](t, config, initial)}
+		genesis = &versioned.Block{Fulu: new(fulu.SignedBeaconBlock)}
+		genesis.Fulu.Message.Body.SyncAggregate.SyncCommitteeBits = bits
+		stateRoot = (*[32]byte)(&genesis.Fulu.Message.StateRoot)
+	} else {
+		s = &versioned.State{Gloas: readState[gloas.BeaconState](t, config, initial)}
+		genesis = &versioned.Block{Gloas: new(gloas.SignedBeaconBlock)}
+		genesis.Gloas.Message.Body.SignedExecutionPayloadBid.Message = s.Gloas.LatestExecutionPayloadBid
+		genesis.Gloas.Message.Body.SyncAggregate.SyncCommitteeBits = bits
+		stateRoot = (*[32]byte)(&genesis.Gloas.Message.StateRoot)
+	}
+	first, err := k.rules.Root(s)
+	if err != nil {
 		t.Fatal(err)
 	}
+	*stateRoot = first
 	k.final = k.root(genesis)
 	k.blocks[k.final], k.states[k.final] = genesis, s
 	if err := st.Init(k.final, genesis, s); err != nil {
@@ -173,8 +242,15 @@ func lightClientData(t *testing.T, c Case) {
 	readYAML(t, c, "steps.yaml", &steps)
 	for n, step := range steps {
 		if step.NewBlock != nil {
-			block := &versioned.Block{Gloas: new(gloas.SignedBeaconBlock)}
-			readSSZ(t, config, c, step.NewBlock.Data, block.Gloas)
+			var slot uint64
+			if _, err := fmt.Sscanf(step.NewBlock.Data, "block_%d_", &slot); err != nil {
+				t.Fatal(err)
+			}
+			block, err := versioned.NewBlock(config.ForkAt(types.Epoch(slot / config.SlotsPerEpoch)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			readSSZ(t, config, c, step.NewBlock.Data, block.Value())
 			root, parent := k.root(block), k.states[block.Header().ParentRoot]
 			if k.states[root], err = k.rules.Apply(parent, block, meta{}.verifiers()); err != nil {
 				t.Fatalf("step %d: %v", n, err)
@@ -265,6 +341,10 @@ func (k *collection) compare(n int, what string, want *named, got any, none bool
 			k.t.Errorf("step %d: %s is there: %t, want %+v", n, what, !none, want)
 		}
 		return
+	}
+	got, err = k.keeper.OfItsFork(got)
+	if err != nil || got == nil {
+		k.t.Fatalf("step %d: %s: %v, %v", n, what, got, err)
 	}
 	encoded, err := k.config.SSZ().MarshalSSZ(got)
 	if err != nil {

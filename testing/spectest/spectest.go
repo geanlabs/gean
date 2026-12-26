@@ -66,7 +66,7 @@ const (
 type handlers map[string]func(*testing.T, Case)
 
 // registry is what gean runs: the handlers of each fork it implements, and why gean leaves out the
-// cases of a runner/handler or runner, in every fork.
+// cases of a runner/handler or runner: in every fork, or in the one whose name comes before it.
 type registry struct {
 	forks    map[string]handlers
 	excluded map[string]string
@@ -76,7 +76,11 @@ type registry struct {
 // entry wins over the runner's.
 func (r registry) lookup(c Case) (run func(*testing.T, Case), reason, detail string) {
 	for _, key := range []string{c.Runner + "/" + c.Handler, c.Runner} {
-		if why, ok := r.excluded[key]; ok {
+		why, ok := r.excluded[key]
+		if !ok {
+			why, ok = r.excluded[c.Fork+" "+key]
+		}
+		if ok {
 			return nil, skipExcluded, why
 		}
 		if run := r.forks[c.Fork][key]; run != nil {
