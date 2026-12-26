@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/geanlabs/gean/internal/da"
+
 	"gopkg.in/yaml.v3"
 
 	"github.com/geanlabs/gean/internal/checkpoint"
@@ -152,9 +154,6 @@ func forkChoice(t *testing.T, c Case) {
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&steps); err != nil {
 		t.Fatalf("steps.yaml: %v", err)
-	}
-	if fork == types.Fulu && slices.ContainsFunc(steps, func(s step) bool { return s.Columns != nil }) {
-		t.Skip("gean does not take the blob data of Fulu")
 	}
 	judged := map[types.Hash32]execution.PayloadStatus{}
 	for n, s := range steps {
@@ -333,6 +332,22 @@ func (s *step) run(t *testing.T, config *types.Config, c Case, fork types.Fork, 
 			return err
 		}
 		if fork == types.Fulu {
+			if s.Columns != nil {
+				if len(*s.Columns) == 0 && len(block.Fulu.Message.Body.BlobKZGCommitments) > 0 {
+					return errors.New("the blob data is not here")
+				}
+				for _, name := range *s.Columns {
+					sidecar := new(fulu.DataColumnSidecar)
+					readSSZ(t, config, c, name, sidecar)
+					column, err := da.FromFulu(config, sidecar)
+					if err == nil && column.BeaconBlockRoot != pending.Root {
+						err = errors.New("column of another block")
+					}
+					if err = errors.Join(err, da.VerifyFulu(config, sidecar)); err != nil {
+						return err
+					}
+				}
+			}
 			own, _ := block.ExecutionHashes()
 			var ok bool
 			if pending.Payload, ok = judged[own]; !ok {

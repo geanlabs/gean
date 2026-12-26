@@ -165,7 +165,7 @@ func fuluContainers() map[string]func() any {
 	containers := gloasContainers()
 	// These are of the network, and not the same.
 	for _, name := range []string{
-		"AggregateAndProof", "SignedAggregateAndProof", "DataColumnSidecar", "NewPayloadRequest", "PartialDataColumnGroupID",
+		"AggregateAndProof", "SignedAggregateAndProof", "NewPayloadRequest", "PartialDataColumnGroupID",
 		"PartialDataColumnPartsMetadata", "PartialDataColumnSidecar", "LightClientBootstrap", "LightClientFinalityUpdate",
 		"LightClientHeader", "LightClientOptimisticUpdate", "LightClientUpdate",
 	} {
@@ -177,6 +177,7 @@ func fuluContainers() map[string]func() any {
 		"BeaconBlock":            zero[fulu.BeaconBlock],
 		"BeaconBlockBody":        zero[fulu.BeaconBlockBody],
 		"BeaconState":            zero[fulu.BeaconState],
+		"DataColumnSidecar":      zero[fulu.DataColumnSidecar],
 		"ExecutionPayload":       zero[fulu.ExecutionPayload],
 		"ExecutionPayloadHeader": zero[fulu.ExecutionPayloadHeader],
 		"ExecutionRequests":      zero[fulu.ExecutionRequests],

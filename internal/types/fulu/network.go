@@ -1,0 +1,22 @@
+package fulu
+
+import (
+	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/heze"
+	"github.com/geanlabs/gean/internal/types/izar"
+)
+
+// BlobKZGCommitmentsGindex is where a block's body has blob_kzg_commitments.
+const BlobKZGCommitmentsGindex = 27
+
+// DataColumnSidecar has what proves that a column is of a block, as it can come before that.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/das-core.md#datacolumnsidecar
+type DataColumnSidecar struct {
+	Index                        types.ColumnIndex
+	Column                       []izar.Cell           `ssz-max:"4096" dynssz-max:"MAX_BLOB_COMMITMENTS_PER_BLOCK"`
+	KZGCommitments               []types.KZGCommitment `ssz-max:"4096" dynssz-max:"MAX_BLOB_COMMITMENTS_PER_BLOCK"`
+	KZGProofs                    []types.KZGProof      `ssz-max:"4096" dynssz-max:"MAX_BLOB_COMMITMENTS_PER_BLOCK"`
+	SignedBlockHeader            heze.SignedBeaconBlockHeader
+	KZGCommitmentsInclusionProof [4]types.Root
+}
