@@ -7,67 +7,29 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"time"
-
-	"github.com/libp2p/go-libp2p/core/network"
+	"testing/iotest"
 )
 
-// deadlineStream records the deadlines set on it and serves a scripted read error,
-// standing in for a peer that opens a req/resp stream and then stalls.
-type deadlineStream struct {
-	network.Stream
-	readDeadline time.Time
-	readErr      error
-}
-
-func (s *deadlineStream) SetReadDeadline(t time.Time) error  { s.readDeadline = t; return nil }
-func (s *deadlineStream) SetWriteDeadline(t time.Time) error { return nil }
-func (s *deadlineStream) Read(p []byte) (int, error) {
-	if s.readErr != nil {
-		return 0, s.readErr
-	}
-	return 0, io.EOF
-}
-
-// A stalled response read must be bounded by an idle deadline — before this fix the
-// read had none and a connected-but-silent peer blocked the fetch loop forever.
-func TestReadReqRespChunkArmsIdleDeadline(t *testing.T) {
-	s := &deadlineStream{readErr: os.ErrDeadlineExceeded}
-	before := time.Now()
-
-	if _, _, err := ReadChunk(s, s, "test", nil, MaxPayloadSize); err == nil {
-		t.Fatal("expected an error from a stalled read")
-	}
-
-	if s.readDeadline.Before(before.Add(Timeout - time.Second)) {
-		t.Fatalf("read deadline not armed to ~now+%s: got %v", Timeout, s.readDeadline)
-	}
-}
-
-// A deadline expiry is reported as a stall with a clear, timeout-classified error so
+// A deadline expiry is reported with a clear, timeout-classified error so
 // the caller can rotate peers instead of hanging.
 func TestReadReqRespChunkWrapsTimeout(t *testing.T) {
-	s := &deadlineStream{readErr: os.ErrDeadlineExceeded}
-
-	_, _, err := ReadChunk(s, s, "blocks_by_root", nil, MaxPayloadSize)
+	_, _, err := ReadChunk(iotest.ErrReader(os.ErrDeadlineExceeded), "blocks_by_root", nil, MaxPayloadSize)
 	if !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("timeout not preserved through wrapping: %v", err)
 	}
-	if !strings.Contains(err.Error(), "stalled") || !strings.Contains(err.Error(), "blocks_by_root") {
-		t.Fatalf("error should name the protocol and the stall: %v", err)
+	if !strings.Contains(err.Error(), "too slow") || !strings.Contains(err.Error(), "blocks_by_root") {
+		t.Fatalf("error should name the protocol and the timeout: %v", err)
 	}
 }
 
-// A non-timeout transport error passes through unchanged, not misattributed as a stall.
+// A non-timeout transport error passes through unchanged, not misattributed to a slow peer.
 func TestReadReqRespChunkPassesThroughNonTimeout(t *testing.T) {
-	s := &deadlineStream{readErr: io.ErrUnexpectedEOF}
-
-	_, _, err := ReadChunk(s, s, "test", nil, MaxPayloadSize)
+	_, _, err := ReadChunk(iotest.ErrReader(io.ErrUnexpectedEOF), "test", nil, MaxPayloadSize)
 	if err == nil {
 		t.Fatal("expected an error")
 	}
-	if strings.Contains(err.Error(), "stalled") {
-		t.Fatalf("non-timeout error misreported as a stall: %v", err)
+	if strings.Contains(err.Error(), "too slow") {
+		t.Fatalf("non-timeout error misreported as a timeout: %v", err)
 	}
 }
 

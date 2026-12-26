@@ -29,7 +29,7 @@ func eventually(t testing.TB, what string, done func() bool) {
 
 var quick = timing{
 	greeting: 50 * time.Millisecond, check: 30 * time.Millisecond, status: 60 * time.Millisecond,
-	settle: 200 * time.Millisecond, goodbye: time.Second,
+	settle: 200 * time.Millisecond, goodbye: time.Second, answer: 10 * time.Second, answerRate: 1 << 20,
 }
 
 // pair is two connected services that check on each other often. The first dialed.
