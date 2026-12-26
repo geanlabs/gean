@@ -18,6 +18,7 @@ import (
 	"github.com/geanlabs/gean/internal/telemetry"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/fulu"
 	"github.com/geanlabs/gean/internal/types/gloas"
 	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
@@ -29,7 +30,7 @@ import (
 func (c *Chain) Receive(from peer.ID, message any) {
 	c.events.sendGossip(message)
 	switch m := message.(type) {
-	case *gloas.SignedBeaconBlock, *heze.SignedBeaconBlock, *izar.SignedBeaconBlock:
+	case *fulu.SignedBeaconBlock, *gloas.SignedBeaconBlock, *heze.SignedBeaconBlock, *izar.SignedBeaconBlock:
 		block := versioned.BlockOf(m)
 		c.seen(block.Header().ProposerIndex, block.Slot())
 		c.importBlock(block, func(err error) {
@@ -44,6 +45,13 @@ func (c *Chain) Receive(from peer.ID, message any) {
 				logger.Warn(logger.Chain, "payload of block %x from %s: %v", envelope.Message().BeaconBlockRoot, from, err)
 			}
 		})
+	case *fulu.DataColumnSidecar:
+		column, err := da.FromFulu(c.Config, m)
+		if err != nil {
+			logger.Warn(logger.Chain, "column of slot %d from %s: %v", m.SignedBlockHeader.Message.Slot, from, err)
+			return
+		}
+		c.addColumns(column)
 	case *izar.DataColumnSidecar:
 		c.addColumns(m)
 	case *heze.SingleAttestation:
@@ -186,8 +194,14 @@ func (c *Chain) Missing(from peer.ID, message any, missing *validate.Missing, ch
 	})
 }
 
-// blockImport is a block whose state transition is running or waiting to.
-type blockImport struct{ done []func(error) }
+// blockImport is a block whose state transition is running or waiting to, or one of Fulu whose payload is.
+type blockImport struct {
+	pending *importer.PendingBlock
+	done    []func(error)
+	// applied is set once the transition has run, and err is what it returned.
+	applied bool
+	err     error
+}
 
 // importBlock imports a block, and then calls done.
 func (c *Chain) importBlock(signed *versioned.Block, done func(error)) {
@@ -210,16 +224,86 @@ func (c *Chain) importBlock(signed *versioned.Block, done func(error)) {
 		running.done = append(running.done, done)
 		return
 	}
-	running := &blockImport{done: []func(error){done}}
+	running := &blockImport{pending: pending, done: []func(error){done}}
 	c.blocks[pending.Root] = running
+	if signed.Fulu != nil {
+		c.importPayloadWithin(running)
+	}
 	c.transitions.add(func() func() {
 		err := pending.Transition()
 		c.Telemetry.Verified(signed, pending.Root, pending.Verification)
 		return func() {
+			running.applied, running.err = true, err
+			if signed.Fulu != nil {
+				c.finishPayload(pending.Root)
+				return
+			}
 			delete(c.blocks, pending.Root)
 			c.addBlock(pending, err, running.done)
 		}
 	})
+}
+
+// importPayloadWithin has the payload in a block of Fulu judged while the block's transition runs. The block is only
+// imported once both are done and its blob data is here.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/fork-choice.md#modified-on_block
+func (c *Chain) importPayloadWithin(b *blockImport) {
+	root, block := b.pending.Root, &b.pending.Signed.Fulu.Message
+	p := &payloadImport{
+		block: b, signed: b.pending.Signed.Value(), slot: block.Slot, commitments: block.Body.BlobKZGCommitments,
+		request: block.NewPayloadRequest(versionedHashes(block.Body.BlobKZGCommitments)),
+	}
+	c.payloads[root] = p
+	c.noteData(root, p)
+	c.judge(root, p)
+	c.takeBlobs(root, p)
+}
+
+func versionedHashes(commitments []types.KZGCommitment) []types.VersionedHash {
+	hashes := make([]types.VersionedHash, len(commitments))
+	for i, commitment := range commitments {
+		hashes[i] = execution.VersionedHash(commitment)
+	}
+	return hashes
+}
+
+// takeBlobs is takeColumns for a block of Fulu, for which the execution client has whole blobs.
+func (c *Chain) takeBlobs(root types.Root, p *payloadImport) {
+	missing := c.lacks(p.slot, root)
+	if len(p.commitments) == 0 || len(missing) == 0 || p.slot+1 < c.CurrentSlot() {
+		return
+	}
+	block := p.block.pending.Signed.Fulu
+	c.group.Go(func() {
+		sidecars, err := c.columnsFromBlobs(block, root, p.request.VersionedHashes, missing)
+		if err != nil {
+			logger.Warn(logger.Chain, "ask the execution client for the blobs of block %x: %v", root, err)
+			return
+		}
+		for _, sidecar := range sidecars {
+			if err := c.Submit(c.ctx, sidecar); err != nil && !errors.Is(err, validate.ErrSeen) {
+				logger.Warn(logger.Chain, "column %d of block %x from the execution client: %v", sidecar.Index, root, err)
+			}
+		}
+	})
+}
+
+func (c *Chain) columnsFromBlobs(block *fulu.SignedBeaconBlock, root types.Root, hashes []types.VersionedHash, wanted []types.ColumnIndex) (
+	[]*fulu.DataColumnSidecar, error) {
+	blobs, proofs, err := c.Engine.GetBlobs(c.ctx, hashes)
+	if err != nil || len(blobs) == 0 {
+		return nil, err
+	}
+	all, err := da.Sidecars(block.Message.Slot, root, blobs, proofs)
+	if err != nil {
+		return nil, err
+	}
+	var columns []*izar.DataColumnSidecar
+	for _, index := range wanted {
+		columns = append(columns, all[index])
+	}
+	return da.ToFulu(c.Config, block, columns)
 }
 
 func (c *Chain) addBlock(pending *importer.PendingBlock, err error, done []func(error)) {
@@ -228,13 +312,14 @@ func (c *Chain) addBlock(pending *importer.PendingBlock, err error, done []func(
 		c.Telemetry.Reached(pending.Signed.Value(), pending.Root, telemetry.Import)
 		block, bid := pending.Signed.Header(), pending.Signed.Bid()
 		c.seen(block.ProposerIndex, block.Slot)
-		c.events.send(BlockEvent{block.Slot, pending.Root, *bid, c.view.Load().optimistic})
+		c.events.send(BlockEvent{block.Slot, pending.Root, bid, c.view.Load().optimistic})
 		c.updateHead()
-		var blobs []types.VersionedHash
-		for _, commitment := range bid.BlobKZGCommitments {
-			blobs = append(blobs, execution.VersionedHash(commitment))
+		if bid != nil {
+			c.takeColumns(block.Slot, pending.Root, versionedHashes(bid.BlobKZGCommitments))
+		} else if held := c.columns.Held(pending.Root); len(held) > 0 {
+			// These came before the block.
+			c.storeColumns(held)
 		}
-		c.takeColumns(block.Slot, pending.Root, blobs)
 	} else {
 		c.Telemetry.Failed(pending.Signed.Value(), pending.Root, telemetry.Import, c.Importer.Invalid(pending.Root))
 	}
@@ -263,9 +348,15 @@ func (c *Chain) after(wait time.Duration, f func()) {
 
 // payloadImport is a payload that waits for the execution client's judgement or for its blob data.
 type payloadImport struct {
-	signed  *versioned.Envelope
-	request *izar.NewPayloadRequest
-	status  *execution.PayloadStatus
+	// envelope is what brought the payload, or nil if it is in block, which is of Fulu.
+	envelope *versioned.Envelope
+	block    *blockImport
+	// signed is the message that has it.
+	signed      any
+	slot        types.Slot
+	commitments []types.KZGCommitment
+	request     *izar.NewPayloadRequest
+	status      *execution.PayloadStatus
 	// failed is set if the execution client gave no answer.
 	failed     bool
 	recovering bool
@@ -289,7 +380,15 @@ func (c *Chain) importPayload(signed *versioned.Envelope, done func(error)) {
 		done(err)
 		return
 	}
-	p := &payloadImport{signed: signed, request: request, done: []func(error){done}}
+	s, err := c.Importer.State(root)
+	if err != nil {
+		done(err)
+		return
+	}
+	p := &payloadImport{
+		envelope: signed, signed: signed.Value(), slot: signed.Slot(), commitments: s.LatestBid().BlobKZGCommitments,
+		request: request, done: []func(error){done},
+	}
 	c.payloads[root] = p
 	c.noteData(root, p)
 	store := c.Importer.ForkChoice()
@@ -331,12 +430,14 @@ func (c *Chain) judge(root types.Root, p *payloadImport) {
 	p.failed = false
 	c.engine.add(func() func() {
 		var status execution.PayloadStatus
-		hash, err := execution.BlockHash(c.Config, p.signed.Message())
-		if err == nil && hash != p.signed.Message().Payload.BlockHash {
+		hash, err := execution.BlockHash(c.Config, &izar.ExecutionPayloadEnvelope{
+			Payload: p.request.ExecutionPayload, ExecutionRequests: p.request.ExecutionRequests, ParentBeaconBlockRoot: p.request.ParentBeaconBlockRoot,
+		})
+		if err == nil && hash != p.request.ExecutionPayload.BlockHash {
 			status = execution.PayloadStatus{Validity: execution.Invalid, Reason: fmt.Sprintf("its hash is %x", hash)}
 		} else if err == nil {
 			status, err = c.Engine.NewPayload(c.ctx, p.request)
-			c.Telemetry.Executed(p.signed, status.Status, err)
+			c.Telemetry.Executed(p.signed, root, status.Status, err)
 		}
 		return func() {
 			if err != nil {
@@ -353,6 +454,11 @@ func (c *Chain) judge(root types.Root, p *payloadImport) {
 // finishPayload imports a payload that has all it needs.
 func (c *Chain) finishPayload(root types.Root) {
 	p := c.payloads[root]
+	if p != nil && p.block != nil && p.block.applied && p.block.err != nil {
+		// The rest does not matter to a block that is refused.
+		c.finishBlockOfFulu(root, p)
+		return
+	}
 	if p == nil || p.status == nil {
 		return
 	}
@@ -360,12 +466,18 @@ func (c *Chain) finishPayload(root types.Root) {
 		c.recover(root, p)
 		return
 	}
-	err := c.Importer.OnPayloadStatus(p.signed, *p.status)
+	if p.block != nil {
+		if p.block.applied {
+			c.finishBlockOfFulu(root, p)
+		}
+		return
+	}
+	err := c.Importer.OnPayloadStatus(p.envelope, *p.status)
 	if err != nil {
-		c.Telemetry.Failed(p.signed.Value(), root, telemetry.Import, p.status.Validity == execution.Invalid)
+		c.Telemetry.Failed(p.signed, root, telemetry.Import, p.status.Validity == execution.Invalid)
 	} else {
-		c.Telemetry.Reached(p.signed.Value(), root, telemetry.Import)
-		envelope := p.signed.Message()
+		c.Telemetry.Reached(p.signed, root, telemetry.Import)
+		envelope := p.envelope.Message()
 		payload := &envelope.Payload
 		c.events.send(PayloadEvent{
 			types.Slot(payload.SlotNumber), root, envelope.BuilderIndex, payload.BlockHash, p.status.Validity != execution.Valid,
@@ -378,8 +490,23 @@ func (c *Chain) finishPayload(root types.Root) {
 	}
 }
 
+// finishBlockOfFulu imports a block that has its payload in it.
+func (c *Chain) finishBlockOfFulu(root types.Root, p *payloadImport) {
+	delete(c.payloads, root)
+	delete(c.blocks, root)
+	if p.status != nil {
+		p.block.pending.Payload = *p.status
+	}
+	c.addBlock(p.block.pending, p.block.err, p.block.done)
+}
+
 func (c *Chain) endPayload(root types.Root, err error) {
 	p := c.payloads[root]
+	if p.block != nil {
+		p.block.applied, p.block.err = true, err
+		c.finishBlockOfFulu(root, p)
+		return
+	}
 	delete(c.payloads, root)
 	for _, f := range p.done {
 		f(err)
@@ -390,19 +517,19 @@ func (c *Chain) endPayload(root types.Root, err error) {
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-is_data_available
 func (c *Chain) missingColumns(root types.Root, p *payloadImport) []types.ColumnIndex {
-	if len(p.request.VersionedHashes) == 0 || c.ColumnsExpired(p.signed.Slot()) {
+	if len(p.commitments) == 0 || c.ColumnsExpired(p.slot) {
 		return nil
 	}
-	return c.lacks(p.signed.Slot(), root)
+	return c.lacks(p.slot, root)
 }
 
 // noteData records when the blob data of a payload is found to be here.
 func (c *Chain) noteData(root types.Root, p *payloadImport) {
-	if p.available || c.ColumnsExpired(p.signed.Slot()) || len(c.missingColumns(root, p)) > 0 {
+	if p.available || c.ColumnsExpired(p.slot) || len(c.missingColumns(root, p)) > 0 {
 		return
 	}
 	p.available = true
-	c.Telemetry.Reached(p.signed.Value(), root, telemetry.DataAvailability)
+	c.Telemetry.Reached(p.signed, root, telemetry.DataAvailability)
 }
 
 // recover computes the columns that a payload lacks from the others, if there are enough.
@@ -424,7 +551,7 @@ func (c *Chain) recover(root types.Root, p *payloadImport) {
 	})
 }
 
-// addColumns takes verified columns of one imported block.
+// addColumns takes verified columns of one block, which has to be imported unless it is of Fulu.
 func (c *Chain) addColumns(sidecars ...*izar.DataColumnSidecar) {
 	fresh := sidecars[:0:0]
 	for _, sidecar := range sidecars {
@@ -435,14 +562,21 @@ func (c *Chain) addColumns(sidecars ...*izar.DataColumnSidecar) {
 	if len(fresh) == 0 {
 		return
 	}
-	if err := c.Store.PutColumns(fresh); err != nil {
-		logger.Error(logger.Chain, "store columns of block %x: %v", fresh[0].BeaconBlockRoot, err)
-	}
 	root := fresh[0].BeaconBlockRoot
+	// Those of a block that is yet to be imported are stored then.
+	if c.Importer.ForkChoice().Contains(root) {
+		c.storeColumns(fresh)
+	}
 	if p := c.payloads[root]; p != nil {
 		c.noteData(root, p)
 	}
 	c.finishPayload(root)
+}
+
+func (c *Chain) storeColumns(sidecars []*izar.DataColumnSidecar) {
+	if err := c.Store.PutColumns(sidecars); err != nil {
+		logger.Error(logger.Chain, "store columns of block %x: %v", sidecars[0].BeaconBlockRoot, err)
+	}
 }
 
 // wait has the chain's goroutine start something, and returns the error that it is done with.
@@ -537,11 +671,7 @@ func (c *Chain) WaitingFor(ctx context.Context) (waiting map[types.Root]Lacking,
 			if len(missing) == 0 {
 				continue
 			}
-			var s *versioned.State
-			if s, err = c.Importer.State(root); err != nil {
-				return
-			}
-			waiting[root] = Lacking{s.Slot(), s.LatestBid().BlobKZGCommitments, missing}
+			waiting[root] = Lacking{p.slot, p.commitments, missing}
 		}
 	})
 	return waiting, errors.Join(doErr, err)

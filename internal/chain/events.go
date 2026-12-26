@@ -35,9 +35,10 @@ type (
 	}
 	// BlockEvent is of an imported block.
 	BlockEvent struct {
-		Slot       types.Slot
-		Root       types.Root
-		Bid        izar.ExecutionPayloadBid
+		Slot types.Slot
+		Root types.Root
+		// Bid is nil for a block of Fulu.
+		Bid        *izar.ExecutionPayloadBid
 		Optimistic bool
 	}
 	// PayloadEvent is of an imported payload, whose blobs are available.

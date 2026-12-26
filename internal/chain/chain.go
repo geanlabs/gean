@@ -37,6 +37,7 @@ type Engine interface {
 		execution.PayloadStatus, *execution.PayloadID, error)
 	GetPayload(context.Context, execution.PayloadID) (*execution.BuiltPayload, error)
 	GetColumns(context.Context, []types.VersionedHash, []types.ColumnIndex) ([]*izar.DataColumnSidecar, error)
+	GetBlobs(context.Context, []types.VersionedHash) (blobs [][]byte, proofs []types.KZGProof, err error)
 }
 
 // Options is what a chain is made of.
@@ -250,7 +251,8 @@ func (c *Chain) onSlot() uint64 {
 	}
 	for root, p := range c.payloads {
 		switch {
-		case !store.Contains(root):
+		case p.block == nil && !store.Contains(root),
+			p.block != nil && p.block.applied && p.slot <= transition.ComputeStartSlotAtEpoch(c.Config, store.Finalized().Epoch):
 			c.endPayload(root, errors.New("another chain was finalized"))
 		case p.failed:
 			// The execution client may have been away.
@@ -300,7 +302,7 @@ func (c *Chain) confirm() {
 	slot := store.CurrentSlot()
 	head, _ := store.Slot(store.Head().Root)
 	if rule.RanIn(slot) || head+types.Slot(c.Config.SlotsPerEpoch) < slot ||
-		c.nowMs() >= store.SlotStartMs(slot)+store.DueMs(c.Config.AttestationDueBPSGloas) {
+		c.nowMs() >= store.SlotStartMs(slot)+store.AttestationDueMs(slot) {
 		return
 	}
 	if err := rule.Run(); err != nil {
@@ -345,7 +347,8 @@ func (c *Chain) forkchoiceState(head types.Hash32) execution.ForkchoiceState {
 	// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fast-confirmation.md#modified-get_safe_execution_block_hash
 	safe, _ := store.ExecutionHash(forkchoice.Node{Root: c.Importer.FastConfirmation().Safe(), Status: forkchoice.Empty})
 	finalized, _ := store.ExecutionHash(forkchoice.Node{Root: store.Finalized().Root, Status: forkchoice.Empty})
-	return execution.ForkchoiceState{Head: head, Safe: safe, Finalized: finalized}
+	slot, _ := store.Slot(store.Head().Root)
+	return execution.ForkchoiceState{Head: head, Safe: safe, Finalized: finalized, Slot: slot}
 }
 
 // sampling returns the sampled columns as a bitmap.

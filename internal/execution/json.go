@@ -127,6 +127,16 @@ type payloadJSON struct {
 	SlotNumber      *quantity         `json:"slotNumber"`
 }
 
+// payloadV3JSON is ExecutionPayloadV3, which is the same without the last two fields.
+//
+// https://github.com/ethereum/execution-apis/blob/main/src/engine/cancun.md#executionpayloadv3
+type payloadV3JSON struct {
+	*payloadJSON
+	// These hide the fields of that name.
+	BlockAccessList *struct{} `json:"blockAccessList,omitempty"`
+	SlotNumber      *struct{} `json:"slotNumber,omitempty"`
+}
+
 type withdrawalJSON struct {
 	Index          quantity `json:"index"`
 	ValidatorIndex quantity `json:"validatorIndex"`

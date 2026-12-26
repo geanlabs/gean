@@ -95,6 +95,11 @@ func (*Engine) GetColumns(context.Context, []types.VersionedHash, []types.Column
 	return nil, nil
 }
 
+// GetBlobs is engine_getBlobs of Fulu.
+func (*Engine) GetBlobs(context.Context, []types.VersionedHash) (blobs [][]byte, proofs []types.KZGProof, err error) {
+	return nil, nil, nil
+}
+
 // GetPayload is engine_getPayload.
 func (e *Engine) GetPayload(_ context.Context, id execution.PayloadID) (*execution.BuiltPayload, error) {
 	e.mu.Lock()

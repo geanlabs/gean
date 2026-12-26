@@ -12,6 +12,7 @@ import (
 	"github.com/geanlabs/gean/internal/core/logger"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/fulu"
 	"github.com/geanlabs/gean/internal/types/gloas"
 	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
@@ -126,10 +127,11 @@ func (a *api) eventMessages(event any) (map[string]any, error) {
 			"epoch": decimal(transition.ComputeEpochAtSlot(a.config, e.Slot)), "execution_optimistic": e.Optimistic,
 		}}, err
 	case chain.BlockEvent:
-		return map[string]any{"block": map[string]any{
-			"slot": decimal(e.Slot), "block": hexString(e.Root[:]), "execution_optimistic": e.Optimistic,
-			"builder_index": decimal(e.Bid.BuilderIndex), "block_hash": hexString(e.Bid.BlockHash[:]),
-		}}, nil
+		block := map[string]any{"slot": decimal(e.Slot), "block": hexString(e.Root[:]), "execution_optimistic": e.Optimistic}
+		if e.Bid != nil {
+			block["builder_index"], block["block_hash"] = decimal(e.Bid.BuilderIndex), hexString(e.Bid.BlockHash[:])
+		}
+		return map[string]any{"block": block}, nil
 	case chain.PayloadEvent:
 		return map[string]any{
 			"execution_payload": map[string]any{
@@ -138,7 +140,7 @@ func (a *api) eventMessages(event any) (map[string]any, error) {
 			},
 			"execution_payload_available": map[string]any{"slot": decimal(e.Slot), "block_root": hexString(e.Root[:])},
 		}, nil
-	case *gloas.SignedBeaconBlock, *heze.SignedBeaconBlock, *izar.SignedBeaconBlock:
+	case *fulu.SignedBeaconBlock, *gloas.SignedBeaconBlock, *heze.SignedBeaconBlock, *izar.SignedBeaconBlock:
 		block := versioned.BlockOf(e)
 		root, err := a.config.SSZ().HashTreeRoot(block.Message())
 		return map[string]any{"block_gossip": map[string]any{"slot": decimal(block.Slot()), "block": hexString(root[:])}}, err
@@ -149,6 +151,12 @@ func (a *api) eventMessages(event any) (map[string]any, error) {
 			"slot": decimal(envelope.Slot()), "builder_index": decimal(m.BuilderIndex),
 			"block_hash": hexString(m.Payload.BlockHash[:]), "block_root": hexString(m.BeaconBlockRoot[:]),
 		}}, nil
+	case *fulu.DataColumnSidecar:
+		header := &e.SignedBlockHeader.Message
+		root, err := a.config.SSZ().HashTreeRoot(header)
+		return map[string]any{"data_column_sidecar": map[string]any{
+			"block_root": hexString(root[:]), "index": decimal(e.Index), "slot": decimal(header.Slot),
+		}}, err
 	case *izar.DataColumnSidecar:
 		return map[string]any{"data_column_sidecar": map[string]any{
 			"block_root": hexString(e.BeaconBlockRoot[:]), "index": decimal(e.Index), "slot": decimal(e.Slot),
