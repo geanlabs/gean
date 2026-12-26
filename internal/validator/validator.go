@@ -557,7 +557,7 @@ func (c *client) follow(ctx context.Context) {
 
 // await waits for an event of a slot, until due. It returns whether the event came.
 func (c *client) await(ctx context.Context, topic string, slot types.Slot, due time.Time) bool {
-	timer := c.Clock.NewTimer(due.Sub(c.Clock.Now()))
+	timer := c.Clock.TimerAt(due)
 	defer timer.Stop()
 	for {
 		c.mu.Lock()

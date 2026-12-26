@@ -52,6 +52,7 @@ func (c fastClock) Now() time.Time { return c.start.Add(time.Since(c.began) * c.
 func (c fastClock) NewTimer(d time.Duration) clock.Timer {
 	return c.Real.NewTimer(d / c.speed)
 }
+func (c fastClock) TimerAt(t time.Time) clock.Timer { return c.NewTimer(t.Sub(c.Now())) }
 
 // startNode returns the node of a chain that verifies signatures, and its API. Run has to be called.
 func startNode(ctx context.Context, t *testing.T, c *types.Config, block *versioned.Block, state *versioned.State, engine *testchain.Engine,

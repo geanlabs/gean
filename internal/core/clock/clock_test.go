@@ -90,6 +90,22 @@ func TestFakeSetFiresDueTimers(t *testing.T) {
 	}
 }
 
+func TestFakeTimerAt(t *testing.T) {
+	f := NewFake(start)
+	timer := f.TimerAt(start.Add(10 * time.Second))
+	f.Set(start.Add(9 * time.Second))
+	if fired(timer) {
+		t.Fatal("the timer fired early")
+	}
+	f.Set(start.Add(10 * time.Second))
+	if !fired(timer) {
+		t.Fatal("the timer did not fire at its time")
+	}
+	if !fired(f.TimerAt(start)) {
+		t.Fatal("a timer of a time that is over did not fire")
+	}
+}
+
 func TestRealClockMatchesSystemTime(t *testing.T) {
 	before := time.Now()
 	got := Real{}.Now()
