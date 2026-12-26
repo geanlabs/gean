@@ -3,45 +3,27 @@ package p2p
 import (
 	"context"
 	"encoding/binary"
-	"errors"
 	"fmt"
-	"io"
 	"iter"
 	"sync"
 	"sync/atomic"
-	"time"
 
-	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
-	"golang.org/x/time/rate"
 
 	"github.com/geanlabs/gean/internal/core/logger"
+	"github.com/geanlabs/gean/internal/core/p2p/exchange"
 	"github.com/geanlabs/gean/internal/core/p2p/host"
-	"github.com/geanlabs/gean/internal/core/p2p/reqresp"
 	"github.com/geanlabs/gean/internal/da"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
 )
 
-const (
-	// maxAnswerSize ends an answer once it has sent this many bytes. A full one could take over a
-	// gigabyte, and a peer that gives up on it halfway has nothing; one that gets less asks again.
-	maxAnswerSize = 16 << 20
-	// serveRate and serveBurst bound the bytes a second that one peer is sent. The burst has to fit the
-	// largest chunk.
-	serveRate  = 8 << 20
-	serveBurst = 2 * maxAnswerSize
-	// requestCost is what a request counts as on top of its answer, for the work of one that finds
-	// nothing.
-	requestCost = 1 << 10
-	// maxWaitingInbound is how many of a peer's requests of a protocol wait before more are refused. An
-	// honest one may be a request ahead of us, when it has read an answer that we are still closing.
-	maxWaitingInbound = 4
+var (
+	// ErrUnavailable is of a request for slots that the node does not have, though the network expects nodes to.
+	ErrUnavailable = exchange.ErrUnavailable
+	// ErrBadResponse is of a response that breaks the protocol, which is the peer's fault.
+	ErrBadResponse = exchange.ErrBadResponse
 )
-
-// ErrUnavailable is of a request for slots that the node does not have, though the network expects
-// nodes to.
-var ErrUnavailable = errors.New("resource unavailable")
 
 // Object is an encoded block, envelope or column of a slot.
 type Object struct {
@@ -85,11 +67,10 @@ type Service struct {
 	// forks has the fork of each fork digest that the config leads to.
 	forks map[types.ForkDigest]types.Fork
 
-	inbound, outbound *gate
+	exchange *exchange.Exchange
 
-	mu       sync.Mutex
-	limiters map[peer.ID]*rate.Limiter
-	remotes  map[peer.ID]*remote
+	mu      sync.Mutex
+	remotes map[peer.ID]*remote
 
 	timing timing
 }
@@ -99,8 +80,7 @@ type Service struct {
 func New(ctx context.Context, c *types.Config, h *host.Host, genesisRoot types.Root, node Node) *Service {
 	s := &Service{
 		config: c, host: h, genesisRoot: genesisRoot, node: node,
-		inbound: newGate(maxWaitingInbound), outbound: newGate(maxWaitingOutbound),
-		limiters: map[peer.ID]*rate.Limiter{}, remotes: map[peer.ID]*remote{}, timing: defaultTiming(c),
+		exchange: exchange.New(h), remotes: map[peer.ID]*remote{}, timing: defaultTiming(c),
 		forks: map[types.ForkDigest]types.Fork{},
 	}
 	for epoch := types.Epoch(0); epoch != types.FarFutureEpoch; epoch = c.NextForkEpoch(epoch) {
@@ -120,125 +100,28 @@ func New(ctx context.Context, c *types.Config, h *host.Host, genesisRoot types.R
 		&columnsByRange:     s.answerColumnsByRange,
 		&columnsByRoot:      s.answerColumnsByRoot,
 	} {
-		h.HandleStream(p.id(), func(stream network.Stream) {
-			if err := s.serve(ctx, stream, p, answer); err != nil {
-				logger.Warn(logger.Network, "%s request of %s: %v", p.name, stream.Conn().RemotePeer(), err)
-				_ = stream.Reset()
-			}
+		s.exchange.Handle(ctx, p.wire(c), func(id peer.ID, request []byte) exchange.Answer {
+			return s.chunks(p, answer(id, request))
 		})
 	}
 	h.SetPeerHandler(s.keep)
 	return s
 }
 
-// requestError is a request that the peer got wrong.
-type requestError string
-
-func (e requestError) Error() string { return string(e) }
-
-func (s *Service) serve(ctx context.Context, stream network.Stream, p *protocol, answer func(peer.ID, []byte) Objects) error {
-	id := stream.Conn().RemotePeer()
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	if err := s.inbound.enter(ctx, id, p); err != nil {
-		return err
-	}
-	defer s.inbound.leave(id, p)
-
-	limiter := s.limiter(id)
-	if err := limiter.WaitN(ctx, requestCost); err != nil {
-		return err
-	}
-	request, err := s.readRequest(stream, p)
-	if err != nil {
-		if reqresp.IsStreamTimeout(err) {
-			return err
-		}
-		reqresp.WriteResponse(stream, p.name, reqresp.RespInvalidRequest, nil, []byte("malformed request"))
-		return nil
-	}
-
-	sent := 0
-	for object, err := range answer(id, request) {
-		if err != nil {
-			code, message := errorResponse(err)
-			if code == reqresp.RespServerError {
-				logger.Error(logger.Network, "%s request of %s: %v", p.name, id, err)
+// chunks returns how objects are sent, with the fork digest of each if the protocol has that.
+func (s *Service) chunks(p *protocol, objects Objects) exchange.Answer {
+	return func(yield func(exchange.Chunk, error) bool) {
+		for object, err := range objects {
+			chunk := exchange.Chunk{Payload: object.SSZ}
+			if p.context && err == nil {
+				digest := s.forkDigest(object.Slot)
+				chunk.Context = digest[:]
 			}
-			reqresp.WriteResponse(stream, p.name, code, nil, []byte(message))
-			return nil
-		}
-		// The spec has a rate limit hold chunks back rather than refuse them.
-		if err := limiter.WaitN(ctx, len(object.SSZ)); err != nil {
-			return err
-		}
-		var digest []byte
-		if p.context {
-			d := s.forkDigest(object.Slot)
-			digest = d[:]
-		}
-		if !reqresp.WriteResponse(stream, p.name, reqresp.RespSuccess, digest, object.SSZ) {
-			_ = stream.Reset()
-			return nil
-		}
-		if sent += len(object.SSZ); sent >= maxAnswerSize {
-			return nil
+			if !yield(chunk, err) {
+				return
+			}
 		}
 	}
-	return nil
-}
-
-func errorResponse(err error) (byte, string) {
-	var invalid requestError
-	switch {
-	case errors.As(err, &invalid):
-		return reqresp.RespInvalidRequest, string(invalid)
-	case errors.Is(err, ErrUnavailable):
-		return reqresp.RespResourceUnavailable, ErrUnavailable.Error()
-	default:
-		return reqresp.RespServerError, "internal error"
-	}
-}
-
-// readRequest reads the request of a stream, which has one deadline for all of it. A protocol without
-// a request may send nothing, or an empty payload.
-func (s *Service) readRequest(stream network.Stream, p *protocol) ([]byte, error) {
-	size := p.requestSize(s.config)
-	// The most that size bytes take encoded, and one more to tell a request that is over it.
-	limit := size + size/6 + 64
-	reqresp.ArmReadDeadline(stream)
-	encoded, err := io.ReadAll(io.LimitReader(stream, limit+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(encoded)) > limit {
-		return nil, fmt.Errorf("request is over %d bytes", limit)
-	}
-	if size == 0 && len(encoded) == 0 {
-		return nil, nil
-	}
-	request, err := reqresp.DecodePayload(encoded)
-	if err == nil && int64(len(request)) > size {
-		err = fmt.Errorf("request has %d bytes, more than %d", len(request), size)
-	}
-	return request, err
-}
-
-// limiter returns a peer's limiter. A full one holds nothing against its peer, so those make room.
-func (s *Service) limiter(id peer.ID) *rate.Limiter {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if l := s.limiters[id]; l != nil {
-		return l
-	}
-	for other, l := range s.limiters {
-		if l.TokensAt(time.Now()) >= serveBurst {
-			delete(s.limiters, other)
-		}
-	}
-	l := rate.NewLimiter(serveRate, serveBurst)
-	s.limiters[id] = l
-	return l
 }
 
 func (s *Service) forkDigest(slot types.Slot) types.ForkDigest {
@@ -250,7 +133,7 @@ func one(value []byte, err error) Objects {
 }
 
 func fail(format string, args ...any) Objects {
-	return one(nil, requestError(fmt.Sprintf(format, args...)))
+	return one(nil, exchange.InvalidRequest(fmt.Sprintf(format, args...)))
 }
 
 func (s *Service) answerStatus(id peer.ID, request []byte) Objects {
@@ -378,7 +261,7 @@ func (s *Service) answerColumnsByRoot(_ peer.ID, request []byte) Objects {
 // over and over.
 func decodeRoots(request []byte) ([]types.Root, error) {
 	if len(request)%32 != 0 {
-		return nil, requestError("malformed roots")
+		return nil, exchange.InvalidRequest("malformed roots")
 	}
 	seen := map[types.Root]bool{}
 	var roots []types.Root
@@ -396,7 +279,7 @@ func distinctColumns(columns []types.ColumnIndex) ([]types.ColumnIndex, error) {
 	var asked [da.NumberOfColumns]bool
 	for _, column := range columns {
 		if column >= da.NumberOfColumns {
-			return nil, requestError(fmt.Sprintf("no column %d", column))
+			return nil, exchange.InvalidRequest(fmt.Sprintf("no column %d", column))
 		}
 		asked[column] = true
 	}

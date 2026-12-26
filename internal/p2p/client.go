@@ -1,123 +1,30 @@
 package p2p
 
 import (
-	"bufio"
 	"context"
 	"encoding/binary"
 	"errors"
-	"fmt"
-	"io"
 	"slices"
-	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
 	libp2pprotocol "github.com/libp2p/go-libp2p/core/protocol"
 	"github.com/multiformats/go-multistream"
 
-	"github.com/geanlabs/gean/internal/core/p2p/reqresp"
+	"github.com/geanlabs/gean/internal/core/p2p/exchange"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/izar"
 	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
-const (
-	// maxReadSize ends the reading of an answer. It is over what gean sends, as others may send more, and
-	// keeps a peer from filling the memory with chunks that are each allowed.
-	maxReadSize = 4 * maxAnswerSize
-	// maxWaitingOutbound is how many requests of a protocol wait for a peer.
-	maxWaitingOutbound = 64
-)
-
-// ErrBadResponse is of a response that breaks the protocol, which is the peer's fault.
-var ErrBadResponse = errors.New("bad response")
-
-func bad(format string, args ...any) error {
-	return fmt.Errorf("%w: %s", ErrBadResponse, fmt.Sprintf(format, args...))
-}
-
-// ResponseError is an error that a peer answered with.
-type ResponseError struct {
-	Code    byte
-	Message string
-}
-
-func (e *ResponseError) Error() string { return fmt.Sprintf("peer answered %d: %q", e.Code, e.Message) }
-
 // request sends a request and gives accept the fork digest and payload of each chunk of the answer, of
 // which there may be maxChunks.
 func (s *Service) request(ctx context.Context, id peer.ID, p *protocol, request []byte, maxChunks uint64,
-	accept func(digest types.ForkDigest, payload []byte) error) (err error) {
-	if err := s.outbound.enter(ctx, id, p); err != nil {
-		return err
-	}
-	defer s.outbound.leave(id, p)
-
-	open, cancel := context.WithTimeout(ctx, reqresp.Timeout)
-	defer cancel()
-	stream, err := s.host.NewStream(open, id, p.id())
-	if err != nil {
-		return err
-	}
-	// A peer may count a reset against us, so one is only for an answer cut short by an error.
-	defer func() {
-		if err != nil {
-			_ = stream.Reset()
-		} else {
-			_ = stream.Close()
-		}
-	}()
-	defer context.AfterFunc(ctx, func() { _ = stream.Reset() })()
-
-	if p.requestSize(s.config) == 0 {
-		err = stream.CloseWrite()
-	} else {
-		err = reqresp.WriteRequest(stream, p.name, request)
-	}
-	if err != nil {
-		return err
-	}
-
-	var digest types.ForkDigest
-	var chunkContext []byte
-	if p.context {
-		chunkContext = digest[:]
-	}
-	reader := bufio.NewReader(stream)
-	deadline := time.Now().Add(s.timing.answer)
-	for chunks, size := uint64(0), 0; chunks < maxChunks && size < maxReadSize; chunks++ {
-		if err := stream.SetReadDeadline(deadline); err != nil {
-			return err
-		}
-		if _, err := reader.Peek(1); err == io.EOF {
-			return nil
-		}
-		code, payload, err := reqresp.ReadChunk(reader, p.name, chunkContext, reqresp.MaxPayloadSize)
-		if err != nil {
-			return err
-		}
-		if code != reqresp.RespSuccess {
-			return &ResponseError{Code: code, Message: string(payload)}
-		}
-		if err := accept(digest, payload); err != nil {
-			return err
-		}
-		size += len(payload)
-		deadline = deadline.Add(time.Duration(len(payload)) * time.Second / time.Duration(s.timing.answerRate))
-	}
-	return nil
-}
-
-// requestOne sends a request that is answered with one chunk.
-func (s *Service) requestOne(ctx context.Context, id peer.ID, p *protocol, request []byte) ([]byte, error) {
-	var response []byte
-	err := s.request(ctx, id, p, request, 1, func(_ types.ForkDigest, payload []byte) error {
-		response = payload
-		return nil
+	accept func(digest types.ForkDigest, payload []byte) error) error {
+	return s.exchange.Request(ctx, id, p.wire(s.config), request, maxChunks, func(chunk exchange.Chunk) error {
+		var digest types.ForkDigest
+		copy(digest[:], chunk.Context)
+		return accept(digest, chunk.Payload)
 	})
-	if err == nil && response == nil {
-		err = bad("no chunk")
-	}
-	return response, err
 }
 
 // Status exchanges statuses with a peer.
@@ -127,20 +34,20 @@ func (s *Service) Status(ctx context.Context, id peer.ID) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	response, err := s.requestOne(ctx, id, &statusProtocol, request)
+	response, err := s.exchange.RequestOne(ctx, id, statusProtocol.wire(s.config), request)
 	if err != nil {
 		return Status{}, err
 	}
 	var theirs Status
 	if err := s.config.SSZ().UnmarshalSSZ(&theirs, response); err != nil {
-		return Status{}, bad("status: %v", err)
+		return Status{}, exchange.Bad("status: %v", err)
 	}
 	return theirs, nil
 }
 
 // MetaData asks for a peer's metadata.
 func (s *Service) MetaData(ctx context.Context, id peer.ID) (MetaData, error) {
-	response, err := s.requestOne(ctx, id, &metaDataProtocol, nil)
+	response, err := s.exchange.RequestOne(ctx, id, metaDataProtocol.wire(s.config), nil)
 	if errors.Is(err, multistream.ErrNotSupported[libp2pprotocol.ID]{}) {
 		return s.metaDataV3(ctx, id)
 	}
@@ -149,31 +56,31 @@ func (s *Service) MetaData(ctx context.Context, id peer.ID) (MetaData, error) {
 	}
 	var metaData MetaData
 	if err := s.config.SSZ().UnmarshalSSZ(&metaData, response); err != nil {
-		return MetaData{}, bad("metadata: %v", err)
+		return MetaData{}, exchange.Bad("metadata: %v", err)
 	}
 	return metaData, nil
 }
 
 func (s *Service) metaDataV3(ctx context.Context, id peer.ID) (MetaData, error) {
-	response, err := s.requestOne(ctx, id, &metaDataV3Protocol, nil)
+	response, err := s.exchange.RequestOne(ctx, id, metaDataV3Protocol.wire(s.config), nil)
 	if err != nil {
 		return MetaData{}, err
 	}
 	var metaData metaDataV3
 	if err := s.config.SSZ().UnmarshalSSZ(&metaData, response); err != nil {
-		return MetaData{}, bad("metadata: %v", err)
+		return MetaData{}, exchange.Bad("metadata: %v", err)
 	}
 	return MetaData{SeqNumber: metaData.SeqNumber, Attnets: metaData.Attnets, CustodyGroupCount: metaData.CustodyGroupCount}, nil
 }
 
 // Ping tells a peer our metadata's sequence number and returns the peer's.
 func (s *Service) Ping(ctx context.Context, id peer.ID) (uint64, error) {
-	response, err := s.requestOne(ctx, id, &pingProtocol, binary.LittleEndian.AppendUint64(nil, s.node.MetaData().SeqNumber))
+	response, err := s.exchange.RequestOne(ctx, id, pingProtocol.wire(s.config), binary.LittleEndian.AppendUint64(nil, s.node.MetaData().SeqNumber))
 	if err != nil {
 		return 0, err
 	}
 	if len(response) != 8 {
-		return 0, bad("ping has %d bytes", len(response))
+		return 0, exchange.Bad("ping has %d bytes", len(response))
 	}
 	return binary.LittleEndian.Uint64(response), nil
 }
@@ -187,7 +94,7 @@ func (s *Service) Goodbye(ctx context.Context, id peer.ID, reason GoodbyeReason)
 // checkDigest checks that a chunk's fork digest is that of its object's slot.
 func (s *Service) checkDigest(slot types.Slot, digest types.ForkDigest) error {
 	if want := s.forkDigest(slot); digest != want {
-		return bad("fork digest %x of slot %d, want %x", digest, slot, want)
+		return exchange.Bad("fork digest %x of slot %d, want %x", digest, slot, want)
 	}
 	return nil
 }
@@ -202,7 +109,7 @@ func (s *Service) blocks(ctx context.Context, id peer.ID, p *protocol, request [
 	err := s.request(ctx, id, p, request, count, func(digest types.ForkDigest, payload []byte) error {
 		block, err := versioned.UnmarshalBlock(s.config, s.forks[digest], payload)
 		if err != nil {
-			return bad("%v", err)
+			return exchange.Bad("%v", err)
 		}
 		if err := s.checkDigest(block.Slot(), digest); err != nil {
 			return err
@@ -219,7 +126,7 @@ func (s *Service) blocks(ctx context.Context, id peer.ID, p *protocol, request [
 // inRange checks that slot is one of the count slots from start, and after last if there was one.
 func inRange(slot, start types.Slot, count uint64, last *types.Slot) error {
 	if slot < start || uint64(slot-start) >= count || last != nil && slot <= *last {
-		return bad("slot %d is out of range or order", slot)
+		return exchange.Bad("slot %d is out of range or order", slot)
 	}
 	return nil
 }
@@ -253,7 +160,7 @@ func (s *Service) BlocksByHead(ctx context.Context, id peer.ID, root types.Root,
 			return err
 		}
 		if got != want {
-			return bad("block %x, want %x", got, want)
+			return exchange.Bad("block %x, want %x", got, want)
 		}
 		want = block.Header().ParentRoot
 		return nil
@@ -278,7 +185,7 @@ func (s *Service) envelopes(ctx context.Context, id peer.ID, p *protocol, reques
 	err := s.request(ctx, id, p, request, count, func(digest types.ForkDigest, payload []byte) error {
 		envelope, err := versioned.UnmarshalEnvelope(s.config, s.forks[digest], payload)
 		if err != nil {
-			return bad("%v", err)
+			return exchange.Bad("%v", err)
 		}
 		if err := s.checkDigest(envelope.Slot(), digest); err != nil {
 			return err
@@ -321,11 +228,11 @@ func (s *Service) columns(ctx context.Context, id peer.ID, p *protocol, request 
 	var columns []*izar.DataColumnSidecar
 	err := s.request(ctx, id, p, request, count, func(digest types.ForkDigest, payload []byte) error {
 		if fork := s.forks[digest]; fork < types.Gloas {
-			return bad("column of %s", fork)
+			return exchange.Bad("column of %s", fork)
 		}
 		column := new(izar.DataColumnSidecar)
 		if err := s.config.SSZ().UnmarshalSSZ(column, payload); err != nil {
-			return bad("%v", err)
+			return exchange.Bad("%v", err)
 		}
 		if err := s.checkDigest(column.Slot, digest); err != nil {
 			return err
@@ -347,7 +254,7 @@ func (s *Service) ColumnsByRange(ctx context.Context, id peer.ID, start types.Sl
 	}
 	return s.columns(ctx, id, &columnsByRange, request, count*uint64(len(wanted)), func(before []*izar.DataColumnSidecar, column *izar.DataColumnSidecar) error {
 		if !slices.Contains(wanted, column.Index) {
-			return bad("column %d was not asked for", column.Index)
+			return exchange.Bad("column %d was not asked for", column.Index)
 		}
 		var last *types.Slot
 		if len(before) > 0 {
@@ -355,7 +262,7 @@ func (s *Service) ColumnsByRange(ctx context.Context, id peer.ID, start types.Sl
 			if b := before[len(before)-1]; b.Slot != column.Slot {
 				last = &b.Slot
 			} else if b.Index >= column.Index || b.BeaconBlockRoot != column.BeaconBlockRoot {
-				return bad("column %d of slot %d is out of order", column.Index, column.Slot)
+				return exchange.Bad("column %d of slot %d is out of order", column.Index, column.Slot)
 			}
 		}
 		return inRange(column.Slot, start, count, last)
@@ -381,7 +288,7 @@ func (s *Service) ColumnsByRoot(ctx context.Context, id peer.ID, ids []izar.Data
 	return s.columns(ctx, id, &columnsByRoot, request, uint64(len(missing)), func(_ []*izar.DataColumnSidecar, column *izar.DataColumnSidecar) error {
 		k := key{column.BeaconBlockRoot, column.Index}
 		if !missing[k] {
-			return bad("column %d of block %x was not asked for, or came twice", column.Index, column.BeaconBlockRoot)
+			return exchange.Bad("column %d of block %x was not asked for, or came twice", column.Index, column.BeaconBlockRoot)
 		}
 		delete(missing, k)
 		return nil
@@ -409,7 +316,7 @@ func rootSet(roots []types.Root) rootsLeft {
 
 func (l rootsLeft) take(root types.Root) error {
 	if !l[root] {
-		return bad("block %x was not asked for, or came twice", root)
+		return exchange.Bad("block %x was not asked for, or came twice", root)
 	}
 	delete(l, root)
 	return nil

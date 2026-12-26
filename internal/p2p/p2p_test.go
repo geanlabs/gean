@@ -17,6 +17,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 
+	"github.com/geanlabs/gean/internal/core/p2p/exchange"
 	"github.com/geanlabs/gean/internal/core/p2p/host"
 	"github.com/geanlabs/gean/internal/core/p2p/memnet"
 	"github.com/geanlabs/gean/internal/core/p2p/reqresp"
@@ -357,7 +358,7 @@ func TestRequests(t *testing.T) {
 	})
 	sameObjects(t, c, "columns by root", columns, err, node.columns[1:3]...)
 
-	var refused *ResponseError
+	var refused *exchange.ResponseError
 	if _, err := client.BlocksByRange(ctx, id, 0, 5); !errors.As(err, &refused) || refused.Code != reqresp.RespResourceUnavailable {
 		t.Errorf("slots the peer does not have: %v, want resource unavailable", err)
 	}
@@ -471,11 +472,11 @@ func TestSlowAnswer(t *testing.T) {
 			node := newTestNode(t, config)
 			hosts := newHostsOn(t, config, nil)
 			client := New(t.Context(), config, hosts[0], genesisRoot, newTestNode(t, config))
-			client.timing.answer, client.timing.answerRate = time.Second, tt.rate
+			client.exchange.Patience, client.exchange.Rate = time.Second, tt.rate
 			node.override = func(yield func(Object, error) bool) {
 				for _, block := range node.blocks {
 					// Each block comes in time, but not all of them do.
-					time.Sleep(client.timing.answer / time.Duration(len(node.blocks)-1))
+					time.Sleep(client.exchange.Patience / time.Duration(len(node.blocks)-1))
 					if !yield(node.object(block.Slot(), block), nil) {
 						return
 					}
@@ -519,7 +520,7 @@ func TestInvalidRequests(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			err := client.request(t.Context(), h.PeerID(), tt.protocol, tt.request, 1, func(types.ForkDigest, []byte) error { return nil })
-			var refused *ResponseError
+			var refused *exchange.ResponseError
 			if !errors.As(err, &refused) || refused.Code != reqresp.RespInvalidRequest {
 				t.Errorf("err = %v, want an invalid request", err)
 			}
@@ -583,49 +584,6 @@ func TestAnswerSizeAndRate(t *testing.T) {
 	}
 }
 
-func TestGate(t *testing.T) {
-	g := newGate(1)
-	p := &protocol{name: "test"}
-	ctx, cancel := context.WithCancel(t.Context())
-	for range maxConcurrentRequests {
-		if err := g.enter(ctx, "a", p); err != nil {
-			t.Fatal(err)
-		}
-	}
-	waiting := make(chan error)
-	go func() { waiting <- g.enter(ctx, "a", p) }()
-	for {
-		g.mu.Lock()
-		users := g.lanes[laneKey{"a", "test"}].users
-		g.mu.Unlock()
-		if users == maxConcurrentRequests+1 {
-			break
-		}
-		time.Sleep(time.Millisecond)
-	}
-	if err := g.enter(ctx, "a", p); !errors.Is(err, errBusy) {
-		t.Errorf("one too many: %v, want %v", err, errBusy)
-	}
-	if err := g.enter(ctx, "b", p); err != nil {
-		t.Errorf("another peer: %v", err)
-	}
-	g.leave("a", p)
-	if err := <-waiting; err != nil {
-		t.Errorf("the one that waited: %v", err)
-	}
-	go func() { waiting <- g.enter(ctx, "a", p) }()
-	cancel()
-	if err := <-waiting; err != nil && !errors.Is(err, context.Canceled) {
-		t.Errorf("canceled: %v", err)
-	}
-	for _, id := range []peer.ID{"a", "a", "b"} {
-		g.leave(id, p)
-	}
-	if len(g.lanes) != 0 {
-		t.Errorf("%d lanes left", len(g.lanes))
-	}
-}
-
 // Some clients do not have the metadata of Izar yet, only the one with the sync subnets.
 func TestMetaDataBeforeIzar(t *testing.T) {
 	node := newTestNode(t, testConfig(t))
@@ -636,7 +594,7 @@ func TestMetaDataBeforeIzar(t *testing.T) {
 		4, 0, 0, 0, 0, 0, 0, 0, // the custody groups
 	}
 	client, h := connect(t, node)
-	if got, err := client.requestOne(t.Context(), h.PeerID(), &metaDataV3Protocol, nil); err != nil || !bytes.Equal(got, want) {
+	if got, err := client.exchange.RequestOne(t.Context(), h.PeerID(), metaDataV3Protocol.wire(client.config), nil); err != nil || !bytes.Equal(got, want) {
 		t.Errorf("answered %x, %v, want %x", got, err, want)
 	}
 
