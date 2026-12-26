@@ -9,13 +9,16 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"regexp"
+	"strings"
 	"testing"
 
+	"github.com/geanlabs/gean/internal/core/httpapi"
 	"github.com/geanlabs/gean/internal/core/storage"
 	"github.com/geanlabs/gean/internal/lean/api"
 	"github.com/geanlabs/gean/internal/lean/chain"
 	"github.com/geanlabs/gean/internal/lean/duties"
 	"github.com/geanlabs/gean/internal/lean/genesis"
+	"github.com/geanlabs/gean/internal/lean/node"
 	"github.com/geanlabs/gean/internal/lean/store"
 	"github.com/geanlabs/gean/internal/lean/transition"
 	"github.com/geanlabs/gean/internal/lean/types"
@@ -41,27 +44,40 @@ func runAPI(t *testing.T, raw json.RawMessage) {
 	if err := json.Unmarshal(raw, &test); err != nil {
 		t.Fatal(err)
 	}
-	switch test.Endpoint {
-	case "/metrics":
-		t.Skip("gean does not have all of these metrics yet")
-	case "/lean/v0/states/finalized":
-		t.Skip("the state has keys of the scheme before leanVM's")
+	if test.Endpoint == "/lean/v0/states/finalized" {
+		t.Skip(keysOfBefore)
 	}
 	// The keys are of that scheme in all of these tests, so blocks have other roots here.
-	network := &genesis.Config{GenesisTime: test.GenesisParams.GenesisTime, SlotMs: types.DefaultSlotMs}
-	for i := range test.GenesisParams.NumValidators {
-		network.Validators = append(network.Validators, types.Validator{Index: types.ValidatorIndex(i)})
-	}
+	network := networkOf(test.GenesisParams.NumValidators, test.GenesisParams.GenesisTime)
 	c, err := chain.Open(network, store.New(storage.NewInMemoryBackend()), stateAt(t, network, test.GenesisParams.AnchorSlot))
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := api.Handler(api.Options{Chain: c, Network: network, Duties: duties.New(duties.Options{}, test.InitialIsAggregator)})
+	d := duties.New(duties.Options{}, test.InitialIsAggregator)
+	handler := api.Handler(api.Options{Chain: c, Network: network, Duties: d})
+	if test.Endpoint == "/metrics" {
+		handler = httpapi.MetricsHandler(node.Registry(c, d, 0, func() int { return 0 }))
+	}
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, httptest.NewRequest(test.Method, test.Endpoint, bytes.NewReader(test.RequestBody)))
 	content, _, err := mime.ParseMediaType(w.Header().Get("Content-Type"))
-	if err != nil || w.Code != test.ExpectedStatusCode || content != test.ExpectedContentType {
+	wantContent, _, _ := mime.ParseMediaType(test.ExpectedContentType)
+	if err != nil || w.Code != test.ExpectedStatusCode || content != wantContent {
 		t.Fatalf("status %d, %s, want %d, %s: %v", w.Code, content, test.ExpectedStatusCode, test.ExpectedContentType, err)
+	}
+	if test.Endpoint == "/metrics" {
+		var want struct {
+			Names []string `json:"required_metric_names"`
+		}
+		if err := json.Unmarshal(test.ExpectedBody, &want); err != nil || len(want.Names) == 0 {
+			t.Fatalf("names %v: %v", want.Names, err)
+		}
+		for _, name := range want.Names {
+			if !strings.Contains(w.Body.String(), "\n# TYPE "+name+" ") {
+				t.Errorf("no %s", name)
+			}
+		}
+		return
 	}
 	var got, want any
 	for body, v := range map[string]*any{w.Body.String(): &got, string(test.ExpectedBody): &want} {
@@ -71,6 +87,41 @@ func runAPI(t *testing.T, raw json.RawMessage) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got  %v\nwant %v", got, want)
+	}
+}
+
+func networkOf(validators int, genesisTime uint64) *genesis.Config {
+	network := &genesis.Config{GenesisTime: genesisTime, SlotMs: types.DefaultSlotMs}
+	for i := range validators {
+		network.Validators = append(network.Validators, types.Validator{Index: types.ValidatorIndex(i)})
+	}
+	return network
+}
+
+// runCheckpoint checks which states a node may start from. Those of the tests have keys of the scheme before
+// leanVM's, so it takes ones like them.
+func runCheckpoint(t *testing.T, raw json.RawMessage) {
+	var test struct {
+		Operation struct {
+			Kind          string
+			NumValidators int
+			AnchorSlot    types.Slot
+		}
+		Output struct{ Valid bool }
+	}
+	if err := json.Unmarshal(raw, &test); err != nil {
+		t.Fatal(err)
+	}
+	if test.Operation.Kind != "verify_checkpoint" {
+		t.Fatalf("unknown kind %s", test.Operation.Kind)
+	}
+	network := networkOf(test.Operation.NumValidators, 0)
+	state := stateAt(t, network, test.Operation.AnchorSlot)
+	if test.Operation.NumValidators == 0 {
+		network = networkOf(4, 0) // A network has some.
+	}
+	if err := network.Check(state); (err == nil) != test.Output.Valid {
+		t.Errorf("valid %t: %v", test.Output.Valid, err)
 	}
 }
 

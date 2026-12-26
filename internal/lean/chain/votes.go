@@ -3,6 +3,7 @@ package chain
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/geanlabs/gean/internal/lean/transition"
 	"github.com/geanlabs/gean/internal/lean/types"
@@ -25,6 +26,7 @@ var (
 
 // CheckVote returns an error unless data is a vote that fork choice can use.
 func (c *Chain) CheckVote(data *types.AttestationData) error {
+	defer since(c.metrics.voteTime, time.Now())
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.checkVote(data)
@@ -77,7 +79,8 @@ func (c *Chain) checkVote(data *types.AttestationData) error {
 
 // AddVote checks a vote. With keep, it keeps the signature for a proof; fork choice counts only votes
 // that a proof is of.
-func (c *Chain) AddVote(signed *types.SignedAttestation, keep bool) error {
+func (c *Chain) AddVote(signed *types.SignedAttestation, keep bool) (err error) {
+	defer func() { c.metrics.countVote(err) }()
 	if err := c.CheckVote(&signed.Data); err != nil {
 		return err
 	}
@@ -126,7 +129,8 @@ func (c *Chain) AddOwnProof(signed *types.SignedAggregatedAttestation) error {
 	return c.addProof(signed, false)
 }
 
-func (c *Chain) addProof(signed *types.SignedAggregatedAttestation, verify bool) error {
+func (c *Chain) addProof(signed *types.SignedAggregatedAttestation, verify bool) (err error) {
+	defer func() { c.metrics.countVote(err) }()
 	if err := c.CheckVote(&signed.Data); err != nil {
 		return err
 	}

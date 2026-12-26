@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -48,7 +49,7 @@ func TestAPI(t *testing.T) {
 	}
 }
 
-// A block that is finalized is served as other nodes sent it.
+// A block that is finalized is served as other nodes sent it, and fork choice from there on.
 func TestFinalizedBlock(t *testing.T) {
 	n := leantest.New(t, 2, 15)
 	c := n.Open(t)
@@ -63,5 +64,12 @@ func TestFinalizedBlock(t *testing.T) {
 	slot := c.Status().Finalized.Slot
 	if slot == 0 || got.Block.Slot != slot || string(got.Proof.Proof) != string(blocks[slot-1].Proof.Proof) {
 		t.Errorf("block of slot %d, finalized is %d", got.Block.Slot, slot)
+	}
+
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/lean/v0/fork_choice", nil))
+	var tree struct{ Nodes []struct{ Slot types.Slot } }
+	if err := json.Unmarshal(w.Body.Bytes(), &tree); err != nil || len(tree.Nodes) == 0 || tree.Nodes[0].Slot != slot {
+		t.Errorf("the tree starts with %+v, finalized is %d: %v", tree.Nodes, slot, err)
 	}
 }

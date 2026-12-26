@@ -3,8 +3,13 @@ package duties
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	dto "github.com/prometheus/client_model/go"
 
 	"github.com/geanlabs/gean/internal/core/clock"
 	"github.com/geanlabs/gean/internal/lean/chain"
@@ -29,10 +34,18 @@ type published struct {
 type node struct {
 	*Duties
 	t     *testing.T
-	clock *clock.Fake
+	clock *skewed
 	sent  chan published
 	ahead types.Slot
 }
+
+// skewed is a clock that can be set back while what waits for a time goes on waiting, as with a real one.
+type skewed struct {
+	*clock.Fake
+	back atomic.Int64
+}
+
+func (s *skewed) Now() time.Time { return s.Fake.Now().Add(-time.Duration(s.back.Load())) }
 
 func (n *node) send(m any) error {
 	n.sent <- published{m, clock.UnixMilli(n.clock)}
@@ -52,7 +65,7 @@ func newNode(t *testing.T, n *leantest.Network, validators int) *node {
 	}
 	signer, err := keys.NewSigner(own, t.TempDir())
 	must(t, err)
-	d := &node{t: t, clock: clock.NewFake(clock.FromUnixMilli(n.Config.GenesisTime*1000 - 500)), sent: make(chan published, 100)}
+	d := &node{t: t, clock: &skewed{Fake: clock.NewFake(clock.FromUnixMilli(n.Config.GenesisTime*1000 - 500))}, sent: make(chan published, 100)}
 	d.Duties = New(Options{
 		Chain: n.Open(t), Signer: signer, Publisher: d, Clock: d.clock, Slots: n.Config.Clock(), Validators: len(n.Config.Validators),
 		NetworkHead: func() (types.Slot, error) { return d.ahead, nil },
@@ -76,6 +89,21 @@ func (n *node) at(slot types.Slot, interval uint64) {
 	for end := time.Now().Add(10 * time.Second); n.Chain.Status().Intervals != intervals; time.Sleep(time.Millisecond) {
 		if time.Now().After(end) {
 			n.t.Fatalf("interval %d has not begun", intervals)
+		}
+	}
+}
+
+// counts waits for a histogram or counter to have counted so many.
+func (n *node) counts(what string, m prometheus.Metric, want uint64) {
+	n.t.Helper()
+	for end := time.Now().Add(20 * time.Second); ; time.Sleep(time.Millisecond) {
+		var got dto.Metric
+		must(n.t, m.Write(&got))
+		if got.GetHistogram().GetSampleCount() == want {
+			return
+		}
+		if time.Now().After(end) {
+			n.t.Fatalf("%s: %v, want %d", what, &got, want)
 		}
 	}
 }
@@ -138,6 +166,10 @@ func TestSlots(t *testing.T) {
 		}
 		n.at(slot, 3)
 		n.at(slot, buildInterval)
+		if slot == 2 {
+			n.counts("blocks made", n.metrics.buildTime, 3)
+			n.quiet("the block's slot has not started")
+		}
 	}
 	n.at(5, 0)
 	n.next("block")
@@ -156,6 +188,7 @@ func TestEarlyProof(t *testing.T) {
 	n.votes(0, 3)
 	due := n.Slots.StartOf(proveInterval)
 	n.clock.Set(clock.FromUnixMilli(due - 500))
+	n.counts("proofs made", n.metrics.proveTime, 1)
 	n.quiet("it is not due")
 	// The proof has been started without this one.
 	must(t, n.Chain.AddVote(network.Vote(t, n.Chain, 0, 3), true))
@@ -199,6 +232,23 @@ func TestSyncing(t *testing.T) {
 	n.quiet("the node syncs")
 }
 
+// A node that syncs does not start on a block either.
+func TestSyncingMakesNoBlock(t *testing.T) {
+	t.Parallel()
+	for _, syncing := range []bool{true, false} {
+		n := newNode(t, leantest.New(t, 1, 7), 1)
+		n.syncing.Store(syncing)
+		n.clock.Set(clock.FromUnixMilli(n.Slots.StartOf(types.IntervalsPerSlot)))
+		n.do(t.Context(), buildInterval)
+		n.group.Close()
+		want := uint64(1)
+		if syncing {
+			want = 0
+		}
+		n.counts("blocks made", n.metrics.buildTime, want)
+	}
+}
+
 func TestNotAggregator(t *testing.T) {
 	t.Parallel()
 	n := newNode(t, leantest.New(t, 4, 15), 1)
@@ -212,8 +262,9 @@ func TestNotAggregator(t *testing.T) {
 	if n.Chain.Signers(0) != 0 {
 		t.Error("kept a signature")
 	}
-	// The clock is set back, and what was done is not done again.
-	n.clock.Set(clock.FromUnixMilli(n.Slots.StartOf(voteInterval)))
+	// The clock is set back while the node waits for the next interval, which does not have it vote again.
+	n.clock.back.Store(int64(3 * 800 * time.Millisecond))
+	n.clock.Set(clock.FromUnixMilli(n.Slots.StartOf(buildInterval)))
 	n.quiet("it has voted")
 }
 
@@ -254,4 +305,63 @@ func TestNetworkHeadFails(t *testing.T) {
 	if n.Syncing() {
 		t.Error("stopped for an error")
 	}
+}
+
+// Each place in which votes are counted has those of the slot, by subnet.
+func TestCoverage(t *testing.T) {
+	t.Parallel()
+	network := leantest.New(t, 4, 15)
+	n := newNode(t, network, 3)
+	n.Committees.Count = 2
+	gauges := func(section string, want ...float64) {
+		t.Helper()
+		for i, m := range []prometheus.Gauge{
+			n.metrics.covered.WithLabelValues(section, "combined"), n.metrics.covered.WithLabelValues(section, "subnet_0"),
+			n.metrics.covered.WithLabelValues(section, "subnet_1"), n.metrics.subnets.WithLabelValues(section),
+		} {
+			if got := testutil.ToFloat64(m); got != want[i] {
+				t.Errorf("%s: gauge %d is %v, want %v", section, i, got, want[i])
+			}
+		}
+	}
+	n.run()
+	n.at(0, voteInterval)
+	n.votes(0, 3)
+	n.at(0, proveInterval)
+	n.next("proof")
+	n.at(0, 3)
+	n.at(0, buildInterval)
+	tooLate := network.Vote(t, n.Chain, 0, 3)
+	n.at(1, 0)
+	n.next("block")
+	must(t, n.Chain.AddVote(tooLate, true))
+	jobs, err := n.Chain.Jobs(0, 1, chain.Subnets{Count: 1})
+	must(t, err)
+	proof, err := jobs[0].Run()
+	must(t, err)
+	must(t, n.Chain.AddOwnProof(proof))
+	n.at(1, voteInterval)
+	n.votes(1, 3)
+	n.at(1, proveInterval)
+	n.next("proof")
+	gauges(timely, 3, 2, 1, 2)
+	gauges(block, 3, 2, 1, 2)
+	gauges(proposed, 3, 2, 1, 2)
+	gauges(combined, 4, 2, 2, 2)
+	if got := testutil.ToFloat64(n.metrics.covered.WithLabelValues(late, "subnet_1")); got == 0 {
+		t.Error("the late vote is not counted")
+	}
+
+	diff := func(blockOnly, timelyOnly float64) {
+		t.Helper()
+		b, p := testutil.ToFloat64(n.metrics.diff.WithLabelValues("block_only")), testutil.ToFloat64(n.metrics.diff.WithLabelValues("timely_only"))
+		if b != blockOnly || p != timelyOnly {
+			t.Errorf("%v votes only in the block and %v only in proofs, want %v and %v", b, p, blockOnly, timelyOnly)
+		}
+	}
+	n.reportSlot(0, voters{0: true, 3: true})
+	diff(2, 1)
+	// The head is not a block for this slot's votes, so there is nothing to compare them with.
+	n.reportSlot(1, voters{0: true, 3: true})
+	diff(2, 1)
 }

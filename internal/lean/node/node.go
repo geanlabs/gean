@@ -120,7 +120,7 @@ func Run(ctx context.Context, cfg Config) (err error) {
 		servers = append(servers, httpapi.New("lean API", cfg.APIAddress, handler, 0))
 	}
 	if cfg.MetricsAddress != "" {
-		servers = append(servers, httpapi.New("metrics", cfg.MetricsAddress, httpapi.MetricsHandler(n.newRegistry()), time.Second))
+		servers = append(servers, httpapi.New("metrics", cfg.MetricsAddress, httpapi.MetricsHandler(Registry(c, n.duties, len(own), h.ConnectedPeers)), time.Second))
 	}
 	if err := httpapi.Listen(servers); err != nil {
 		return err

@@ -60,12 +60,15 @@ type Duties struct {
 	gate       gate
 	group      lifecycle.Group
 	// prove has a slot to make proofs at.
-	prove chan types.Slot
+	prove   chan types.Slot
+	metrics metrics
+	// inTime are the voters of the last slot's proofs that came before they counted for the head.
+	inTime voters
 }
 
 // New returns duties that Run does. An aggregator makes proofs of votes.
 func New(o Options, aggregator bool) *Duties {
-	d := &Duties{Options: o, prove: make(chan types.Slot, 1)}
+	d := &Duties{Options: o, prove: make(chan types.Slot, 1), metrics: newMetrics()}
 	d.aggregator.Store(aggregator)
 	return d
 }
@@ -116,10 +119,14 @@ func (d *Duties) sleepUntil(ctx context.Context, until time.Time) bool {
 
 // do does what is due at an interval since genesis.
 func (d *Duties) do(ctx context.Context, intervals uint64) {
+	slot := types.Slot(intervals / types.IntervalsPerSlot)
+	if intervals%types.IntervalsPerSlot == buildInterval {
+		// From now on they count.
+		d.inTime = votersOf(d.Chain.Fresh(), func(s types.Slot) bool { return s == slot })
+	}
 	if err := d.Chain.Tick(intervals); err != nil {
 		logger.Error(logger.Chain, "move on to interval %d: %v", intervals, err)
 	}
-	slot := types.Slot(intervals / types.IntervalsPerSlot)
 	switch intervals % types.IntervalsPerSlot {
 	case 0:
 		d.checkSync(slot)
@@ -132,6 +139,10 @@ func (d *Duties) do(ctx context.Context, intervals uint64) {
 			case d.prove <- slot:
 			default: // The last proof is taking that long.
 			}
+		}
+		if slot > 0 {
+			d.reportSlot(slot-1, d.inTime)
+			d.inTime = nil
 		}
 		// All that is signed at this slot is.
 		d.group.Go(func() {
@@ -194,10 +205,18 @@ func (d *Duties) propose(ctx context.Context, slot types.Slot) {
 	start := time.Now()
 	b, err := d.build(slot)
 	if err != nil {
+		d.metrics.failed.Inc()
 		logger.Error(logger.Validator, "make the block of slot %d: %v", slot, err)
 		return
 	}
 	took := time.Since(start)
+	d.metrics.built.Inc()
+	d.metrics.buildTime.Observe(took.Seconds())
+	inBlock := voters{}
+	for _, a := range b.Block.Body.Attestations {
+		inBlock.add(a.AggregationBits)
+	}
+	d.report(proposed, inBlock)
 	if !d.sleepUntil(ctx, clock.FromUnixMilli(d.Slots.StartOf(uint64(slot)*types.IntervalsPerSlot))) {
 		return
 	}

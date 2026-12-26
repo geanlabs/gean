@@ -19,16 +19,17 @@ import (
 // forkDigest is where the beacon chain's topics have a fork digest. All lean networks have this one.
 const forkDigest = "12345678"
 
-func topicName(name string) string {
+// Topic returns the full name of a topic.
+func Topic(name string) string {
 	return fmt.Sprintf("/leanconsensus/%s/%s/ssz_snappy", forkDigest, name)
 }
 
 var (
-	blockTopic = topicName("block")
-	proofTopic = topicName("aggregation")
+	blockTopic = Topic("block")
+	proofTopic = Topic("aggregation")
 )
 
-func voteTopic(subnet uint64) string { return topicName(fmt.Sprintf("attestation_%d", subnet)) }
+func voteTopic(subnet uint64) string { return Topic(fmt.Sprintf("attestation_%d", subnet)) }
 
 // Subnet returns the subnet that a validator's votes go to, of committees many.
 func Subnet(i types.ValidatorIndex, committees uint64) uint64 { return uint64(i) % committees }

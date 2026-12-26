@@ -3,6 +3,7 @@ package chain
 import (
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/geanlabs/gean/internal/lean/store"
 	"github.com/geanlabs/gean/internal/lean/transition"
@@ -50,6 +51,7 @@ func (c *Chain) AddBlock(signed *types.SignedBlock) error { return c.addBlock(si
 func (c *Chain) AddOwnBlock(signed *types.SignedBlock) error { return c.addBlock(signed, false) }
 
 func (c *Chain) addBlock(signed *types.SignedBlock, verify bool) error {
+	begun := time.Now()
 	b := &signed.Block
 	root, err := b.HashTreeRoot()
 	if err != nil {
@@ -70,14 +72,20 @@ func (c *Chain) addBlock(signed *types.SignedBlock, verify bool) error {
 	if err != nil {
 		return err
 	}
+	applied := time.Now()
 	state := parent.Copy()
 	if err := transition.StateTransition(state, b); err != nil {
 		return fmt.Errorf("%w: %w", ErrBlockContent, err)
 	}
+	since(c.metrics.transitionTime, applied)
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.include(root, signed, state)
+	if err := c.include(root, signed, state); err != nil {
+		return err
+	}
+	since(c.metrics.blockTime, begun)
+	return nil
 }
 
 // checkBlock makes the checks that are quick.

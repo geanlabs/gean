@@ -52,6 +52,7 @@ func (d *Duties) proveVotes(ctx context.Context, slot types.Slot) {
 	if d.mayAct() && d.proposes(slot+1) {
 		limit = 1
 	}
+	d.report(proving, votersOf(d.Chain.Fresh(), nil))
 	jobs, err := d.Chain.Jobs(slot, limit, d.Committees)
 	if err != nil {
 		logger.Error(logger.Validator, "find what to prove at slot %d: %v", slot, err)
@@ -69,6 +70,7 @@ func (d *Duties) proveVotes(ctx context.Context, slot types.Slot) {
 			continue
 		}
 		took := time.Since(start)
+		d.metrics.proveTime.Observe(took.Seconds())
 		if !d.sleepUntil(ctx, due) {
 			return
 		}
