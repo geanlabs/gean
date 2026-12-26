@@ -67,7 +67,8 @@ jobs:
           path: ${{ steps.corpus.outputs.dir }}
           key: fuzz-${{ matrix.import }}-${{ matrix.target }}-${{ github.run_id }}
           restore-keys: fuzz-${{ matrix.import }}-${{ matrix.target }}-
-      - run: go test "./$PKG" -run '^$' -fuzz "^$TARGET\$" -fuzztime 10m
+      # To make an input smaller takes a slow target the whole night, if it is let.
+      - run: go test "./$PKG" -run '^$' -fuzz "^$TARGET\$" -fuzztime 10m -fuzzminimizetime 20x
       # Committed under testdata/fuzz, the failing input becomes a seed make test replays.
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
