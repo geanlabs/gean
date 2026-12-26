@@ -41,7 +41,11 @@ const (
 	cooldown = 30 * time.Second
 )
 
-var errNoPeer = errors.New("no peer has it")
+var (
+	errNoPeer = errors.New("no peer has it")
+	// errLacks is of a peer that does not have a block or payload that was looked up, which may be because nobody does.
+	errLacks = errors.New("peer lacks it")
+)
 
 // Syncer asks peers for what a chain lacks.
 type Syncer struct {
@@ -132,16 +136,19 @@ func (s *Syncer) failed(id peer.ID, err error) {
 
 // fromPeers has several peers tried until get works with one.
 func (s *Syncer) fromPeers(ok func(*p2p.Peer) bool, get func(peer.ID) error) error {
-	err := errNoPeer
+	err, asked := errNoPeer, map[peer.ID]bool{}
 	for range attempts {
-		p, found := s.pick(ok)
+		p, found := s.pick(func(p *p2p.Peer) bool { return !asked[p.ID] && ok(p) })
 		if !found {
 			return err
 		}
 		if err = get(p.ID); err == nil || s.ctx.Err() != nil {
 			return err
 		}
-		s.failed(p.ID, err)
+		asked[p.ID] = true
+		if !errors.Is(err, errLacks) {
+			s.failed(p.ID, err)
+		}
 	}
 	return err
 }
@@ -213,7 +220,7 @@ func (s *Syncer) importWithAncestors(id peer.ID, root types.Root) error {
 			return err
 		}
 		if len(got) == 0 {
-			return fmt.Errorf("peer lacks block %x", root)
+			return fmt.Errorf("block %x: %w", root, errLacks)
 		}
 		blocks = append(blocks, got[0])
 		root = got[0].Header().ParentRoot
@@ -229,7 +236,7 @@ func (s *Syncer) importPayloadOf(id peer.ID, root types.Root) error {
 		return err
 	}
 	if len(envelopes) == 0 {
-		return fmt.Errorf("peer lacks the payload of block %x", root)
+		return fmt.Errorf("payload of block %x: %w", root, errLacks)
 	}
 	return s.importPayload(envelopes[0], nil)
 }
