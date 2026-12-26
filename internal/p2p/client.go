@@ -27,6 +27,9 @@ func (s *Service) request(ctx context.Context, id peer.ID, p *protocol, request 
 	})
 }
 
+// SharePatience returns a context whose requests, made one after the other, take no longer in all than one may.
+func SharePatience(ctx context.Context) context.Context { return exchange.SharePatience(ctx) }
+
 // Status exchanges statuses with a peer.
 func (s *Service) Status(ctx context.Context, id peer.ID) (Status, error) {
 	ours := s.node.Status()

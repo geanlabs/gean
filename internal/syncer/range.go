@@ -125,12 +125,12 @@ func (s *Syncer) importRange(start, end types.Slot) error {
 }
 
 // download fetches the blocks of the slots from start up to end, which it leaves out, with their
-// payloads and columns.
+// payloads and columns. The peer has as much time for all of its answers as it would have for one.
 func (s *Syncer) download(id peer.ID, start, end types.Slot) (*segment, error) {
-	g := &segment{from: id}
+	ctx, g := p2p.SharePatience(s.ctx), &segment{from: id}
 	for start < end {
 		// A peer may send only the first part of what it has.
-		blocks, err := s.network.BlocksByRange(s.ctx, id, start, uint64(end-start))
+		blocks, err := s.network.BlocksByRange(ctx, id, start, uint64(end-start))
 		if err != nil {
 			return nil, err
 		}
@@ -149,12 +149,12 @@ func (s *Syncer) download(id peer.ID, start, end types.Slot) (*segment, error) {
 		}
 		start = blocks[len(blocks)-1].Slot() + 1
 	}
-	return g, s.downloadParts(g)
+	return g, s.downloadParts(ctx, g)
 }
 
 // downloadParts fetches the payloads of a segment's blocks, and the columns of those. The payload that
 // the last block has may not be part of the chain, and is left out if the peer lacks it.
-func (s *Syncer) downloadParts(g *segment) error {
+func (s *Syncer) downloadParts(ctx context.Context, g *segment) error {
 	g.envelopes = map[types.Root]*versioned.Envelope{}
 	missing := map[types.Root]bool{}
 	for n, root := range g.roots {
@@ -169,7 +169,7 @@ func (s *Syncer) downloadParts(g *segment) error {
 				roots = append(roots, root)
 			}
 		}
-		envelopes, err := s.network.EnvelopesByRoot(s.ctx, g.from, roots)
+		envelopes, err := s.network.EnvelopesByRoot(ctx, g.from, roots)
 		if err != nil {
 			return err
 		}

@@ -494,6 +494,43 @@ func TestSlowAnswer(t *testing.T) {
 	}
 }
 
+// A peer that answers with one block at a time does not get the time of an answer for each.
+func TestSlowParts(t *testing.T) {
+	for name, tt := range map[string]struct {
+		rate         int
+		shared, slow bool
+	}{"too slow": {1 << 30, true, true}, "fast enough": {1, true, false}, "not of one range": {1 << 30, false, false}} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			config := testConfig(t)
+			node := newTestNode(t, config)
+			hosts := newHostsOn(t, config, nil)
+			client := New(t.Context(), config, hosts[0], genesisRoot, newTestNode(t, config))
+			client.exchange.Patience, client.exchange.Rate = time.Second, tt.rate
+			node.override = func(yield func(Object, error) bool) {
+				time.Sleep(client.exchange.Patience / 3)
+				yield(node.object(node.blocks[0].Slot(), node.blocks[0]), nil)
+			}
+			New(t.Context(), config, hosts[1], genesisRoot, node)
+			if err := hosts[0].ConnectPeer(t.Context(), peer.AddrInfo{ID: hosts[1].PeerID(), Addrs: hosts[1].Addrs()}); err != nil {
+				t.Fatal(err)
+			}
+			ctx := t.Context()
+			if tt.shared {
+				ctx = SharePatience(ctx)
+			}
+			var err error
+			answers := 0
+			for ; answers < 4 && err == nil; answers++ {
+				_, err = client.BlocksByRange(ctx, hosts[1].PeerID(), 1, 1)
+			}
+			if reqresp.IsStreamTimeout(err) != tt.slow || !tt.slow && err != nil {
+				t.Errorf("%d answers, %v", answers, err)
+			}
+		})
+	}
+}
+
 func TestInvalidRequests(t *testing.T) {
 	node := newTestNode(t, testConfig(t))
 	client, h := connect(t, node)
