@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -193,6 +194,40 @@ func TestChurnLimitsBeforeGloas(t *testing.T) {
 		"IZAR_FORK_EPOCH: 0", "IZAR_FORK_EPOCH: 1").Replace(config)
 	if _, err := ParseConfig([]byte(config)); err == nil || !strings.Contains(err.Error(), "EXIT_CHURN_LIMIT is not set") {
 		t.Errorf("from Fulu on: %v, want an error for the limit", err)
+	}
+}
+
+// A network may not know of the last forks. One that has a fork needs all of its values.
+func TestConfigWithoutLateForks(t *testing.T) {
+	data, err := os.ReadFile("../../testing/spectest/configs/minimal.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parse := func(leaveOut string, scheduled bool) (*Config, error) {
+		config := regexp.MustCompile("(?m)^("+leaveOut+"):.*\n").ReplaceAll(data, nil)
+		if scheduled {
+			config = regexp.MustCompile("(?m)^(FULU|GLOAS|HEZE|IZAR)_FORK_EPOCH: .*$").ReplaceAll(config, []byte("${1}_FORK_EPOCH: 3"))
+		}
+		return ParseConfig(config)
+	}
+	const ofIzar = "UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY|CORE_SIZE|ORBIT_SIZE|ATTESTATION_SUBNET_COUNT_IZAR"
+	c, err := parse("(HEZE|IZAR)_FORK_(VERSION|EPOCH)|"+ofIzar, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.ForkEpoch(Heze) != FarFutureEpoch || c.ForkEpoch(Izar) != FarFutureEpoch || c.ForkAt(FarFutureEpoch-1) > Gloas {
+		t.Errorf("Heze starts at epoch %d and Izar at %d, want neither", c.ForkEpoch(Heze), c.ForkEpoch(Izar))
+	}
+	if c, err := parse("none", false); err != nil || c.CoreSize == 0 || c.AttestationSubnetCountIzar == 0 {
+		t.Errorf("the values of a fork without an epoch are not read: %v", err)
+	}
+	if _, err := parse("HEZE_FORK_(VERSION|EPOCH)", true); err != nil {
+		t.Errorf("Izar after Gloas: %v", err)
+	}
+	for _, name := range append(strings.Split(ofIzar, "|"), "IZAR_FORK_VERSION", "IZAR_FORK_EPOCH", "GLOAS_FORK_(VERSION|EPOCH)") {
+		if _, err := parse(name, true); err == nil || !strings.Contains(err.Error(), "is not set") {
+			t.Errorf("without %s: error %v, want one saying that it is not set", name, err)
+		}
 	}
 }
 

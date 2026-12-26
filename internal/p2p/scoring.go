@@ -45,14 +45,13 @@ func topicTraffics(c *types.Config, fork types.Fork) map[string]topicTraffic {
 	traffics := map[string]topicTraffic{
 		blockTopic:              {0.5, 1, 20},
 		envelopeTopic:           {0.5, 1, 20},
-		attestationTopic(0):     {1, float64(c.CoreSize+c.OrbitSize) / float64(c.SlotsPerEpoch*c.AttestationSubnetCountIzar), 4},
-		payloadAttestationTopic: {0.5, float64(c.PTCSizeIzar), 4},
+		payloadAttestationTopic: {0.5, float64(c.PTCSize), 4},
 		proposerSlashingTopic:   {0.05, 1 / float64(5*c.SlotsPerEpoch), 100},
 		attesterSlashingTopic:   {0.05, 1 / float64(5*c.SlotsPerEpoch), 100},
 	}
-	if fork != types.Izar {
-		delete(traffics, attestationTopic(0))
-		traffics[payloadAttestationTopic] = topicTraffic{0.5, float64(c.PTCSize), 4}
+	if fork == types.Izar {
+		traffics[attestationTopic(0)] = topicTraffic{1, float64(c.CoreSize+c.OrbitSize) / float64(c.SlotsPerEpoch*c.AttestationSubnetCountIzar), 4}
+		traffics[payloadAttestationTopic] = topicTraffic{0.5, float64(c.PTCSizeIzar), 4}
 	}
 	return traffics
 }

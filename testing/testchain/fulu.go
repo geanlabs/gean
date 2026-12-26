@@ -3,6 +3,7 @@ package testchain
 import (
 	"bytes"
 	"fmt"
+	"regexp"
 	"testing"
 
 	"github.com/geanlabs/gean/internal/da"
@@ -28,11 +29,16 @@ type FuluBlock struct {
 	Columns []*fulu.DataColumnSidecar
 }
 
-// FuluConfigYAML returns the config of a chain that NewFulu returns.
+// ofLaterForks are the values that the config of a network without Heze and Izar does not have.
+var ofLaterForks = regexp.MustCompile(`(?m)^((HEZE|IZAR)_FORK_(VERSION|EPOCH)|UNREGISTERED_VALIDATOR_WITHDRAWABILITY_DELAY|CORE_SIZE|ORBIT_SIZE|ATTESTATION_SUBNET_COUNT_IZAR):.*\n`)
+
+// FuluConfigYAML returns the config of a chain that NewFulu returns. It is like that of mainnet, which does not know of
+// the forks after Gloas.
 func FuluConfigYAML(t testing.TB, gloasEpoch types.Epoch) []byte {
 	t.Helper()
 	const never = types.FarFutureEpoch
-	return bytes.Replace(BLSConfigYAML(t, never, never), []byte("\nGLOAS_FORK_EPOCH: 0\n"), fmt.Appendf(nil, "\nGLOAS_FORK_EPOCH: %d\n", gloasEpoch), 1)
+	config := ofLaterForks.ReplaceAll(BLSConfigYAML(t, never, never), nil)
+	return bytes.Replace(config, []byte("\nGLOAS_FORK_EPOCH: 0\n"), fmt.Appendf(nil, "\nGLOAS_FORK_EPOCH: %d\n", gloasEpoch), 1)
 }
 
 // NewFulu returns a chain that has Gloas from an epoch on, and no later fork.
