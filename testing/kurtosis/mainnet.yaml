@@ -1,0 +1,74 @@
+# A chain of the mainnet preset, with its long epochs, large states and slots of 12 seconds. It has blobs, and gets from Fulu
+# to Gloas in epoch 2.
+participants:
+  - cl_type: prysm
+    cl_image: ethpandaops/prysm-beacon-chain:orb-devnet-1-940976c
+    vc_type: gean
+    vc_image: gean:ci
+    el_type: geth
+    el_image: ethpandaops/geth:hegota-devnet-1-137e737
+    validator_count: 64
+    supernode: true
+  - cl_type: gean
+    cl_image: gean:ci
+    el_type: geth
+    el_image: ethpandaops/geth:hegota-devnet-1-137e737
+    validator_count: 64
+    # It finds out from its validators how many columns to keep.
+    supernode: false
+  - cl_type: gean
+    cl_image: gean:ci
+    vc_type: prysm
+    vc_image: ethpandaops/prysm-validator:orb-devnet-1-940976c
+    el_type: nethermind
+    el_image: ethpandaops/nethermind:hegota-devnet-1-6acfcfb
+    validator_count: 64
+    supernode: true
+  - cl_type: lighthouse
+    cl_image: ethpandaops/lighthouse:orb-devnet-1-fbd087d
+    el_type: geth
+    el_image: ethpandaops/geth:hegota-devnet-1-137e737
+    validator_count: 32
+    supernode: true
+  - cl_type: teku
+    cl_image: ethpandaops/teku:orb-devnet-1-b9d974a
+    el_type: geth
+    el_image: ethpandaops/geth:hegota-devnet-1-137e737
+    validator_count: 32
+    supernode: true
+
+network_params:
+  preset: mainnet
+  fulu_fork_epoch: 0
+  gloas_fork_epoch: 2
+  genesis_delay: 240
+  withdrawal_type: "0x02"
+
+ethereum_genesis_generator_params:
+  image: ethpandaops/ethereum-genesis-generator:spec-v1.7.3
+  extra_env:
+    IZAR_FORK_EPOCH: "18446744073709551615"
+
+additional_services:
+  - spamoor
+
+spamoor_params:
+  image: ethpandaops/spamoor:v1.2.6-e6bc9fb
+  start_chainload: false
+  spammers:
+    - scenario: eoatx
+      name: transfers
+      config:
+        throughput: 20
+        max_pending: 40
+        max_wallets: 20
+        base_fee: 20
+    - scenario: blob-combined
+      name: blobs
+      config:
+        throughput: 3
+        sidecars: 2
+        max_pending: 6
+        max_wallets: 10
+        base_fee: 20
+        blob_fee: 20

@@ -1,7 +1,8 @@
 name: kurtosis
 
 # Networks of gean and other clients, which have to finalize: one of Izar, one that gets to it from Heze, one that gets to
-# Heze from Gloas, and one that gets to Gloas from Fulu.
+# Heze from Gloas, and three that get to Gloas from Fulu. Of these, one has blobs and an execution client of every kind, and
+# one the sizes of mainnet.
 on:
   schedule:
     - cron: "0 5 * * *"
@@ -20,7 +21,7 @@ concurrency:
 jobs:
   network:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: ${{ matrix.minutes || 60 }}
     strategy:
       fail-fast: false
       matrix:
@@ -37,6 +38,18 @@ jobs:
           - network: fulu
             nodes: prysm gean gean-with-prysm lighthouse teku lodestar nimbus ethlambda
             validators: 32,32,32,10,10,10,10
+          # The execution client of a node is Geth if none is named.
+          - network: executions
+            nodes: prysm gean/nethermind gean-supernode gean/besu gean/reth gean/erigon gean/ethrex
+            validators: 16,16,16,16,16,16,16
+            blobs: true
+          - network: mainnet
+            nodes: prysm gean gean-supernode/nethermind lighthouse teku
+            validators: 64,64,64,32,32
+            blobs: true
+            # An epoch takes more than 6 minutes.
+            epochs: 4
+            minutes: 90
     permissions:
       contents: read
     env:
@@ -77,15 +90,19 @@ jobs:
         env:
           NODES: ${{ matrix.nodes }}
           VALIDATORS: ${{ matrix.validators }}
+          BLOBS: ${{ matrix.blobs || false }}
+          EPOCHS: ${{ matrix.epochs || 8 }}
+          MINUTES: ${{ matrix.epochs && 60 || 20 }}
         run: |
           i=0
           for name in $NODES; do
             i=$((i + 1))
-            client=${name%%-*}
-            BEACON_NODES+="${BEACON_NODES:+,}$name=$(kurtosis port print gean "cl-$i-$client-geth" http)"
+            client=${name%%[-/]*} execution=geth
+            if [[ $name == */* ]]; then execution=${name#*/}; fi
+            BEACON_NODES+="${BEACON_NODES:+,}$name=$(kurtosis port print gean "cl-$i-$client-$execution" http)"
           done
           export BEACON_NODES
-          go test -tags kurtosis ./testing/kurtosis -count=1 -v -timeout 30m
+          go test -tags kurtosis ./testing/kurtosis -count=1 -v -timeout 75m
       - name: Save the logs
         if: always()
         run: |
