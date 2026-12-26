@@ -107,6 +107,11 @@ func Handler(o Options) http.Handler {
 		"GET /eth/v1/beacon/states/{state_id}/ptc":                         a.ptc,
 		"GET /eth/v1/beacon/states/{state_id}/sync_committees":             a.syncCommittees,
 
+		"GET /eth/v1/beacon/light_client/bootstrap/{block_root}": a.lightClientBootstrap,
+		"GET /eth/v1/beacon/light_client/updates":                a.lightClientUpdates,
+		"GET /eth/v1/beacon/light_client/finality_update":        a.lightClientFinality,
+		"GET /eth/v1/beacon/light_client/optimistic_update":      a.lightClientOptimistic,
+
 		"GET /eth/v1/validator/duties/proposer/{epoch}":         a.synced(a.proposerDuties),
 		"GET /eth/v2/validator/duties/proposer/{epoch}":         a.synced(a.proposerDuties),
 		"POST /eth/v1/validator/duties/attester/{epoch}":        a.synced(a.attesterDuties),
@@ -142,6 +147,8 @@ type answer struct {
 	status int
 	// data goes in the "data" of the JSON, and meta next to it. Without data, the answer has no body.
 	data any
+	// list is the whole JSON of an answer that has no "data".
+	list []any
 	meta map[string]any
 	// fork is set if the form of the data depends on it.
 	fork    string
@@ -198,6 +205,10 @@ func respond(handle func(*http.Request) (*answer, error)) http.Handler {
 		status := a.status
 		if status == 0 {
 			status = http.StatusOK
+		}
+		if a.list != nil {
+			httpapi.WriteJSON(w, status, a.list)
+			return
 		}
 		if a.data == nil {
 			w.WriteHeader(status)

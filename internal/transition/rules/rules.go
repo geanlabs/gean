@@ -155,6 +155,15 @@ func (r *Rules) Root(s *versioned.State) (types.Root, error) {
 	return r.hashers.Izar.Root(s.Izar)
 }
 
+// Branches returns the root of a state from before Izar, and for each index of a field the hashes that lead to it from the
+// field's root, the lowest first.
+func (r *Rules) Branches(s *versioned.State, indices ...int) (types.Root, [][]types.Root, error) {
+	if s.Gloas != nil {
+		return r.hashers.Gloas.Branches(s.Gloas, indices...)
+	}
+	return r.hashers.Heze.Branches(s.Heze, indices...)
+}
+
 // VerifyProposer checks a block's signature against its parent's post state, and its proposer as far as that state knows
 // it. It spares running every slot between the two, and the upgrades, for a block that its proposer did not sign.
 func (r *Rules) VerifyProposer(parent *versioned.State, b *versioned.Block, v Verifiers) error {

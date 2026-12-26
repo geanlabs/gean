@@ -164,6 +164,29 @@ func newHasher[S any](c *types.Config, t *trees, large map[string]fieldRoot[S]) 
 
 // Root returns the state's hash tree root.
 func (h *hasher[S]) Root(s *S) (types.Root, error) {
+	fields, err := h.container(s)
+	if err != nil {
+		return types.Root{}, err
+	}
+	return hashPair(fields.root(), h.active), nil
+}
+
+// Branches returns the state's hash tree root, and for each index of a field the hashes that lead to it from the field's
+// root, the lowest first.
+func (h *hasher[S]) Branches(s *S, indices ...int) (types.Root, [][]types.Root, error) {
+	fields, err := h.container(s)
+	if err != nil {
+		return types.Root{}, nil, err
+	}
+	branches := make([][]types.Root, len(indices))
+	for n, index := range indices {
+		branches[n] = append(fields.branch(index), h.active)
+	}
+	return hashPair(fields.root(), h.active), branches, nil
+}
+
+// container returns the tree of the roots of a state's fields.
+func (h *hasher[S]) container(s *S) (*progressiveTree, error) {
 	h.trees.mu.Lock()
 	defer h.trees.mu.Unlock()
 	roots := make([][32]byte, len(h.fields))
@@ -174,12 +197,12 @@ func (h *hasher[S]) Root(s *S) (types.Root, error) {
 		}
 		var err error
 		if roots[i], err = field(s); err != nil {
-			return types.Root{}, err
+			return nil, err
 		}
 	}
-	var container progressiveTree
+	container := new(progressiveTree)
 	container.update(len(roots), upTo(len(roots)), func(i int) [32]byte { return roots[i] })
-	return hashPair(container.root(), h.active), nil
+	return container, nil
 }
 
 func upTo(n int) []int {

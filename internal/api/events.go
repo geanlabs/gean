@@ -20,7 +20,7 @@ import (
 
 var eventTopics = []string{
 	"head", "head_v2", "block", "chain_reorg", "finalized_checkpoint", "execution_payload", "execution_payload_available",
-	"fast_confirmation",
+	"fast_confirmation", "light_client_finality_update", "light_client_optimistic_update",
 }
 
 // gossipTopics are of messages that passed the gossip checks.
@@ -51,6 +51,7 @@ func (a *api) events(w http.ResponseWriter, r *http.Request) {
 	}
 	events, stop := subscribe()
 	defer stop()
+	news := a.newLightClientNews(r.Context(), wanted)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	flush := http.NewResponseController(w).Flush
@@ -69,6 +70,9 @@ func (a *api) events(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				logger.Warn(logger.API, "event %T: %v", event, err)
 				continue
+			}
+			if head, ok := event.(chain.HeadEvent); ok && !head.PayloadChanged {
+				news.add(messages)
 			}
 			for _, topic := range slices.Sorted(maps.Keys(messages)) {
 				if !wanted[topic] {

@@ -5,6 +5,8 @@ import (
 	"slices"
 
 	"github.com/pk910/hashtree-bindings"
+
+	"github.com/geanlabs/gean/internal/types"
 )
 
 // zeroHashes holds the root of an empty tree of each depth.
@@ -84,6 +86,20 @@ func (t *tree) root() [32]byte {
 	return t.layers[depth][0]
 }
 
+// branch returns the siblings of the nodes from chunk i up to the root, the lowest first.
+func (t *tree) branch(i int) []types.Root {
+	var branch []types.Root
+	for depth, layer := range t.layers[:len(t.layers)-1] {
+		sibling := zeroHashes[depth]
+		if i^1 < len(layer) {
+			sibling = layer[i^1]
+		}
+		branch = append(branch, sibling)
+		i /= 2
+	}
+	return branch
+}
+
 // resize returns s with n elements, keeping the ones it has.
 func resize[T any](s []T, n int) []T {
 	if n <= len(s) {
@@ -115,12 +131,28 @@ func (p *progressiveTree) update(count int, changed []int, chunk func(i int) [32
 	p.parts = p.parts[:used]
 }
 
-func (p *progressiveTree) root() [32]byte {
+func (p *progressiveTree) root() [32]byte { return p.rootFrom(0) }
+
+// rootFrom returns the hash of a part and those after it.
+func (p *progressiveTree) rootFrom(first int) [32]byte {
 	var root [32]byte
-	for _, part := range slices.Backward(p.parts) {
+	for _, part := range slices.Backward(p.parts[first:]) {
 		root = hashPair(part.root(), root)
 	}
 	return root
+}
+
+// branch is that of tree, for a chunk that the tree has.
+func (p *progressiveTree) branch(i int) []types.Root {
+	n := 0
+	for ; i >= 1<<(2*n); n++ {
+		i -= 1 << (2 * n)
+	}
+	branch := append(p.parts[n].branch(i), p.rootFrom(n+1))
+	for _, part := range slices.Backward(p.parts[:n]) {
+		branch = append(branch, part.root())
+	}
+	return branch
 }
 
 func hashPair(a, b [32]byte) [32]byte {

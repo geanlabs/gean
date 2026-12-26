@@ -14,3 +14,13 @@ types:
     output: state_ssz.go
   - name: BeaconState
     output: state_ssz.go
+  - name: LightClientHeader
+    output: lightclient_ssz.go
+  - name: LightClientBootstrap
+    output: lightclient_ssz.go
+  - name: LightClientUpdate
+    output: lightclient_ssz.go
+  - name: LightClientFinalityUpdate
+    output: lightclient_ssz.go
+  - name: LightClientOptimisticUpdate
+    output: lightclient_ssz.go
