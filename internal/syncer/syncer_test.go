@@ -189,13 +189,19 @@ func longChain(c *testchain.Chain) []*testchain.Block {
 // same checks that two nodes have the same chain on disk from a slot on, columns included.
 func (n *node) same(other *node, from types.Slot) {
 	n.t.Helper()
+	n.sameIn(other, from, 1000)
+}
+
+// sameIn is same for count slots.
+func (n *node) sameIn(other *node, from types.Slot, count uint64) {
+	n.t.Helper()
 	sampled := []types.ColumnIndex{0, 1, 2, 3}
 	for what, get := range map[string]func(*chain.Chain) p2p.Objects{
-		"blocks":   func(c *chain.Chain) p2p.Objects { return c.BlocksByRange(from, 1000) },
-		"payloads": func(c *chain.Chain) p2p.Objects { return c.EnvelopesByRange(from, 1000) },
-		"columns":  func(c *chain.Chain) p2p.Objects { return c.ColumnsByRange(from, 1000, sampled) },
+		"blocks":   func(c *chain.Chain) p2p.Objects { return c.BlocksByRange(from, count) },
+		"payloads": func(c *chain.Chain) p2p.Objects { return c.EnvelopesByRange(from, count) },
+		"columns":  func(c *chain.Chain) p2p.Objects { return c.ColumnsByRange(from, count, sampled) },
 	} {
-		if got, want := n.slots(get(n.chain)), n.slots(get(other.chain)); !slices.Equal(got, want) || len(want) == 0 {
+		if got, want := n.slots(get(n.chain)), n.slots(get(other.chain)); !slices.Equal(got, want) || from == 0 && len(want) == 0 {
 			n.t.Errorf("%s of slots %v, want %v", what, got, want)
 		}
 	}

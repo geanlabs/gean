@@ -88,7 +88,7 @@ type Answer = iter.Seq2[Chunk, error]
 type Exchange struct {
 	host   *host.Host
 	limits Limits
-	// Patience is how long a peer has to answer a request, on top of a second for each Rate bytes that it
+	// Patience is how long a peer has to take and answer a request, on top of a second for each Rate bytes that it
 	// sends. They are not to change once there are requests.
 	Patience time.Duration
 	Rate     int
@@ -215,6 +215,15 @@ func (e *Exchange) limiter(id peer.ID) *rate.Limiter {
 	return l
 }
 
+// patienceKey is of what the requests of a context have used of the Patience they share, a *time.Duration.
+type patienceKey struct{}
+
+// SharePatience returns a context whose requests, which are made one after the other, share one Patience. A peer may
+// answer in parts, and could otherwise hold up the one who asks by sending little each time.
+func SharePatience(ctx context.Context) context.Context {
+	return context.WithValue(ctx, patienceKey{}, new(time.Duration))
+}
+
 // Request sends a request and gives accept each chunk of the answer, of which there may be maxChunks. The
 // context of a chunk is only good until accept returns.
 func (e *Exchange) Request(ctx context.Context, id peer.ID, p *Protocol, request []byte, maxChunks uint64, accept func(Chunk) error) (err error) {
@@ -223,7 +232,14 @@ func (e *Exchange) Request(ctx context.Context, id peer.ID, p *Protocol, request
 	}
 	defer e.outbound.leave(id, p)
 
-	open, cancel := context.WithTimeout(ctx, reqresp.Timeout)
+	deadline, earned := time.Now().Add(e.Patience), time.Duration(0)
+	if used, ok := ctx.Value(patienceKey{}).(*time.Duration); ok {
+		start := time.Now()
+		deadline = deadline.Add(-*used)
+		defer func() { *used += max(0, time.Since(start)-earned) }()
+	}
+
+	open, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	stream, err := e.host.NewStream(open, id, p.ID)
 	if err != nil {
@@ -250,7 +266,6 @@ func (e *Exchange) Request(ctx context.Context, id peer.ID, p *Protocol, request
 
 	chunkContext := make([]byte, p.ContextSize)
 	reader := bufio.NewReader(stream)
-	deadline := time.Now().Add(e.Patience)
 	for chunks, size := uint64(0), 0; chunks < maxChunks && size < maxReadSize; chunks++ {
 		if err := stream.SetReadDeadline(deadline); err != nil {
 			return err
@@ -269,7 +284,8 @@ func (e *Exchange) Request(ctx context.Context, id peer.ID, p *Protocol, request
 			return err
 		}
 		size += len(payload)
-		deadline = deadline.Add(time.Duration(len(payload)) * time.Second / time.Duration(e.Rate))
+		more := time.Duration(len(payload)) * time.Second / time.Duration(e.Rate)
+		deadline, earned = deadline.Add(more), earned+more
 	}
 	return nil
 }
