@@ -8,6 +8,7 @@ package types
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/ethereum/go-ethereum/common/hexutil"
 )
@@ -173,4 +174,9 @@ type BlocksByRangeRequest struct {
 type Status struct {
 	Finalized Checkpoint
 	Head      Checkpoint
+}
+
+// ParsePubkey reads a key in hex, which may start with 0x: tools write lean's files both ways.
+func ParsePubkey(text string) (p Pubkey, err error) {
+	return p, p.UnmarshalText([]byte("0x" + strings.TrimPrefix(text, "0x")))
 }
