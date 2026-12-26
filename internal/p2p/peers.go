@@ -11,7 +11,7 @@ import (
 
 	"github.com/geanlabs/gean/internal/core/logger"
 	"github.com/geanlabs/gean/internal/core/p2p/discovery"
-	"github.com/geanlabs/gean/internal/core/p2p/reqresp"
+	"github.com/geanlabs/gean/internal/core/p2p/exchange"
 	"github.com/geanlabs/gean/internal/da"
 	"github.com/geanlabs/gean/internal/types"
 )
@@ -36,16 +36,11 @@ type timing struct {
 	settle time.Duration
 	// goodbye is how long a peer has to take a goodbye.
 	goodbye time.Duration
-	// answer is how long a peer has to answer a request, on top of a second for each answerRate bytes
-	// that it sends.
-	answer     time.Duration
-	answerRate int
 }
 
 func defaultTiming(c *types.Config) timing {
 	return timing{
 		greeting: 5 * time.Second, check: 20 * time.Second, settle: 4 * time.Second, goodbye: time.Second,
-		answer: reqresp.Timeout, answerRate: 256 << 10,
 		status: time.Duration(c.SlotsPerEpoch) * slotDuration(c), //nolint:gosec // An epoch has few slots.
 	}
 }
@@ -239,7 +234,7 @@ func (s *Service) checkMetaData(ctx context.Context, id peer.ID, r *remote) erro
 	}
 	columns, err := s.custodyColumns(id, metaData.CustodyGroupCount)
 	if err != nil {
-		return bad("metadata: %v", err)
+		return exchange.Bad("metadata: %v", err)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

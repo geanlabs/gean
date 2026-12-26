@@ -1,4 +1,4 @@
-package p2p
+package exchange
 
 import (
 	"context"
@@ -41,8 +41,8 @@ func newGate(maxWaiting int) *gate {
 }
 
 // enter waits for a place. The caller calls leave when it returns nil.
-func (g *gate) enter(ctx context.Context, id peer.ID, p *protocol) error {
-	key := laneKey{id, p.name}
+func (g *gate) enter(ctx context.Context, id peer.ID, p *Protocol) error {
+	key := laneKey{id, p.Name}
 	g.mu.Lock()
 	l := g.lanes[key]
 	if l == nil {
@@ -65,8 +65,8 @@ func (g *gate) enter(ctx context.Context, id peer.ID, p *protocol) error {
 	}
 }
 
-func (g *gate) leave(id peer.ID, p *protocol) {
-	key := laneKey{id, p.name}
+func (g *gate) leave(id peer.ID, p *Protocol) {
+	key := laneKey{id, p.Name}
 	g.mu.Lock()
 	l := g.lanes[key]
 	g.mu.Unlock()

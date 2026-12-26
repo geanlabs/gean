@@ -3,6 +3,7 @@
 package p2p
 
 import (
+	"github.com/geanlabs/gean/internal/core/p2p/exchange"
 	"github.com/geanlabs/gean/internal/da"
 	"github.com/geanlabs/gean/internal/types"
 )
@@ -81,6 +82,14 @@ type protocol struct {
 }
 
 func (p *protocol) id() string { return "/eth2/beacon_chain/req/" + p.name + "/ssz_snappy" }
+
+func (p *protocol) wire(c *types.Config) *exchange.Protocol {
+	wire := &exchange.Protocol{ID: p.id(), Name: p.name, RequestSize: p.requestSize(c)}
+	if p.context {
+		wire.ContextSize = len(types.ForkDigest{})
+	}
+	return wire
+}
 
 func fixedSize(n int64) func(*types.Config) int64 {
 	return func(*types.Config) int64 { return n }
