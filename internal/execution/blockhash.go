@@ -130,7 +130,7 @@ func BlockHash(c *types.Config, envelope *izar.ExecutionPayloadEnvelope) (types.
 	}
 	baseFee := slices.Clone(p.BaseFeePerGas[:])
 	slices.Reverse(baseFee) // SSZ is little-endian
-	header, err := rlp.EncodeToBytes([]any{
+	fields := []any{
 		p.ParentHash,
 		emptyListHash,
 		p.FeeRecipient,
@@ -152,8 +152,10 @@ func BlockHash(c *types.Config, envelope *izar.ExecutionPayloadEnvelope) (types.
 		p.ExcessBlobGas,
 		envelope.ParentBeaconBlockRoot,
 		requestsHash.Sum(nil),
-		crypto.Keccak256(p.BlockAccessList),
-		p.SlotNumber,
-	})
+	}
+	if !ofFulu(c, types.Slot(p.SlotNumber)) {
+		fields = append(fields, crypto.Keccak256(p.BlockAccessList), p.SlotNumber)
+	}
+	header, err := rlp.EncodeToBytes(fields)
 	return types.Hash32(crypto.Keccak256Hash(header)), err
 }

@@ -100,7 +100,7 @@ func TestBLSSigningRoot(t *testing.T) {
 		{"attestation", []any{&data}, func() error {
 			return heze.VerifyIndexedAttestation(c, s, &hezetypes.IndexedAttestation{AttestingIndices: []types.ValidatorIndex{1}, Data: data}, capture)
 		}},
-		{"aggregate", []any{data.Slot, &aggregate.Message}, func() error { return heze.VerifyAggregator(c, s, aggregate, capture) }},
+		{"aggregate", []any{data.Slot, &aggregate.Message}, func() error { return heze.VerifyAggregator(c, s, aggregate, &aggregate.Message, capture) }},
 		{"payload vote", []any{&payloadVote.Data}, func() error { return heze.VerifyPayloadAttestationMessage(c, s, payloadVote, capture) }},
 		{"sync message", []any{message}, func() error { return heze.VerifySyncCommitteeMessage(c, s, message, capture) }},
 		{"contribution", []any{&heze.SyncAggregatorSelection{Slot: 3, SubcommitteeIndex: 2}, &contribution.Message, message}, func() error {

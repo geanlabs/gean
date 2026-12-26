@@ -207,8 +207,14 @@ func (j *payloadStatusJSON) status() (PayloadStatus, error) {
 	return s, nil
 }
 
+// ofFulu reports whether a slot's payload is of Fulu, which has the Engine API of Osaka. Later forks have that of Amsterdam.
+func ofFulu(c *types.Config, slot types.Slot) bool {
+	return c.ForkAt(types.Epoch(uint64(slot)/c.SlotsPerEpoch)) == types.Fulu
+}
+
 // NewPayload has a payload executed and checked against what its block committed to.
 //
+// https://github.com/ethereum/execution-apis/blob/main/src/engine/prague.md#engine_newpayloadv4
 // https://github.com/ethereum/execution-apis/blob/main/src/engine/amsterdam.md#engine_newpayloadv5
 func (c *Client) NewPayload(ctx context.Context, request *izar.NewPayloadRequest) (PayloadStatus, error) {
 	requests, err := encodeRequests(c.config, &request.ExecutionRequests)
@@ -220,8 +226,12 @@ func (c *Client) NewPayload(ctx context.Context, request *izar.NewPayloadRequest
 		hashes[i] = hash(h)
 	}
 	var status payloadStatusJSON
-	if err := c.call(ctx, newPayloadTimeout, "engine_newPayloadV5", &status,
-		payloadToJSON(&request.ExecutionPayload), hashes, hash(request.ParentBeaconBlockRoot), requests); err != nil {
+	var payload any = payloadToJSON(&request.ExecutionPayload)
+	method := "engine_newPayloadV5"
+	if ofFulu(c.config, types.Slot(request.ExecutionPayload.SlotNumber)) {
+		payload, method = &payloadV3JSON{payloadJSON: payloadToJSON(&request.ExecutionPayload)}, "engine_newPayloadV4"
+	}
+	if err := c.call(ctx, newPayloadTimeout, method, &status, payload, hashes, hash(request.ParentBeaconBlockRoot), requests); err != nil {
 		return PayloadStatus{}, err
 	}
 	return status.status()
@@ -230,6 +240,8 @@ func (c *Client) NewPayload(ctx context.Context, request *izar.NewPayloadRequest
 // ForkchoiceState names the blocks the execution client is to follow.
 type ForkchoiceState struct {
 	Head, Safe, Finalized types.Hash32
+	// Slot is that of the head, whose fork says which call the client gets.
+	Slot types.Slot
 }
 
 // PayloadAttributes describes a payload to build on the head.
@@ -252,20 +264,28 @@ type PayloadID [8]byte
 // a payload. The returned ID is nil if it started none. Given custody columns, it also samples blob
 // transactions by them.
 //
+// https://github.com/ethereum/execution-apis/blob/main/src/engine/cancun.md#engine_forkchoiceupdatedv3
 // https://github.com/ethereum/execution-apis/blob/main/src/engine/amsterdam.md#engine_forkchoiceupdatedv4
 func (c *Client) ForkchoiceUpdated(ctx context.Context, state ForkchoiceState, attributes *PayloadAttributes,
 	custodyColumns *[16]byte) (PayloadStatus, *PayloadID, error) {
+	slot := state.Slot
+	if attributes != nil {
+		slot = attributes.SlotNumber
+	}
+	older := ofFulu(c.config, slot)
 	var attributesParam, custodyParam any
 	if attributes != nil {
-		attributesParam = map[string]any{
+		fields := map[string]any{
 			"timestamp":             quantity(attributes.Timestamp),
 			"prevRandao":            hash(attributes.PrevRandao),
 			"suggestedFeeRecipient": data(attributes.SuggestedFeeRecipient[:]),
 			"withdrawals":           withdrawalsToJSON(attributes.Withdrawals),
 			"parentBeaconBlockRoot": hash(attributes.ParentBeaconBlockRoot),
-			"slotNumber":            quantity(attributes.SlotNumber),
-			"targetGasLimit":        quantity(attributes.TargetGasLimit),
 		}
+		if !older {
+			fields["slotNumber"], fields["targetGasLimit"] = quantity(attributes.SlotNumber), quantity(attributes.TargetGasLimit)
+		}
+		attributesParam = fields
 	}
 	if custodyColumns != nil {
 		custodyParam = data(custodyColumns[:])
@@ -274,11 +294,15 @@ func (c *Client) ForkchoiceUpdated(ctx context.Context, state ForkchoiceState, a
 		PayloadStatus payloadStatusJSON `json:"payloadStatus"`
 		PayloadID     *data             `json:"payloadId"`
 	}
-	if err := c.call(ctx, forkchoiceUpdatedTimeout, "engine_forkchoiceUpdatedV4", &result, map[string]hash{
+	method, params := "engine_forkchoiceUpdatedV4", []any{map[string]hash{
 		"headBlockHash":      hash(state.Head),
 		"safeBlockHash":      hash(state.Safe),
 		"finalizedBlockHash": hash(state.Finalized),
-	}, attributesParam, custodyParam); err != nil {
+	}, attributesParam, custodyParam}
+	if older {
+		method, params = "engine_forkchoiceUpdatedV3", params[:2]
+	}
+	if err := c.call(ctx, forkchoiceUpdatedTimeout, method, &result, params...); err != nil {
 		return PayloadStatus{}, nil, err
 	}
 	status, err := result.PayloadStatus.status()
@@ -413,6 +437,46 @@ func (c *Client) GetColumns(ctx context.Context, blobs []types.VersionedHash, co
 	}
 	return complete, nil
 }
+
+// GetBlobs returns the blobs of a block of Fulu with the proof of each of their cells, blob by blob, if the execution client
+// has them all from transactions that it knew before the payload.
+//
+// https://github.com/ethereum/execution-apis/blob/main/src/engine/osaka.md#engine_getblobsv2
+func (c *Client) GetBlobs(ctx context.Context, hashes []types.VersionedHash) (blobs [][]byte, proofs []types.KZGProof, err error) {
+	asked := make([]hash, len(hashes))
+	for i, h := range hashes {
+		asked[i] = hash(h)
+	}
+	var rows []*struct {
+		Blob   data   `json:"blob"`
+		Proofs []data `json:"proofs"`
+	}
+	if err := c.call(ctx, getBlobsTimeout, "engine_getBlobsV2", &rows, asked); errors.Is(err, errNoResult) {
+		return nil, nil, nil
+	} else if err != nil {
+		return nil, nil, err
+	}
+	if len(rows) != len(hashes) {
+		return nil, nil, fmt.Errorf("%d answers for %d blobs", len(rows), len(hashes))
+	}
+	for _, row := range rows {
+		if row == nil {
+			return nil, nil, nil
+		}
+		of, err := fixed[types.KZGProof](row.Proofs)
+		if err != nil {
+			return nil, nil, fmt.Errorf("cell proofs: %w", err)
+		}
+		if len(of) != cellsPerBlob {
+			return nil, nil, fmt.Errorf("blob with %d cell proofs", len(of))
+		}
+		blobs, proofs = append(blobs, row.Blob), append(proofs, of...)
+	}
+	return blobs, proofs, nil
+}
+
+// cellsPerBlob is CELLS_PER_EXT_BLOB, which both presets share.
+const cellsPerBlob = 128
 
 // VersionedHash returns the hash by which the execution chain names a blob commitment.
 //

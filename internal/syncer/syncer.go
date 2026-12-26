@@ -251,7 +251,17 @@ type parts struct {
 // fetched if the next block needs it.
 func (s *Syncer) importBlocks(id peer.ID, blocks []*versioned.Block, with *parts) error {
 	for _, block := range blocks {
-		err := s.chain.ImportBlock(s.ctx, block)
+		root, err := s.config.SSZ().HashTreeRoot(block.Message())
+		if err != nil {
+			return err
+		}
+		if with != nil && block.Fulu != nil {
+			// It is only imported with its columns.
+			if err := s.chain.AddColumns(s.ctx, with.columns[root]); err != nil {
+				return err
+			}
+		}
+		err = s.chain.ImportBlock(s.ctx, block)
 		if errors.Is(err, forkchoice.ErrUnknownPayload) {
 			if err = s.importPayloadOf(id, block.Header().ParentRoot); err != nil {
 				return fmt.Errorf("payload of the block before slot %d: %w", block.Slot(), err)
@@ -263,10 +273,6 @@ func (s *Syncer) importBlocks(id peer.ID, blocks []*versioned.Block, with *parts
 		}
 		if with == nil {
 			continue
-		}
-		root, err := s.config.SSZ().HashTreeRoot(block.Message())
-		if err != nil {
-			return err
 		}
 		if envelope := with.envelopes[root]; envelope != nil {
 			if err := s.importPayload(envelope, with.columns[root]); err != nil {

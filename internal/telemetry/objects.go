@@ -15,6 +15,7 @@ import (
 	"github.com/geanlabs/gean/internal/core/p2p/gossip"
 	"github.com/geanlabs/gean/internal/p2p/validate"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/fulu"
 	"github.com/geanlabs/gean/internal/types/gloas"
 	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
@@ -121,6 +122,8 @@ func object(signed any, root any) (kind string, described, key any) {
 // weakly returns a key for a block or envelope that does not keep it in memory.
 func weakly(signed any) any {
 	switch m := signed.(type) {
+	case *fulu.SignedBeaconBlock:
+		return weak.Make(m)
 	case *gloas.SignedBeaconBlock:
 		return weak.Make(m)
 	case *heze.SignedBeaconBlock:
@@ -578,8 +581,7 @@ func (r *Recorder) Failed(signed any, root types.Root, stage Stage, invalid bool
 }
 
 // Executed records what the execution client said of a payload, in its words, or that it did not answer.
-func (r *Recorder) Executed(envelope *versioned.Envelope, status string, err error) {
-	signed, root := envelope.Value(), envelope.Message().BeaconBlockRoot
+func (r *Recorder) Executed(signed any, root types.Root, status string, err error) {
 	switch {
 	case errors.Is(err, context.Canceled):
 		r.stage(signed, root, Execution, "cancelled", "cancelled")

@@ -1,14 +1,18 @@
 package chain
 
 import (
+	"fmt"
 	"iter"
 	"slices"
+	"sync"
 
+	"github.com/geanlabs/gean/internal/da"
 	"github.com/geanlabs/gean/internal/forkchoice"
 	"github.com/geanlabs/gean/internal/p2p"
 	"github.com/geanlabs/gean/internal/store"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/fulu"
 	"github.com/geanlabs/gean/internal/types/izar"
 )
 
@@ -247,8 +251,12 @@ func (c *Chain) ColumnsByRoot(ids []izar.DataColumnsByRootIdentifier) p2p.Object
 
 func (c *Chain) yieldColumns(slot types.Slot, root types.Root, columns []types.ColumnIndex,
 	yield func(p2p.Object, error) bool) bool {
+	find := func(index types.ColumnIndex) ([]byte, error) { return c.Store.EncodedColumn(slot, root, index) }
+	if c.Config.ForkAt(transition.ComputeEpochAtSlot(c.Config, slot)) == types.Fulu {
+		find = c.columnsOfFulu(slot, root)
+	}
 	for _, index := range columns {
-		column, err := c.Store.EncodedColumn(slot, root, index)
+		column, err := find(index)
 		if err != nil {
 			yield(p2p.Object{}, err)
 			return false
@@ -258,4 +266,34 @@ func (c *Chain) yieldColumns(slot types.Slot, root types.Root, columns []types.C
 		}
 	}
 	return true
+}
+
+// columnsOfFulu returns what finds the encoded columns of a block of Fulu, or nil for one that is not here. The block has
+// the rest of them, and is read when that is first needed.
+func (c *Chain) columnsOfFulu(slot types.Slot, root types.Root) func(types.ColumnIndex) ([]byte, error) {
+	toFulu := sync.OnceValues(func() (func(*izar.DataColumnSidecar) *fulu.DataColumnSidecar, error) {
+		block, err := c.Store.Block(root)
+		if err != nil {
+			return nil, err
+		}
+		if block == nil {
+			return nil, fmt.Errorf("the store has columns of block %x, but not the block", root)
+		}
+		return da.ToFulu(c.Config, block.Fulu)
+	})
+	return func(index types.ColumnIndex) ([]byte, error) {
+		encoded, err := c.Store.EncodedColumn(slot, root, index)
+		if err != nil || encoded == nil {
+			return nil, err
+		}
+		column := new(izar.DataColumnSidecar)
+		if err := c.Config.SSZ().UnmarshalSSZ(column, encoded); err != nil {
+			return nil, err
+		}
+		convert, err := toFulu()
+		if err != nil {
+			return nil, err
+		}
+		return c.Config.SSZ().MarshalSSZ(convert(column))
+	}
 }

@@ -546,6 +546,14 @@ func (s *Store) dueMs(basisPoints uint64) uint64 {
 	return (basisPoints*s.config.SlotDurationMs + all/2) / all
 }
 
+// AttestationDueMs returns when in a slot its attestations are due.
+func (s *Store) AttestationDueMs(slot types.Slot) uint64 {
+	if s.beforeGloas(slot) {
+		return s.dueMs(s.config.AttestationDueBPS)
+	}
+	return s.dueMs(s.config.AttestationDueBPSGloas)
+}
+
 func (s *Store) timeIntoSlotMs() uint64 { return s.timeMs - s.slotStartMs(s.CurrentSlot()) }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-record_block_timeliness

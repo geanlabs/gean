@@ -45,10 +45,10 @@ func (s *Syncer) firstServed() types.Slot {
 	return max(transition.ComputeStartSlotAtEpoch(s.config, now-min(now, s.config.MinEpochsForBlockRequests())), s.firstKnown())
 }
 
-// firstKnown returns the first slot whose blocks gean can read. A network may go without Gloas.
+// firstKnown returns the first slot whose blocks gean can read. A network may go without some forks.
 func (s *Syncer) firstKnown() types.Slot {
 	return transition.ComputeStartSlotAtEpoch(s.config,
-		min(s.config.ForkEpoch(types.Gloas), s.config.ForkEpoch(types.Heze), s.config.ForkEpoch(types.Izar)))
+		min(s.config.ForkEpoch(types.Fulu), s.config.ForkEpoch(types.Gloas), s.config.ForkEpoch(types.Heze), s.config.ForkEpoch(types.Izar)))
 }
 
 // backfillBefore fetches the last blocks before the oldest one.
@@ -101,9 +101,12 @@ func (s *Syncer) verifyAncients(g *segment, oldest store.Entry) ([]store.Ancient
 	parentHash := oldest.ParentHash
 	for n, block := range slices.Backward(g.blocks) {
 		root := g.roots[n]
-		bid := block.Bid()
+		own, parent := block.ExecutionHashes()
 		ancient := store.Ancient{Root: root, Block: block}
-		if parentHash == bid.BlockHash {
+		switch {
+		case block.Fulu != nil:
+			ancient.Columns = g.columns[root]
+		case parentHash == own:
 			envelope := g.envelopes[root]
 			if envelope == nil {
 				return nil, fmt.Errorf("peer lacks the payload of slot %d", block.Slot())
@@ -114,7 +117,7 @@ func (s *Syncer) verifyAncients(g *segment, oldest store.Entry) ([]store.Ancient
 			ancient.Envelope, ancient.Columns = envelope, g.columns[root]
 		}
 		ancients = append(ancients, ancient)
-		parentHash = bid.ParentBlockHash
+		parentHash = parent
 	}
 	return ancients, nil
 }

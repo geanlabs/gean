@@ -154,7 +154,7 @@ func (c *Chain) propose(ctx context.Context, slot types.Slot) (*proposal, error)
 	p.forkchoice.Head = p.state.LatestBlockHash()
 	preference, _ := c.preference(p.proposer)
 	if preference.GasLimit == 0 {
-		preference.GasLimit = p.state.LatestBid().GasLimit
+		preference.GasLimit = p.state.GasLimit()
 	}
 	if preference.GasLimit == 0 {
 		preference.GasLimit = defaultGasLimit

@@ -233,7 +233,7 @@ var supported = registry{
 }
 
 func init() {
-	for fork := types.Gloas; fork <= types.Izar; fork++ {
+	for fork := types.Fulu; fork <= types.Izar; fork++ {
 		maps.Copy(supported.forks[fork.String()], networking(fork))
 	}
 	maps.Copy(supported.forks["gloas"], lightClient)

@@ -38,6 +38,19 @@ func TestGenesis(t *testing.T) {
 	}
 }
 
+// A network may start in Fulu, whose genesis block is empty.
+func TestGenesisOfFulu(t *testing.T) {
+	chain := testchain.NewFulu(t, 1)
+	c := chain.Config
+	anchor, err := Genesis(c, encode(t, c, chain.State.Fulu))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if root, err := c.SSZ().HashTreeRoot(anchor.Block.Message()); err != nil || root != chain.First().Root {
+		t.Errorf("genesis block %x, %v, want %x", root, err, chain.First().Root)
+	}
+}
+
 func TestFetch(t *testing.T) {
 	chain := testchain.New(t)
 	c := chain.Config
@@ -58,7 +71,7 @@ func TestFetch(t *testing.T) {
 		{"no fork header", block, state, "", genesis, `fork ""`},
 		{"no block", nil, state, "izar", genesis, "finalized block: the server answered 404"},
 		{"no state", block, nil, "izar", genesis, "state of slot 2: the server answered 404"},
-		{"older fork", block, state, "fulu", genesis, `fork "fulu"`},
+		{"older fork", block, state, "electra", genesis, `fork "electra"`},
 		{"block of another fork", block, state, "gloas", genesis, "finalized block"},
 		{"state of another block", block, encode(t, c, blocks[0].State), "izar", genesis, "but its block says"},
 		{"other network", block, state, "izar", &otherNetwork, "another network"},

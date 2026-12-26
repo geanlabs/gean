@@ -12,3 +12,9 @@ types:
   - SignedBeaconBlock
   - name: BeaconState
     output: state_ssz.go
+  - name: DataColumnSidecar
+    output: network_ssz.go
+  - name: AggregateAndProof
+    output: network_ssz.go
+  - name: SignedAggregateAndProof
+    output: network_ssz.go

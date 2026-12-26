@@ -9,6 +9,7 @@ import (
 	"github.com/geanlabs/gean/internal/da"
 	"github.com/geanlabs/gean/internal/execution"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/fulu"
 	"github.com/geanlabs/gean/internal/types/izar"
 )
 
@@ -63,7 +64,18 @@ func (a *api) dataColumns(r *http.Request) (*answer, error) {
 	if err != nil {
 		return nil, err
 	}
-	return a.container(held, b.slot, b.meta)
+	if b.signed.Fulu == nil {
+		return a.container(held, b.slot, b.meta)
+	}
+	toFulu, err := da.ToFulu(a.config, b.signed.Fulu)
+	if err != nil {
+		return nil, err
+	}
+	columns := make([]*fulu.DataColumnSidecar, len(held))
+	for i, column := range held {
+		columns[i] = toFulu(column)
+	}
+	return a.container(columns, b.slot, b.meta)
 }
 
 // blobs returns the blobs of a block, or those of them that the request names by versioned hash. They are made from the
@@ -82,7 +94,7 @@ func (a *api) blobs(r *http.Request) (*answer, error) {
 		return nil, err
 	}
 	var rows []int
-	for row, commitment := range b.signed.Bid().BlobKZGCommitments {
+	for row, commitment := range b.signed.Commitments() {
 		hash := execution.VersionedHash(commitment)
 		if len(wanted) > 0 && !wanted[hash] {
 			continue

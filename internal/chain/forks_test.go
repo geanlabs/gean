@@ -1,7 +1,6 @@
 package chain
 
 import (
-	"encoding/binary"
 	"slices"
 	"testing"
 
@@ -48,41 +47,17 @@ func (n *blsNode) propose(slot types.Slot) *Produced {
 		if !ok {
 			n.t.Fatalf("no proposer for slot %d", slot)
 		}
-		reveal.BLS = n.keys.Sign(proposer, epochRoot(epoch), [4]byte{2}, epoch)
+		reveal.BLS = n.keys.RevealOf(proposer, epoch)
 	}
 	p, err := n.produceFrom(slot, reveal, BidTerms{Boost: 100})
 	if err != nil {
 		n.t.Fatalf("slot %d: %v", slot, err)
 	}
-	proposer := p.Block.Header().ProposerIndex
-	sign := func(root types.Root, domain [4]byte) types.BLSSignature {
-		return n.keys.Sign(proposer, root, domain, epoch)
-	}
-	hash := func(object any) types.Root {
-		root, err := n.Config.SSZ().HashTreeRoot(object)
-		if err != nil {
-			n.t.Fatal(err)
-		}
-		return root
-	}
-	switch {
-	case p.Block.Gloas != nil:
-		p.Block.Gloas.Signature = sign(p.Root, [4]byte{0})
-		p.Envelope.Gloas.Signature = sign(hash(&p.Envelope.Gloas.Message), [4]byte{0x0b})
-	case p.Block.Heze != nil:
-		p.Block.Heze.Signature = sign(p.Root, [4]byte{0})
-		p.Envelope.Heze.Signature = sign(hash(&p.Envelope.Heze.Message), [4]byte{0x0b})
-	}
+	n.keys.SignBlock(p.Block, p.Envelope)
 	if err := n.publish(p); err != nil {
 		n.t.Fatalf("slot %d: %v", slot, err)
 	}
 	return p
-}
-
-// epochRoot is the root of an epoch as a number.
-func epochRoot(epoch types.Epoch) (root types.Root) {
-	binary.LittleEndian.PutUint64(root[:], uint64(epoch))
-	return root
 }
 
 // attest sends the votes of everyone who has one in a slot.

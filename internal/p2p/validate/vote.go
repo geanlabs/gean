@@ -93,10 +93,13 @@ func (c *Checker) committeesOf(data *izar.AttestationData, ofIzar bool, nowMs ui
 	if data.Index > 1 {
 		return nil, nil, reject("attestation index %d", data.Index)
 	}
+	epoch := transition.ComputeEpochAtSlot(c.config, data.Slot)
+	if data.Index != 0 && c.config.ForkAt(epoch) < types.Gloas {
+		return nil, nil, reject("attestation index %d in Fulu", data.Index)
+	}
 	if _, err := c.block(data.BeaconBlockRoot); err != nil {
 		return nil, nil, err
 	}
-	epoch := transition.ComputeEpochAtSlot(c.config, data.Slot)
 	switch {
 	case !c.hasStarted(data.Slot, nowMs):
 		return nil, nil, fmt.Errorf("attestation of future slot %d", data.Slot)

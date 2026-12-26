@@ -158,6 +158,9 @@ func (s *Syncer) downloadParts(ctx context.Context, g *segment) error {
 	g.envelopes = map[types.Root]*versioned.Envelope{}
 	missing := map[types.Root]bool{}
 	for n, root := range g.roots {
+		if g.blocks[n].Fulu != nil {
+			continue
+		}
 		if n == len(g.roots)-1 || buildsOnPayload(g.blocks[n+1], g.blocks[n]) {
 			missing[root] = true
 		}
@@ -187,8 +190,10 @@ func (s *Syncer) downloadParts(ctx context.Context, g *segment) error {
 
 	wanted := map[types.Root]chain.Lacking{}
 	for n, root := range g.roots {
-		if g.envelopes[root] != nil && len(commitments(g.blocks[n])) > 0 && !s.chain.ColumnsExpired(g.blocks[n].Slot()) {
-			wanted[root] = chain.Lacking{Slot: g.blocks[n].Slot(), Commitments: commitments(g.blocks[n]), Columns: s.chain.Sampled(g.blocks[n].Slot())}
+		block := g.blocks[n]
+		if commitments := block.Commitments(); (block.Fulu != nil || g.envelopes[root] != nil) && len(commitments) > 0 &&
+			!s.chain.ColumnsExpired(block.Slot()) {
+			wanted[root] = chain.Lacking{Slot: block.Slot(), Commitments: commitments, Columns: s.chain.Sampled(block.Slot())}
 		}
 	}
 	var err error
@@ -198,9 +203,7 @@ func (s *Syncer) downloadParts(ctx context.Context, g *segment) error {
 
 // buildsOnPayload reports whether a block builds on the payload of its parent.
 func buildsOnPayload(block, parent *versioned.Block) bool {
-	return block.Bid().ParentBlockHash == parent.Bid().BlockHash
-}
-
-func commitments(block *versioned.Block) []types.KZGCommitment {
-	return block.Bid().BlobKZGCommitments
+	_, on := block.ExecutionHashes()
+	own, _ := parent.ExecutionHashes()
+	return on == own
 }

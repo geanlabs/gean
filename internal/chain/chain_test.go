@@ -13,6 +13,7 @@ import (
 
 	"github.com/geanlabs/gean/internal/core/clock"
 	"github.com/geanlabs/gean/internal/core/storage"
+	"github.com/geanlabs/gean/internal/da"
 	"github.com/geanlabs/gean/internal/execution"
 	"github.com/geanlabs/gean/internal/importer"
 	"github.com/geanlabs/gean/internal/p2p"
@@ -20,6 +21,7 @@ import (
 	"github.com/geanlabs/gean/internal/store"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/fulu"
 	"github.com/geanlabs/gean/internal/types/izar"
 	"github.com/geanlabs/gean/internal/types/versioned"
 	"github.com/geanlabs/gean/testing/testchain"
@@ -32,8 +34,12 @@ type testEngine struct {
 	down    bool
 	invalid map[types.Hash32]bool
 	head    execution.ForkchoiceState
+	// heads has every head payload that it was told, in order.
+	heads []types.Hash32
 	// columns are what it has of public transactions.
 	columns []*izar.DataColumnSidecar
+	// blobs is how many blobs of zeros it has of them.
+	blobs int
 	// corrupt has it build payloads that are not those of their hash.
 	corrupt bool
 }
@@ -65,7 +71,7 @@ func (e *testEngine) ForkchoiceUpdated(ctx context.Context, state execution.Fork
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if !e.down {
-		e.head = state
+		e.head, e.heads = state, append(e.heads, state.Head)
 	}
 	status, err := e.status(state.Head)
 	if err != nil {
@@ -95,6 +101,18 @@ func (e *testEngine) GetColumns(_ context.Context, blobs []types.VersionedHash, 
 		}
 	}
 	return had, nil
+}
+
+func (e *testEngine) GetBlobs(_ context.Context, hashes []types.VersionedHash) (blobs [][]byte, proofs []types.KZGProof, err error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(hashes) != e.blobs {
+		return nil, nil, nil
+	}
+	for range hashes {
+		blobs = append(blobs, make([]byte, 131072))
+	}
+	return blobs, slices.Repeat([]types.KZGProof{{0xc0}}, len(hashes)*da.NumberOfColumns), nil
 }
 
 type testNode struct {
@@ -165,6 +183,14 @@ func (n *testNode) gossip(message any) error {
 	var check func(*validate.Checker) (*validate.Pending, error)
 	now := clock.UnixMilli(n.clock)
 	switch m := message.(type) {
+	case *fulu.SignedBeaconBlock:
+		check = func(c *validate.Checker) (*validate.Pending, error) {
+			return c.BeaconBlock(&versioned.Block{Fulu: m}, now)
+		}
+	case *fulu.DataColumnSidecar:
+		check = func(c *validate.Checker) (*validate.Pending, error) {
+			return c.FuluDataColumnSidecar(m, uint64(m.Index)%n.Config.DataColumnSidecarSubnetCount, now)
+		}
 	case *izar.SignedBeaconBlock:
 		check = func(c *validate.Checker) (*validate.Pending, error) {
 			return c.BeaconBlock(&versioned.Block{Izar: m}, now)

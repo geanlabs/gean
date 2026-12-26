@@ -51,8 +51,8 @@ type Importer struct {
 	checkpointStates map[izar.Checkpoint]*versioned.State
 	// requests holds the execution requests of the payloads of those blocks, as far as they are known.
 	requests map[types.Root]*izar.ExecutionRequests
-	// invalid holds the slots of blocks that failed the state transition, until finality passes them.
-	invalid map[types.Root]types.Slot
+	// invalid holds the blocks that failed the state transition, or whose payload is invalid, until finality passes them.
+	invalid map[types.Root]refused
 	light   *lightclient.Keeper
 }
 
@@ -118,7 +118,7 @@ func start(c *types.Config, st *store.Store, root types.Root, block *versioned.B
 		states:           map[types.Root]*versioned.State{root: anchor},
 		checkpointStates: map[izar.Checkpoint]*versioned.State{},
 		requests:         map[types.Root]*izar.ExecutionRequests{},
-		invalid:          map[types.Root]types.Slot{},
+		invalid:          map[types.Root]refused{},
 		light:            lightclient.NewKeeper(c, st),
 	}
 	post, err := i.settled(anchor, block.Slot())
@@ -220,6 +220,9 @@ func (i *Importer) Invalid(block types.Root) bool {
 	return ok
 }
 
+// PayloadJudged reports whether the execution client gave a verdict on the payload in a block of Fulu that is Invalid.
+func (i *Importer) PayloadJudged(block types.Root) bool { return i.invalid[block].judged }
+
 // checkpointState returns the state of a checkpoint's block advanced to its epoch, and so of that epoch's fork.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fork-choice.md#store_target_checkpoint_state
@@ -316,6 +319,13 @@ type Verification struct {
 	// Fresh is how many signatures were verified, and Known how many had been before. That is not all if one is bad.
 	Fresh, Known int
 	Err          error
+}
+
+// refused is a block that can never be imported.
+type refused struct {
+	slot types.Slot
+	// judged is set if the execution client gave a verdict on the payload in it.
+	judged bool
 }
 
 // PendingBlock is a block on its way into the chain.
@@ -419,7 +429,7 @@ func (i *Importer) AddBlock(p *PendingBlock, err error) error {
 	root, signed, block := p.Root, p.Signed, p.Signed.Header()
 	if err != nil {
 		if p.invalid {
-			i.invalid[root] = block.Slot
+			i.invalid[root] = refused{block.Slot, p.Payload.Validity != execution.Unknown}
 		}
 		return err
 	}
@@ -479,7 +489,7 @@ func (i *Importer) AddBlock(p *PendingBlock, err error) error {
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/bellatrix/optimistic-sync.md#how-to-apply-latestvalidhash-when-payload-status-is-invalid
 func (i *Importer) refusePayload(p *PendingBlock) error {
-	i.invalid[p.Root] = p.Signed.Slot()
+	i.invalid[p.Root] = refused{p.Signed.Slot(), true}
 	err := fmt.Errorf("%w: %s", forkchoice.ErrInvalidPayload, p.Payload.Reason)
 	if p.Payload.LatestValidHash == nil {
 		return err
@@ -755,7 +765,7 @@ func (i *Importer) prune() error {
 		return s.Slot()+types.Slot(recentEpochs*i.config.SlotsPerEpoch) < i.newest
 	})
 	finalized := transition.ComputeStartSlotAtEpoch(i.config, i.forkChoice.Finalized().Epoch)
-	maps.DeleteFunc(i.invalid, func(_ types.Root, slot types.Slot) bool { return slot <= finalized })
+	maps.DeleteFunc(i.invalid, func(_ types.Root, of refused) bool { return of.slot <= finalized })
 	// Votes no longer come for a target before the previous epoch.
 	epoch := transition.ComputeEpochAtSlot(i.config, i.forkChoice.CurrentSlot())
 	for checkpoint := range i.checkpointStates {

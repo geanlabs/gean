@@ -58,16 +58,16 @@ func IsSyncCommitteeAggregator(c *types.Config, proof types.BLSSignature) bool {
 }
 
 // VerifyAggregator verifies the signatures of an aggregator that the state has: of the proof that it was selected, and
-// of what it sends. The aggregate's own is left.
+// of what it sends, which is object in the containers of its fork. The aggregate's own is left.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#modified-beacon_aggregate_and_proof
-func VerifyAggregator(c *types.Config, s *heze.BeaconState, signed *heze.SignedAggregateAndProof, verify SignatureVerifier) error {
+func VerifyAggregator(c *types.Config, s *heze.BeaconState, signed *heze.SignedAggregateAndProof, object any, verify SignatureVerifier) error {
 	message := &signed.Message
 	key, data, p := s.Validators[message.AggregatorIndex].Pubkey, &message.Aggregate.Data, reader(c, s, verify)
 	if err := p.verifyOne(key, &data.Slot, domainAt(c, s, domainSelectionProof, data.Target.Epoch), message.SelectionProof); err != nil {
 		return err
 	}
-	return p.verifyOne(key, message, domainAt(c, s, domainAggregateAndProof, data.Target.Epoch), signed.Signature)
+	return p.verifyOne(key, object, domainAt(c, s, domainAggregateAndProof, data.Target.Epoch), signed.Signature)
 }
 
 // SyncSubcommittee returns the keys of a part of the committee that signs for slot, which is the one of the slot after.
