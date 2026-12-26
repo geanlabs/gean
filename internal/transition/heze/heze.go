@@ -215,11 +215,14 @@ func computePTC(c *types.Config, s *heze.BeaconState, cs *Committees, slot types
 		sha256.Sum256(binary.LittleEndian.AppendUint64(seed[:], uint64(slot))), c.PTCSize, false)
 }
 
+// getBeaconProposerIndices leaves out slashed validators, but not in Fulu.
+//
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-get_beacon_proposer_indices
 func getBeaconProposerIndices(c *types.Config, s *heze.BeaconState, epoch types.Epoch) ([]types.ValidatorIndex, error) {
+	slashed := beforeGloas(c, s)
 	var indices []types.ValidatorIndex
 	for i := range s.Validators {
-		if v := &s.Validators[i]; isActiveValidator(v, epoch) && !v.Slashed {
+		if v := &s.Validators[i]; isActiveValidator(v, epoch) && (!v.Slashed || slashed) {
 			indices = append(indices, types.ValidatorIndex(i))
 		}
 	}
@@ -227,18 +230,44 @@ func getBeaconProposerIndices(c *types.Config, s *heze.BeaconState, epoch types.
 		transition.GetSeed(c, s.RandaoMixes, epoch, domainBeaconProposer), indices)
 }
 
-// getExitChurnLimit takes the total active balance.
+// beforeGloas reports whether the state is of Fulu. These rules are Fulu's too, where the two forks differ in little.
+func beforeGloas(c *types.Config, s *heze.BeaconState) bool {
+	return c.ForkAt(getCurrentEpoch(c, s)) < types.Gloas
+}
+
+// balanceChurnLimit takes the total active balance, and what part of it may change in an epoch.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#new-get_balance_churn_limit
+func balanceChurnLimit(c *types.Config, active types.Gwei, quotient uint64) types.Gwei {
+	churn := max(c.MinPerEpochChurnLimitElectra, active/types.Gwei(quotient))
+	return churn - churn%c.EffectiveBalanceIncrement
+}
+
+// getExitChurnLimit takes the total active balance. In Fulu it is get_activation_exit_churn_limit.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-get_exit_churn_limit
-func getExitChurnLimit(c *types.Config, active types.Gwei) types.Gwei {
-	churn := max(c.MinPerEpochChurnLimitElectra, active/types.Gwei(c.ChurnLimitQuotientGloas))
-	return churn - churn%c.EffectiveBalanceIncrement
+func getExitChurnLimit(c *types.Config, s *heze.BeaconState, active types.Gwei) types.Gwei {
+	if beforeGloas(c, s) {
+		return min(c.MaxPerEpochActivationExitChurnLimit, balanceChurnLimit(c, active, c.ChurnLimitQuotient))
+	}
+	return balanceChurnLimit(c, active, c.ChurnLimitQuotientGloas)
+}
+
+// getActivationChurnLimit takes the total active balance.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-get_activation_churn_limit
+func getActivationChurnLimit(c *types.Config, s *heze.BeaconState, active types.Gwei) types.Gwei {
+	churn := getExitChurnLimit(c, s, active)
+	if beforeGloas(c, s) {
+		return churn
+	}
+	return min(c.MaxPerEpochActivationChurnLimitGloas, churn)
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-compute_exit_epoch_and_update_churn
 func computeExitEpochAndUpdateChurn(c *types.Config, s *heze.BeaconState, active, exitBalance types.Gwei) (types.Epoch, error) {
 	earliest := max(s.EarliestExitEpoch, computeActivationExitEpoch(c, getCurrentEpoch(c, s)))
-	perEpoch, toConsume := getExitChurnLimit(c, active), s.ExitBalanceToConsume
+	perEpoch, toConsume := getExitChurnLimit(c, s, active), s.ExitBalanceToConsume
 	// A later earliest exit epoch has none of its churn spent yet.
 	if s.EarliestExitEpoch < earliest {
 		toConsume = perEpoch
@@ -301,7 +330,9 @@ func ProcessSlot(c *types.Config, cache *CommitteeCache, s *heze.BeaconState, ro
 	if s.BlockRoots[index], err = c.SSZ().HashTreeRoot(&s.LatestBlockHeader); err != nil {
 		return err
 	}
-	transition.SetBit(s.ExecutionPayloadAvailability, (uint64(s.Slot)+1)%c.SlotsPerHistoricalRoot, false)
+	if !beforeGloas(c, s) {
+		transition.SetBit(s.ExecutionPayloadAvailability, (uint64(s.Slot)+1)%c.SlotsPerHistoricalRoot, false)
+	}
 	if (uint64(s.Slot)+1)%c.SlotsPerEpoch == 0 {
 		if err := processEpoch(c, cache, s, pendingDeposits); err != nil {
 			return err

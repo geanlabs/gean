@@ -13,6 +13,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/fulu"
 	"github.com/geanlabs/gean/internal/types/gloas"
 	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
@@ -25,6 +26,8 @@ type (
 	HezeHasher = hasher[heze.BeaconState]
 	// GloasHasher is for states of Gloas.
 	GloasHasher = hasher[gloas.BeaconState]
+	// FuluHasher is for states of Fulu.
+	FuluHasher = hasher[fulu.BeaconState]
 )
 
 // hasher computes the roots of a fork's states, and keeps the Merkle trees of the last state's large
@@ -36,7 +39,9 @@ type hasher[S any] struct {
 
 	trees  *trees
 	fields []fieldRoot[S]
-	active [32]byte // the container's active fields, one bit for each index it uses
+	// active has one bit for each index that a progressive container uses. The state of Fulu is a plain one.
+	active      [32]byte
+	progressive bool
 }
 
 // trees holds the differ of each large field by the field's name and its elements' type. Hashers of several forks that
@@ -49,11 +54,12 @@ type trees struct {
 type treeKey struct {
 	field   string
 	element reflect.Type
+	limit   uint64 // of a list that is not progressive
 }
 
 // differOf returns the differ of a field, which has an empty tree from newTree if no hasher asked for it before.
-func differOf[T comparable](t *trees, field string, newTree func() merkleTree) *differ[T] {
-	key := treeKey{field, reflect.TypeFor[T]()}
+func differOf[T comparable](t *trees, field string, limit uint64, newTree func() merkleTree) *differ[T] {
+	key := treeKey{field, reflect.TypeFor[T](), limit}
 	if d, ok := t.differs[key]; ok {
 		return d.(*differ[T])
 	}
@@ -65,6 +71,7 @@ func differOf[T comparable](t *trees, field string, newTree func() merkleTree) *
 // Hashers has a hasher for each fork. They share the trees of the fields that the forks have in common, so the first
 // root after a fork is not hashed from nothing.
 type Hashers struct {
+	Fulu  *FuluHasher
 	Gloas *GloasHasher
 	Heze  *HezeHasher
 	Izar  *Hasher
@@ -73,7 +80,7 @@ type Hashers struct {
 // NewHashers returns hashers for the config's preset.
 func NewHashers(c *types.Config) *Hashers {
 	t := &trees{differs: map[treeKey]any{}}
-	h := &Hashers{Gloas: newGloasHasher(c, t), Heze: newHezeHasher(c, t), Izar: newIzarHasher(c, t)}
+	h := &Hashers{Fulu: newFuluHasher(c, t), Gloas: newGloasHasher(c, t), Heze: newHezeHasher(c, t), Izar: newIzarHasher(c, t)}
 	// A fork's own trees go when its hasher does.
 	t.differs = nil
 	return h
@@ -90,6 +97,9 @@ func NewHezeHasher(c *types.Config) *HezeHasher { return NewHashers(c).Heze }
 
 // NewGloasHasher returns a hasher for the config's preset.
 func NewGloasHasher(c *types.Config) *GloasHasher { return NewHashers(c).Gloas }
+
+// NewFuluHasher returns a hasher for the config's preset.
+func NewFuluHasher(c *types.Config) *FuluHasher { return NewHashers(c).Fulu }
 
 func newIzarHasher(c *types.Config, t *trees) *Hasher {
 	return newHasher(c, t, map[string]fieldRoot[izar.BeaconState]{
@@ -111,6 +121,12 @@ func newGloasHasher(c *types.Config, t *trees) *GloasHasher {
 	return newHasher(c, t, map[string]fieldRoot[gloas.BeaconState]{
 		"Validators": list[gloas.BeaconState](t, "Validators", 1, elementRoot[heze.Validator](c)),
 		"Builders":   list[gloas.BeaconState](t, "Builders", 1, elementRoot[heze.Builder](c)),
+	})
+}
+
+func newFuluHasher(c *types.Config, t *trees) *FuluHasher {
+	return newHasher(c, t, map[string]fieldRoot[fulu.BeaconState]{
+		"Validators": list[fulu.BeaconState](t, "Validators", 1, elementRoot[heze.Validator](c)),
 	})
 }
 
@@ -137,13 +153,17 @@ func newHasher[S any](c *types.Config, t *trees, large map[string]fieldRoot[S]) 
 		"CurrentEpochParticipation":  list[S, types.ParticipationFlags](t, "CurrentEpochParticipation", 32, byteChunk),
 		"PendingDeposits":            list[S, izar.PendingDeposit](t, "PendingDeposits", 1, elementRoot[izar.PendingDeposit](c)),
 	})
-	h := &hasher[S]{config: c, trees: t}
 	state := reflect.TypeFor[S]()
+	_, progressive := state.Field(0).Tag.Lookup("ssz-index")
+	h := &hasher[S]{config: c, trees: t, progressive: progressive}
 	for i := range state.NumField() {
 		field := state.Field(i)
-		index, err := strconv.Atoi(field.Tag.Get("ssz-index"))
-		if err != nil {
-			panic(fmt.Sprintf("BeaconState.%s has no ssz-index", field.Name))
+		index := i
+		if progressive {
+			var err error
+			if index, err = strconv.Atoi(field.Tag.Get("ssz-index")); err != nil {
+				panic(fmt.Sprintf("BeaconState.%s has no ssz-index", field.Name))
+			}
 		}
 		h.active[index/8] |= 1 << (index % 8)
 		for len(h.fields) < index {
@@ -168,7 +188,15 @@ func (h *hasher[S]) Root(s *S) (types.Root, error) {
 	if err != nil {
 		return types.Root{}, err
 	}
-	return hashPair(fields.root(), h.active), nil
+	return h.mixIn(fields.root()), nil
+}
+
+// mixIn returns the root of a state, given that of its fields.
+func (h *hasher[S]) mixIn(fields [32]byte) types.Root {
+	if h.progressive {
+		return hashPair(fields, h.active)
+	}
+	return fields
 }
 
 // Branches returns the state's hash tree root, and for each index of a field the hashes that lead to it from the field's
@@ -180,13 +208,15 @@ func (h *hasher[S]) Branches(s *S, indices ...int) (types.Root, [][]types.Root, 
 	}
 	branches := make([][]types.Root, len(indices))
 	for n, index := range indices {
-		branches[n] = append(fields.branch(index), h.active)
+		if branches[n] = fields.branch(index); h.progressive {
+			branches[n] = append(branches[n], h.active)
+		}
 	}
-	return hashPair(fields.root(), h.active), branches, nil
+	return h.mixIn(fields.root()), branches, nil
 }
 
 // container returns the tree of the roots of a state's fields.
-func (h *hasher[S]) container(s *S) (*progressiveTree, error) {
+func (h *hasher[S]) container(s *S) (merkleTree, error) {
 	h.trees.mu.Lock()
 	defer h.trees.mu.Unlock()
 	roots := make([][32]byte, len(h.fields))
@@ -200,7 +230,10 @@ func (h *hasher[S]) container(s *S) (*progressiveTree, error) {
 			return nil, err
 		}
 	}
-	container := new(progressiveTree)
+	container := newListTree(0)
+	if !h.progressive {
+		container = newTree(depthFor(uint64(len(roots))))
+	}
 	container.update(len(roots), upTo(len(roots)), func(i int) [32]byte { return roots[i] })
 	return container, nil
 }
@@ -242,6 +275,16 @@ func elementRoot[T any](c *types.Config) chunkFunc[T] {
 type merkleTree interface {
 	update(count int, changed []int, chunk func(i int) [32]byte)
 	root() [32]byte
+	// branch returns the hashes that lead from a chunk to the root, the lowest first.
+	branch(i int) []types.Root
+}
+
+// newListTree returns the tree of a list with room for chunks, or of a progressive one if that is 0.
+func newListTree(chunks uint64) merkleTree {
+	if chunks == 0 {
+		return &progressiveTree{}
+	}
+	return newTree(depthFor(chunks))
 }
 
 // chunksPerTask is how many changed chunks one goroutine hashes. After most blocks that is all of them.
@@ -292,7 +335,7 @@ func (d *differ[T]) root(elements []T, perChunk int, chunk chunkFunc[T]) ([32]by
 // vector returns the root of a field of fixed length.
 func vector[S any, T comparable](t *trees, field string, length uint64, perChunk uint8, chunk chunkFunc[T]) fieldRoot[S] {
 	get := get[S, T](field)
-	d := differOf[T](t, field, func() merkleTree { return newTree(depthFor((length + uint64(perChunk) - 1) / uint64(perChunk))) })
+	d := differOf[T](t, field, 0, func() merkleTree { return newTree(depthFor((length + uint64(perChunk) - 1) / uint64(perChunk))) })
 	return func(s *S) ([32]byte, error) {
 		elements := get(s)
 		if uint64(len(elements)) != length {
@@ -302,10 +345,13 @@ func vector[S any, T comparable](t *trees, field string, length uint64, perChunk
 	}
 }
 
-// list returns the root of a progressive list, which mixes in its length.
+// list returns the root of a list, which mixes in its length. The field's own tags say if it is progressive, and else
+// what its limit is, which is the same in both presets.
 func list[S any, T comparable](t *trees, field string, perChunk int, chunk chunkFunc[T]) fieldRoot[S] {
 	get := get[S, T](field)
-	d := differOf[T](t, field, func() merkleTree { return &progressiveTree{} })
+	limit := listLimit(reflect.TypeFor[S](), field)
+	chunks := (limit + uint64(perChunk) - 1) / uint64(perChunk) //nolint:gosec // perChunk is at most 32
+	d := differOf[T](t, field, limit, func() merkleTree { return newListTree(chunks) })
 	return func(s *S) ([32]byte, error) {
 		root, err := d.root(get(s), perChunk, chunk)
 		if err != nil {
@@ -315,6 +361,19 @@ func list[S any, T comparable](t *trees, field string, perChunk int, chunk chunk
 		binary.LittleEndian.PutUint64(length[:], uint64(len(get(s))))
 		return hashPair(root, length), nil
 	}
+}
+
+// listLimit returns the limit of a state's list, or 0 if the list is progressive.
+func listLimit(state reflect.Type, name string) uint64 {
+	field, _ := state.FieldByName(name)
+	if field.Tag.Get("ssz-type") == "progressive-list" {
+		return 0
+	}
+	limit, err := strconv.ParseUint(field.Tag.Get("ssz-max"), 10, 64)
+	if err != nil {
+		panic(fmt.Sprintf("BeaconState.%s has no limit", name))
+	}
+	return limit
 }
 
 // whole returns the root of a field that is hashed afresh each time. The field's own tags say how, in

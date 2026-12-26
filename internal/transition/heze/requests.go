@@ -87,6 +87,16 @@ func (p *BlockProcessor) applyParentExecutionPayload(requests *izar.ExecutionReq
 			})
 		}
 	}
+	if err := p.ProcessExecutionRequests(requests); err != nil {
+		return err
+	}
+	transition.SetBit(s.ExecutionPayloadAvailability, uint64(parentSlot)%c.SlotsPerHistoricalRoot, true)
+	s.LatestBlockHash = bid.BlockHash
+	return nil
+}
+
+// ProcessExecutionRequests applies the requests of a payload.
+func (p *BlockProcessor) ProcessExecutionRequests(requests *izar.ExecutionRequests) error {
 	p.lookUp(requestedValidators(requests))
 	p.lookUpRegistrations(requests.ValidatorPQRegistrations)
 	for _, process := range []func() error{
@@ -102,8 +112,6 @@ func (p *BlockProcessor) applyParentExecutionPayload(requests *izar.ExecutionReq
 			return err
 		}
 	}
-	transition.SetBit(s.ExecutionPayloadAvailability, uint64(parentSlot)%c.SlotsPerHistoricalRoot, true)
-	s.LatestBlockHash = bid.BlockHash
 	return nil
 }
 
@@ -254,7 +262,7 @@ func (p *BlockProcessor) ProcessConsolidationRequest(request *izar.Consolidation
 		return nil
 	}
 
-	churn := getConsolidationChurnLimit(c, p.active)
+	churn := getConsolidationChurnLimit(c, s, p.active)
 	if uint64(len(s.PendingConsolidations)) == c.PendingConsolidationsLimit || churn <= c.MinActivationBalance {
 		return nil
 	}
@@ -295,7 +303,10 @@ func switchToCompoundingValidator(c *types.Config, s *heze.BeaconState, index ty
 // getConsolidationChurnLimit takes the total active balance.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-get_consolidation_churn_limit
-func getConsolidationChurnLimit(c *types.Config, active types.Gwei) types.Gwei {
+func getConsolidationChurnLimit(c *types.Config, s *heze.BeaconState, active types.Gwei) types.Gwei {
+	if beforeGloas(c, s) {
+		return balanceChurnLimit(c, active, c.ChurnLimitQuotient) - getExitChurnLimit(c, s, active)
+	}
 	churn := active / types.Gwei(c.ConsolidationChurnLimitQuotient)
 	return churn - churn%c.EffectiveBalanceIncrement
 }

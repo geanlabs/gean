@@ -22,9 +22,11 @@ import (
 	"github.com/geanlabs/gean/internal/p2p/validate"
 	"github.com/geanlabs/gean/internal/store"
 	shared "github.com/geanlabs/gean/internal/transition"
+	"github.com/geanlabs/gean/internal/transition/gloas"
 	"github.com/geanlabs/gean/internal/transition/heze"
 	"github.com/geanlabs/gean/internal/transition/rules"
 	"github.com/geanlabs/gean/internal/types"
+	fulutypes "github.com/geanlabs/gean/internal/types/fulu"
 	gloastypes "github.com/geanlabs/gean/internal/types/gloas"
 	hezetypes "github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
@@ -43,6 +45,10 @@ func upgrade[S, P any](upgrade func(*types.Config, *S) (*P, error)) func(*testin
 	}
 }
 
+func upgradeToGloas(config *types.Config, pre *fulutypes.BeaconState) (*gloastypes.BeaconState, error) {
+	return gloas.UpgradeToGloas(config, new(heze.CommitteeCache), pre)
+}
+
 func upgradeToHeze(config *types.Config, pre *gloastypes.BeaconState) (*hezetypes.BeaconState, error) {
 	return heze.UpgradeToHeze(config, pre), nil
 }
@@ -52,10 +58,26 @@ func (m meta) verifiers() rules.Verifiers {
 	return rules.Verifiers{BLS: m.hezeVerifier(), XMSS: m.verifier()}
 }
 
+// newState is versioned.NewState, but also makes one of Fulu.
+func newState(fork types.Fork) (*versioned.State, error) {
+	if fork == types.Fulu {
+		return &versioned.State{Fulu: new(fulutypes.BeaconState)}, nil
+	}
+	return versioned.NewState(fork)
+}
+
+// newBlock is versioned.NewBlock, but also makes one of Fulu.
+func newBlock(fork types.Fork) (*versioned.Block, error) {
+	if fork == types.Fulu {
+		return &versioned.Block{Fulu: new(fulutypes.SignedBeaconBlock)}, nil
+	}
+	return versioned.NewBlock(fork)
+}
+
 // readVersioned decodes the case's pre state, of a fork.
 func readVersioned(t *testing.T, config *types.Config, c Case, fork types.Fork) *versioned.State {
 	t.Helper()
-	s, err := versioned.NewState(fork)
+	s, err := newState(fork)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +88,7 @@ func readVersioned(t *testing.T, config *types.Config, c Case, fork types.Fork) 
 // caseFork returns the fork that the case is of.
 func caseFork(t *testing.T, c Case) types.Fork {
 	t.Helper()
-	for fork := types.Gloas; fork <= types.Izar; fork++ {
+	for fork := types.Fulu; fork <= types.Izar; fork++ {
 		if fork.String() == c.Fork {
 			return fork
 		}
@@ -79,6 +101,8 @@ func caseFork(t *testing.T, c Case) types.Fork {
 func checkVersioned(t *testing.T, config *types.Config, s *versioned.State, want []byte) {
 	t.Helper()
 	switch {
+	case s.Fulu != nil:
+		checkState(t, config, s.Fulu, want)
 	case s.Gloas != nil:
 		checkState(t, config, s.Gloas, want)
 	case s.Heze != nil:
@@ -126,7 +150,7 @@ func applyBlocks(t *testing.T, config *types.Config, c Case, s *versioned.State,
 		t.Fatal("no post, and no block to refuse")
 	}
 	for i := range *m.BlocksCount {
-		block, err := versioned.NewBlock(fork(i))
+		block, err := newBlock(fork(i))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -177,7 +201,10 @@ func transitionTo(fork types.Fork) func(*testing.T, Case) {
 			}
 			return fork
 		}
-		importAcross(t, config, c, fork, of, meta)
+		// The node does not follow Fulu.
+		if fork > types.Gloas {
+			importAcross(t, config, c, fork, of, meta)
+		}
 		start := types.Slot(uint64(*meta.ForkEpoch) * config.SlotsPerEpoch)
 		applyBlocks(t, config, c, readVersioned(t, config, c, fork-1), start, of, meta)
 	}
@@ -226,7 +253,7 @@ func importAcross(t *testing.T, config *types.Config, c Case, fork types.Fork, o
 	if anchor.Slot() != 0 {
 		return
 	}
-	parent, err := versioned.NewBlock(fork - 1)
+	parent, err := newBlock(fork - 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +276,7 @@ func importAcross(t *testing.T, config *types.Config, c Case, fork types.Fork, o
 	_, statErr := os.Stat(filepath.Join(c.Dir, "post.ssz_snappy"))
 	invalid, last, full := errors.Is(statErr, fs.ErrNotExist), types.Root{}, false
 	for n := range *m.BlocksCount {
-		block, err := versioned.NewBlock(of(n))
+		block, err := newBlock(of(n))
 		if err != nil {
 			t.Fatal(err)
 		}

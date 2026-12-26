@@ -183,6 +183,20 @@ func ProcessWithdrawals(c *types.Config, s *heze.BeaconState) error {
 	if s.LatestBlockHash != s.LatestExecutionPayloadBid.BlockHash {
 		return nil
 	}
+	return withdraw(c, s)
+}
+
+// Withdraw makes the withdrawals that the block's payload has to have, and returns them. In Fulu, whose states have no
+// builders, that is all of process_withdrawals but the comparison with the payload.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#modified-process_withdrawals
+func (p *BlockProcessor) Withdraw() ([]izar.Withdrawal, error) {
+	err := withdraw(p.config, p.state)
+	return p.state.PayloadExpectedWithdrawals, err
+}
+
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-process_withdrawals
+func withdraw(c *types.Config, s *heze.BeaconState) error {
 	w, err := sweepWithdrawals(c, s)
 	if err != nil {
 		return err

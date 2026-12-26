@@ -8,10 +8,12 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/geanlabs/gean/internal/transition/fulu"
 	"github.com/geanlabs/gean/internal/transition/gloas"
 	"github.com/geanlabs/gean/internal/transition/heze"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
+	fulutypes "github.com/geanlabs/gean/internal/types/fulu"
 	gloastypes "github.com/geanlabs/gean/internal/types/gloas"
 	hezetypes "github.com/geanlabs/gean/internal/types/heze"
 )
@@ -23,10 +25,59 @@ var supported = registry{
 			"bls/eth_aggregate_pubkeys":     blsAggregatePubkeys,
 			"bls/eth_fast_aggregate_verify": blsFastAggregateVerify,
 		},
+		"fulu": {
+			"ssz_static": sszStatic,
+			"epoch_processing/eth1_data_reset": processing(func(c *types.Config, s *fulutypes.BeaconState) error {
+				gloas.ProcessEth1DataReset(c, s.Slot, &s.Eth1DataVotes)
+				return nil
+			}),
+			"epoch_processing/justification_and_finalization": fuluProcessing(heze.ProcessJustificationAndFinalization),
+			"epoch_processing/inactivity_updates":             fuluProcessing(heze.ProcessInactivityUpdates),
+			"epoch_processing/rewards_and_penalties":          fuluProcessing(heze.ProcessRewardsAndPenalties),
+			"epoch_processing/registry_updates":               fuluProcessing(heze.ProcessRegistryUpdates),
+			"epoch_processing/slashings":                      fuluProcessing(heze.ProcessSlashings),
+			"epoch_processing/pending_deposits":               fuluProcessing(heze.ProcessPendingDepositsOfGloas),
+			"epoch_processing/pending_consolidations":         fuluProcessing(heze.ProcessPendingConsolidations),
+			"epoch_processing/effective_balance_updates":      fuluProcessing(heze.ProcessEffectiveBalanceUpdates),
+			"epoch_processing/slashings_reset":                fuluProcessing(heze.ProcessSlashingsReset),
+			"epoch_processing/randao_mixes_reset":             fuluProcessing(heze.ProcessRandaoMixesReset),
+			"epoch_processing/historical_summaries_update":    fuluProcessing(heze.ProcessHistoricalSummariesUpdate),
+			"epoch_processing/participation_flag_updates":     fuluProcessing(heze.ProcessParticipationFlagUpdates),
+			"epoch_processing/sync_committee_updates":         fuluProcessing(heze.ProcessSyncCommitteeUpdates),
+			"epoch_processing/proposer_lookahead":             fuluProcessing(heze.ProcessProposerLookahead),
+			"sanity/slots":                                    slots,
+			"operations/attestation": fuluOperation("attestation.ssz_snappy", func(p *heze.BlockProcessor, a *fulutypes.Attestation) error {
+				vote := hezetypes.Attestation(*a)
+				return p.ProcessAttestation(&vote, 0)
+			}),
+			"operations/withdrawals":       fuluOperation("execution_payload.ssz_snappy", fulu.ProcessWithdrawals),
+			"operations/execution_payload": executionPayload,
+			"operations/block_header":      blockHeader(func(b *fulutypes.BeaconBlock) (*hezetypes.BeaconBlock, any) { return b.Heze(), &b.Body }, sharedOfFulu),
+			"operations/proposer_slashing": fuluOperation("proposer_slashing.ssz_snappy", (*heze.BlockProcessor).ProcessProposerSlashing),
+			"operations/attester_slashing": fuluOperation("attester_slashing.ssz_snappy", func(p *heze.BlockProcessor, s *fulutypes.AttesterSlashing) error {
+				return p.ProcessAttesterSlashing(s.Heze())
+			}),
+			"operations/voluntary_exit":          fuluOperation("voluntary_exit.ssz_snappy", (*heze.BlockProcessor).ProcessVoluntaryExit),
+			"operations/bls_to_execution_change": fuluOperation("address_change.ssz_snappy", (*heze.BlockProcessor).ProcessBLSToExecutionChange),
+			"operations/sync_aggregate":          fuluOperation("sync_aggregate.ssz_snappy", (*heze.BlockProcessor).ProcessSyncAggregate),
+			"operations/deposit_request":         fuluOperation("deposit_request.ssz_snappy", (*heze.BlockProcessor).ProcessDepositRequest),
+			"operations/withdrawal_request":      fuluOperation("withdrawal_request.ssz_snappy", (*heze.BlockProcessor).ProcessWithdrawalRequest),
+			"operations/consolidation_request":   fuluOperation("consolidation_request.ssz_snappy", (*heze.BlockProcessor).ProcessConsolidationRequest),
+			"sanity/blocks":                      blocks,
+			"finality":                           blocks,
+			"random":                             blocks,
+			"rewards": rewards(func(c *types.Config, s *fulutypes.BeaconState, flag int) (rewards, penalties []types.Gwei, err error) {
+				return heze.GetFlagIndexDeltas(c, s.Heze(), flag)
+			}, func(c *types.Config, s *fulutypes.BeaconState) (rewards, penalties []types.Gwei, err error) {
+				return heze.GetInactivityPenaltyDeltas(c, s.Heze())
+			}),
+		},
 		"gloas": {
 			"ssz_static": sszStatic,
+			"fork":       upgrade(upgradeToGloas),
+			"transition": transitionTo(types.Gloas),
 			"epoch_processing/eth1_data_reset": processing(func(c *types.Config, s *gloastypes.BeaconState) error {
-				gloas.ProcessEth1DataReset(c, s)
+				gloas.ProcessEth1DataReset(c, s.Slot, &s.Eth1DataVotes)
 				return nil
 			}),
 			"epoch_processing/justification_and_finalization": gloasProcessing(heze.ProcessJustificationAndFinalization),

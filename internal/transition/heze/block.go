@@ -115,14 +115,24 @@ func Seal(c *types.Config, h *state.HezeHasher, cache *CommitteeCache, s *heze.B
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/heze/beacon-chain.md#modified-process_block
 func (p *BlockProcessor) ProcessBlock(block *heze.BeaconBlock, root, body types.Root, signature types.BLSSignature) error {
-	if uint64(block.ProposerIndex) >= uint64(len(p.state.Validators)) {
-		return fmt.Errorf("unknown proposer %d", block.ProposerIndex)
-	}
-	message := signingRoot(root, getDomain(p.state, domainBeaconProposer, getCurrentEpoch(p.config, p.state)))
-	if err := p.verify([]types.BLSPubkey{p.state.Validators[block.ProposerIndex].Pubkey}, message, signature); err != nil {
-		return fmt.Errorf("block signature: %w", err)
+	if err := p.VerifyBlockSignature(block.ProposerIndex, root, signature); err != nil {
+		return err
 	}
 	return p.ProcessUnsigned(block, body)
+}
+
+// VerifyBlockSignature takes the root of the block.
+//
+// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#beacon-chain-state-transition-function
+func (p *BlockProcessor) VerifyBlockSignature(proposer types.ValidatorIndex, root types.Root, signature types.BLSSignature) error {
+	if uint64(proposer) >= uint64(len(p.state.Validators)) {
+		return fmt.Errorf("unknown proposer %d", proposer)
+	}
+	message := signingRoot(root, getDomain(p.state, domainBeaconProposer, getCurrentEpoch(p.config, p.state)))
+	if err := p.verify([]types.BLSPubkey{p.state.Validators[proposer].Pubkey}, message, signature); err != nil {
+		return fmt.Errorf("block signature: %w", err)
+	}
+	return nil
 }
 
 // ProcessUnsigned is process_block, for a block without a signature. It takes the root of the block's body.
@@ -142,10 +152,10 @@ func (p *BlockProcessor) ProcessUnsigned(block *heze.BeaconBlock, body types.Roo
 	if err := p.ProcessExecutionPayloadBid(&block.Body.SignedExecutionPayloadBid); err != nil {
 		return fmt.Errorf("execution payload bid: %w", err)
 	}
-	if err := p.processRandao(&block.Body); err != nil {
+	if err := p.ProcessRandao(&block.Body); err != nil {
 		return err
 	}
-	if err := p.processOperations(&block.Body, parentSlot); err != nil {
+	if err := p.ProcessOperations(&block.Body, parentSlot); err != nil {
 		return err
 	}
 	if err := p.ProcessSyncAggregate(&block.Body.SyncAggregate); err != nil {
@@ -299,7 +309,7 @@ func VerifyExecutionPayloadBidSignature(c *types.Config, s *heze.BeaconState, si
 }
 
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#randao
-func (p *BlockProcessor) processRandao(body *heze.BeaconBlockBody) error {
+func (p *BlockProcessor) ProcessRandao(body *heze.BeaconBlockBody) error {
 	c, s := p.config, p.state
 	epoch := getCurrentEpoch(c, s)
 	proposer := s.Validators[getBeaconProposerIndex(c, s)].Pubkey
@@ -313,8 +323,10 @@ func (p *BlockProcessor) processRandao(body *heze.BeaconBlockBody) error {
 	return nil
 }
 
+// ProcessOperations takes the slot of the block's parent, which only the rules of Gloas and later forks read.
+//
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-process_operations
-func (p *BlockProcessor) processOperations(body *heze.BeaconBlockBody, parentSlot types.Slot) error {
+func (p *BlockProcessor) ProcessOperations(body *heze.BeaconBlockBody, parentSlot types.Slot) error {
 	for _, process := range []func() error{
 		func() error { return each(body.ProposerSlashings, p.ProcessProposerSlashing) },
 		func() error { return each(body.AttesterSlashings, p.ProcessAttesterSlashing) },
@@ -555,7 +567,8 @@ func isAttestationSameSlot(c *types.Config, s *heze.BeaconState, data *izar.Atte
 	return data.BeaconBlockRoot == root && data.BeaconBlockRoot != previous, err
 }
 
-// getAttestationParticipationFlags is get_attestation_participation_flag_indices, but returns the flags as one mask.
+// getAttestationParticipationFlags is get_attestation_participation_flag_indices, but returns the flags as one mask. In
+// Fulu a vote is for a block and its payload at once.
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-get_attestation_participation_flag_indices
 func getAttestationParticipationFlags(c *types.Config, s *heze.BeaconState, data *izar.AttestationData, sameSlot bool,
@@ -575,10 +588,10 @@ func getAttestationParticipationFlags(c *types.Config, s *heze.BeaconState, data
 	if err != nil {
 		return 0, err
 	}
-	payloadMatches := true
+	payloadMatches, votesOnPayload := true, !beforeGloas(c, s)
 	if sameSlot && data.Index != 0 {
 		return 0, fmt.Errorf("same-slot attestation has index %d, want 0", data.Index)
-	} else if !sameSlot {
+	} else if votesOnPayload && !sameSlot {
 		available := transition.Bit(s.ExecutionPayloadAvailability, uint64(parentSlot)%c.SlotsPerHistoricalRoot)
 		payloadMatches = (data.Index == 1) == available
 	}
@@ -611,8 +624,8 @@ func (p *BlockProcessor) ProcessAttestation(attestation *heze.Attestation, paren
 	// The target epoch is at most the current one, so the slot is too low to overflow.
 	case uint64(data.Slot)+c.MinAttestationInclusionDelay > uint64(s.Slot):
 		return fmt.Errorf("attestation of slot %d at slot %d, too early", data.Slot, s.Slot)
-	case data.Index >= 2:
-		return fmt.Errorf("attestation has index %d, want 0 or 1", data.Index)
+	case data.Index >= 2 || data.Index == 1 && beforeGloas(c, s):
+		return fmt.Errorf("attestation has index %d", data.Index)
 	}
 	attesters, err := p.getCommittees(attestation.Data.Target.Epoch).GetAttestingIndices(attestation)
 	if err != nil {
@@ -630,10 +643,14 @@ func (p *BlockProcessor) ProcessAttestation(attestation *heze.Attestation, paren
 		return err
 	}
 
-	participation, payment := s.PreviousEpochParticipation, &s.BuilderPendingPayments[uint64(data.Slot)%c.SlotsPerEpoch]
+	participation, slot := s.PreviousEpochParticipation, uint64(data.Slot)%c.SlotsPerEpoch
 	if data.Target.Epoch == current {
-		participation = s.CurrentEpochParticipation
-		payment = &s.BuilderPendingPayments[c.SlotsPerEpoch+uint64(data.Slot)%c.SlotsPerEpoch]
+		participation, slot = s.CurrentEpochParticipation, slot+c.SlotsPerEpoch
+	}
+	// The builder that a vote for the block of its own slot counts for. States of Fulu have none.
+	var payment *izar.BuilderPendingPayment
+	if sameSlot && !beforeGloas(c, s) && s.BuilderPendingPayments[slot].Withdrawal.Amount > 0 {
+		payment = &s.BuilderPendingPayments[slot]
 	}
 	perIncrement := getBaseRewardPerIncrement(c, p.active)
 	var numerator types.Gwei
@@ -645,7 +662,7 @@ func (p *BlockProcessor) ProcessAttestation(attestation *heze.Attestation, paren
 				numerator += balance / c.EffectiveBalanceIncrement * perIncrement * weight
 			}
 		}
-		if before == 0 && flags != 0 && sameSlot && payment.Withdrawal.Amount > 0 {
+		if before == 0 && flags != 0 && payment != nil {
 			payment.Weight += balance
 		}
 	}

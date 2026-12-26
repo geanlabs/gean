@@ -176,7 +176,7 @@ func TestBLSToExecutionChangeNeedsBLSCredentials(t *testing.T) {
 }
 
 func TestPayloadAttestationBeforeGloas(t *testing.T) {
-	c := testConfig(t) // which does not schedule Gloas
+	c := forkConfig(t)
 	s := blockState(c, 4, 4)
 	s.PTCWindow = slices.Repeat([][]types.ValidatorIndex{make([]types.ValidatorIndex, c.PTCSize)}, int(3*c.SlotsPerEpoch))
 	p, _ := newTestProcessor(t, c, s)

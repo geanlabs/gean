@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/fulu"
 	"github.com/geanlabs/gean/internal/types/gloas"
 	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
@@ -120,13 +121,17 @@ func TestHasherReadsEveryField(t *testing.T) {
 			return &heze.BeaconState{BlockRoots: s.BlockRoots, StateRoots: s.StateRoots, RandaoMixes: s.RandaoMixes, Slashings: s.Slashings}
 		})
 	})
-}
-
-func TestGloasHasherReadsEveryField(t *testing.T) {
-	c := minimalConfig(t)
-	readsEveryField(t, c, NewGloasHasher(c), func() *gloas.BeaconState {
-		s := emptyState(c)
-		return &gloas.BeaconState{BlockRoots: s.BlockRoots, StateRoots: s.StateRoots, RandaoMixes: s.RandaoMixes, Slashings: s.Slashings}
+	t.Run("gloas", func(t *testing.T) {
+		readsEveryField(t, c, NewGloasHasher(c), func() *gloas.BeaconState {
+			s := emptyState(c)
+			return &gloas.BeaconState{BlockRoots: s.BlockRoots, StateRoots: s.StateRoots, RandaoMixes: s.RandaoMixes, Slashings: s.Slashings}
+		})
+	})
+	t.Run("fulu", func(t *testing.T) {
+		readsEveryField(t, c, NewFuluHasher(c), func() *fulu.BeaconState {
+			s := emptyState(c)
+			return &fulu.BeaconState{BlockRoots: s.BlockRoots, StateRoots: s.StateRoots, RandaoMixes: s.RandaoMixes, Slashings: s.Slashings}
+		})
 	})
 }
 
@@ -154,7 +159,7 @@ func TestHasherOfManyChanges(t *testing.T) {
 func TestHashersShareTrees(t *testing.T) {
 	c := minimalConfig(t)
 	hashers := NewHashers(c)
-	for step := range 20 {
+	for step := range 40 {
 		s := emptyState(c)
 		s.Slot = types.Slot(step)
 		s.StateRoots[step%7][0] = byte(step)
@@ -163,7 +168,7 @@ func TestHashersShareTrees(t *testing.T) {
 		var got types.Root
 		var err error
 		var container any
-		switch validators := make([]heze.Validator, 3+step%5); step % 3 {
+		switch validators := make([]heze.Validator, 3+step%5); step % 4 {
 		case 0:
 			g := &gloas.BeaconState{BlockRoots: s.BlockRoots, StateRoots: s.StateRoots, RandaoMixes: s.RandaoMixes, Slashings: s.Slashings}
 			g.Balances, g.Validators = s.Balances, validators
@@ -175,6 +180,11 @@ func TestHashersShareTrees(t *testing.T) {
 			h.Balances, h.Validators = s.Balances, validators
 			container = h
 			got, err = hashers.Heze.Root(h)
+		case 2:
+			f := &fulu.BeaconState{BlockRoots: s.BlockRoots, StateRoots: s.StateRoots, RandaoMixes: s.RandaoMixes, Slashings: s.Slashings}
+			f.Balances, f.Validators = s.Balances, validators
+			container = f
+			got, err = hashers.Fulu.Root(f)
 		default:
 			s.Validators = make([]izar.Validator, 3+step%5)
 			container = s

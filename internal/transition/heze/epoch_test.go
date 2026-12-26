@@ -1,6 +1,7 @@
 package heze
 
 import (
+	"bytes"
 	"os"
 	"slices"
 	"testing"
@@ -20,7 +21,8 @@ func testConfig(t *testing.T) *types.Config {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := types.ParseConfig(data)
+	// The rules are those of the fork that the config has at an epoch.
+	c, err := types.ParseConfig(bytes.ReplaceAll(data, []byte("_FORK_EPOCH: 18446744073709551615"), []byte("_FORK_EPOCH: 0")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +188,7 @@ func TestNextSyncCommitteeIsActive(t *testing.T) {
 func TestExitChurnLimitIsWholeIncrements(t *testing.T) {
 	c := testConfig(t)
 	active := types.Gwei(c.ChurnLimitQuotientGloas) * (1000*eth + eth/2)
-	if got := getExitChurnLimit(c, active); got != 1000*eth {
+	if got := getExitChurnLimit(c, &heze.BeaconState{}, active); got != 1000*eth {
 		t.Errorf("churn %d, want %d", got, 1000*eth)
 	}
 }

@@ -4,18 +4,20 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/geanlabs/gean/internal/types/fulu"
 	"github.com/geanlabs/gean/internal/types/gloas"
 	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
 )
 
 func TestCopySharesNoSlice(t *testing.T) {
+	t.Run("fulu", copySharesNoSlice[fulu.BeaconState])
 	t.Run("gloas", copySharesNoSlice[gloas.BeaconState])
 	t.Run("heze", copySharesNoSlice[heze.BeaconState])
 	t.Run("izar", copySharesNoSlice[izar.BeaconState])
 }
 
-func copySharesNoSlice[S gloas.BeaconState | heze.BeaconState | izar.BeaconState](t *testing.T) {
+func copySharesNoSlice[S fulu.BeaconState | gloas.BeaconState | heze.BeaconState | izar.BeaconState](t *testing.T) {
 	s := new(S)
 	v := reflect.ValueOf(s).Elem()
 	for i := range v.NumField() {
@@ -38,12 +40,13 @@ func copySharesNoSlice[S gloas.BeaconState | heze.BeaconState | izar.BeaconState
 }
 
 func TestShare(t *testing.T) {
+	t.Run("fulu", sharesEqualLists[fulu.BeaconState])
 	t.Run("gloas", sharesEqualLists[gloas.BeaconState])
 	t.Run("heze", sharesEqualLists[heze.BeaconState])
 	t.Run("izar", sharesEqualLists[izar.BeaconState])
 }
 
-func sharesEqualLists[S gloas.BeaconState | heze.BeaconState | izar.BeaconState](t *testing.T) {
+func sharesEqualLists[S fulu.BeaconState | gloas.BeaconState | heze.BeaconState | izar.BeaconState](t *testing.T) {
 	from := new(S)
 	v := reflect.ValueOf(from).Elem()
 	fields := []string{"Validators", "Balances", "InactivityScores", "PreviousEpochParticipation", "CurrentEpochParticipation"}

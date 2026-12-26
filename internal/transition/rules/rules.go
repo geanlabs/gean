@@ -11,6 +11,7 @@ import (
 	"github.com/geanlabs/gean/internal/core/crypto/xmss"
 	"github.com/geanlabs/gean/internal/state"
 	"github.com/geanlabs/gean/internal/transition"
+	"github.com/geanlabs/gean/internal/transition/fulu"
 	"github.com/geanlabs/gean/internal/transition/gloas"
 	"github.com/geanlabs/gean/internal/transition/heze"
 	"github.com/geanlabs/gean/internal/transition/izar"
@@ -77,6 +78,8 @@ func New(c *types.Config) *Rules { return &Rules{config: c, hashers: state.NewHa
 
 func copyState(s *versioned.State) *versioned.State {
 	switch {
+	case s.Fulu != nil:
+		return &versioned.State{Fulu: state.Copy(s.Fulu)}
 	case s.Gloas != nil:
 		return &versioned.State{Gloas: state.Copy(s.Gloas)}
 	case s.Heze != nil:
@@ -88,6 +91,8 @@ func copyState(s *versioned.State) *versioned.State {
 // share makes s hold the lists of from that it has too, if both are of one fork.
 func share(s, from *versioned.State) {
 	switch {
+	case s.Fulu != nil && from.Fulu != nil:
+		state.Share(s.Fulu, from.Fulu)
 	case s.Gloas != nil && from.Gloas != nil:
 		state.Share(s.Gloas, from.Gloas)
 	case s.Heze != nil && from.Heze != nil:
@@ -105,13 +110,15 @@ func (r *Rules) Advance(s *versioned.State, slot types.Slot) (*versioned.State, 
 	}
 	s = copyState(s)
 	for {
-		next := s.Fork() + 1
+		start := types.FarFutureEpoch
+		// A fork that the network leaves out is gone through where the one after it starts.
+		for fork := s.Fork() + 1; fork <= types.Izar; fork++ {
+			start = min(start, r.config.ForkEpoch(fork))
+		}
 		to, upgrade := slot, false
-		if next <= types.Izar {
-			// The epoch is compared, as the first slot of a fork that never starts is too high to compute.
-			if start := r.config.ForkEpoch(next); types.Epoch(uint64(slot)/r.config.SlotsPerEpoch) >= start {
-				to, upgrade = types.Slot(uint64(start)*r.config.SlotsPerEpoch), true
-			}
+		// The epoch is compared, as the first slot of a fork that never starts is too high to compute.
+		if types.Epoch(uint64(slot)/r.config.SlotsPerEpoch) >= start {
+			to, upgrade = types.Slot(uint64(start)*r.config.SlotsPerEpoch), true
 		}
 		if s.Slot() < to {
 			if err := r.processSlots(s, to); err != nil {
@@ -121,21 +128,46 @@ func (r *Rules) Advance(s *versioned.State, slot types.Slot) (*versioned.State, 
 		if !upgrade {
 			return s, nil
 		}
-		if s.Gloas != nil {
-			s = &versioned.State{Heze: heze.UpgradeToHeze(r.config, s.Gloas)}
-			continue
+		var err error
+		if s, err = r.upgrade(s); err != nil {
+			return nil, err
 		}
-		post, err := izar.UpgradeToIzar(r.config, s.Heze)
+	}
+}
+
+// upgrade returns the first state of the next fork. It shares memory with s, which must not be used after. If the network
+// leaves that fork out, the state still says it is of the fork before, which signatures from then are for.
+func (r *Rules) upgrade(s *versioned.State) (*versioned.State, error) {
+	switch {
+	case s.Fulu != nil:
+		post, err := gloas.UpgradeToGloas(r.config, &r.committees, s.Fulu)
 		if err != nil {
 			return nil, err
 		}
-		s = &versioned.State{Izar: post}
+		if r.config.ForkEpoch(types.Gloas) == types.FarFutureEpoch {
+			post.Fork = s.Fulu.Fork
+		}
+		return &versioned.State{Gloas: post}, nil
+	case s.Gloas != nil:
+		before := s.Gloas.Fork
+		post := heze.UpgradeToHeze(r.config, s.Gloas)
+		if r.config.ForkEpoch(types.Heze) == types.FarFutureEpoch {
+			post.Fork = before
+		}
+		return &versioned.State{Heze: post}, nil
 	}
+	post, err := izar.UpgradeToIzar(r.config, s.Heze)
+	if err != nil {
+		return nil, err
+	}
+	return &versioned.State{Izar: post}, nil
 }
 
 // processSlots changes s, and stays in its fork.
 func (r *Rules) processSlots(s *versioned.State, slot types.Slot) error {
 	switch {
+	case s.Fulu != nil:
+		return fulu.ProcessSlots(r.config, r.hashers.Fulu, &r.committees, s.Fulu, slot)
 	case s.Gloas != nil:
 		return gloas.ProcessSlots(r.config, r.hashers.Gloas, &r.committees, s.Gloas, slot)
 	case s.Heze != nil:
@@ -147,6 +179,8 @@ func (r *Rules) processSlots(s *versioned.State, slot types.Slot) error {
 // Root returns the state's hash tree root.
 func (r *Rules) Root(s *versioned.State) (types.Root, error) {
 	switch {
+	case s.Fulu != nil:
+		return r.hashers.Fulu.Root(s.Fulu)
 	case s.Gloas != nil:
 		return r.hashers.Gloas.Root(s.Gloas)
 	case s.Heze != nil:
@@ -158,7 +192,10 @@ func (r *Rules) Root(s *versioned.State) (types.Root, error) {
 // Branches returns the root of a state from before Izar, and for each index of a field the hashes that lead to it from the
 // field's root, the lowest first.
 func (r *Rules) Branches(s *versioned.State, indices ...int) (types.Root, [][]types.Root, error) {
-	if s.Gloas != nil {
+	switch {
+	case s.Fulu != nil:
+		return r.hashers.Fulu.Branches(s.Fulu, indices...)
+	case s.Gloas != nil:
 		return r.hashers.Gloas.Branches(s.Gloas, indices...)
 	}
 	return r.hashers.Heze.Branches(s.Heze, indices...)
@@ -181,9 +218,12 @@ func (r *Rules) VerifyProposer(parent *versioned.State, b *versioned.Block, v Ve
 		return err
 	}
 	var signature types.BLSSignature
-	if b.Gloas != nil {
+	switch {
+	case b.Fulu != nil:
+		signature = b.Fulu.Signature
+	case b.Gloas != nil:
 		signature = b.Gloas.Signature
-	} else {
+	default:
 		signature = b.Heze.Signature
 	}
 	header := b.Header()
@@ -199,6 +239,8 @@ func (r *Rules) Apply(parent *versioned.State, b *versioned.Block, v Verifiers) 
 		return nil, err
 	}
 	switch {
+	case b.Fulu != nil:
+		err = fulu.ApplyBlock(r.config, r.hashers.Fulu, &r.committees, s.Fulu, b.Fulu, v.BLS)
 	case b.Gloas != nil:
 		err = gloas.ApplyBlock(r.config, r.hashers.Gloas, &r.committees, s.Gloas, b.Gloas, v.BLS)
 	case b.Heze != nil:
@@ -222,6 +264,8 @@ func (r *Rules) Seal(before *versioned.State, b *versioned.Block, v Verifiers) (
 	s := copyState(before)
 	var err error
 	switch {
+	case b.Fulu != nil:
+		err = fulu.Seal(r.config, r.hashers.Fulu, &r.committees, s.Fulu, &b.Fulu.Message, v.BLS)
 	case b.Gloas != nil:
 		err = gloas.Seal(r.config, r.hashers.Gloas, &r.committees, s.Gloas, &b.Gloas.Message, v.BLS)
 	case b.Heze != nil:
@@ -243,6 +287,13 @@ func (r *Rules) BlockRewards(parent *versioned.State, b *versioned.Block) (trans
 	}
 	if b.Izar != nil {
 		return izar.ProcessBlock(r.config, s.Izar, &b.Izar.Message, Trusting.XMSS)
+	}
+	if b.Fulu != nil {
+		p, err := fulu.ProcessUnsigned(r.config, &r.committees, s.Fulu, &b.Fulu.Message, Trusting.BLS)
+		if err != nil {
+			return transition.BlockRewards{}, err
+		}
+		return p.Rewards, nil
 	}
 	p, block, err := r.processor(s, b)
 	if err != nil {
@@ -294,9 +345,12 @@ func (r *Rules) advancedCopy(parent *versioned.State, b *versioned.Block) (*vers
 // processor returns what applies a block from before Izar to a state, and the block as Heze has it.
 func (r *Rules) processor(s *versioned.State, b *versioned.Block) (*heze.BlockProcessor, *hezetypes.BeaconBlock, error) {
 	var block *hezetypes.BeaconBlock
-	if b.Gloas != nil {
+	switch {
+	case b.Fulu != nil:
+		block = b.Fulu.Message.Heze()
+	case b.Gloas != nil:
 		block = b.Gloas.Message.Heze()
-	} else {
+	default:
 		block = &b.Heze.Message
 	}
 	p, err := heze.NewBlockProcessor(r.config, &r.committees, s.AsHeze(), Trusting.BLS)

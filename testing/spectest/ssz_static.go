@@ -20,6 +20,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/geanlabs/gean/internal/types"
+	"github.com/geanlabs/gean/internal/types/fulu"
 	"github.com/geanlabs/gean/internal/types/gloas"
 	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
@@ -156,7 +157,33 @@ func zero[T any]() any { return new(T) }
 
 // containers makes a zero value of each container of a fork, by the spec's name for it.
 var containers = map[string]map[string]func() any{
-	"gloas": gloasContainers(), "heze": hezeContainers, "izar": izarContainers,
+	"fulu": fuluContainers(), "gloas": gloasContainers(), "heze": hezeContainers, "izar": izarContainers,
+}
+
+// fuluContainers has Gloas's for those that are the same in both forks.
+func fuluContainers() map[string]func() any {
+	containers := gloasContainers()
+	// These are of the network, and not the same.
+	for _, name := range []string{
+		"AggregateAndProof", "SignedAggregateAndProof", "DataColumnSidecar", "NewPayloadRequest", "PartialDataColumnGroupID",
+		"PartialDataColumnPartsMetadata", "PartialDataColumnSidecar", "LightClientBootstrap", "LightClientFinalityUpdate",
+		"LightClientHeader", "LightClientOptimisticUpdate", "LightClientUpdate",
+	} {
+		delete(containers, name)
+	}
+	maps.Copy(containers, map[string]func() any{
+		"Attestation":            zero[fulu.Attestation],
+		"AttesterSlashing":       zero[fulu.AttesterSlashing],
+		"BeaconBlock":            zero[fulu.BeaconBlock],
+		"BeaconBlockBody":        zero[fulu.BeaconBlockBody],
+		"BeaconState":            zero[fulu.BeaconState],
+		"ExecutionPayload":       zero[fulu.ExecutionPayload],
+		"ExecutionPayloadHeader": zero[fulu.ExecutionPayloadHeader],
+		"ExecutionRequests":      zero[fulu.ExecutionRequests],
+		"IndexedAttestation":     zero[fulu.IndexedAttestation],
+		"SignedBeaconBlock":      zero[fulu.SignedBeaconBlock],
+	})
+	return containers
 }
 
 // gloasContainers has Heze's for those that are the same in both forks.
