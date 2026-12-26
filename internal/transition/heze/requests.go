@@ -147,14 +147,21 @@ func requestedValidators(requests *izar.ExecutionRequests) []types.BLSPubkey {
 func (p *BlockProcessor) lookUp(pubkeys []types.BLSPubkey) {
 	missing := 0
 	for _, pubkey := range pubkeys {
-		if _, ok := p.validators[pubkey]; !ok {
-			p.validators[pubkey] = -1
-			missing++
+		if _, ok := p.validators[pubkey]; ok {
+			continue
 		}
+		if i, ok := p.cache.place(p.state, pubkey); ok {
+			p.validators[pubkey] = i
+			continue
+		}
+		p.validators[pubkey] = -1
+		missing++
 	}
 	for i := 0; i < len(p.state.Validators) && missing > 0; i++ {
-		if index, ok := p.validators[p.state.Validators[i].Pubkey]; ok && index < 0 {
-			p.validators[p.state.Validators[i].Pubkey] = i
+		pubkey := p.state.Validators[i].Pubkey
+		if index, ok := p.validators[pubkey]; ok && index < 0 {
+			p.validators[pubkey] = i
+			p.cache.found(pubkey, i)
 			missing--
 		}
 	}

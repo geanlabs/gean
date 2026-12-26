@@ -23,6 +23,8 @@ type Keeper struct {
 	mu sync.Mutex
 	// signed has the blocks after the finalized one.
 	signed map[types.Root]*signature
+	// lastFinalized is the finalized block that was found last. All blocks of an epoch have the same.
+	lastFinalized Place
 	// starts has the bootstraps of blocks from the finalized one on that a checkpoint may have.
 	starts map[types.Root]*gloas.LightClientBootstrap
 }
@@ -123,10 +125,19 @@ func (k *Keeper) finalizedBlock(root types.Root) (types.Root, types.Slot, bool, 
 		oldest, err := k.store.Oldest()
 		return oldest.Root, 0, oldest.Slot == 0, err
 	}
+	k.mu.Lock()
+	last := k.lastFinalized
+	k.mu.Unlock()
+	if last.Root == root {
+		return root, last.Slot, true, nil
+	}
 	block, err := k.store.EncodedBlock(root)
 	if err != nil || block == nil {
 		return root, 0, false, err
 	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.lastFinalized = Place{block.Slot, root}
 	return root, block.Slot, true, nil
 }
 
