@@ -32,6 +32,7 @@ const (
 	forkchoiceUpdatedTimeout = 8 * time.Second
 	getPayloadTimeout        = time.Second
 	getBlobsTimeout          = time.Second
+	clientVersionTimeout     = time.Second
 )
 
 // maxResponseBytes bounds what is read of a response. The largest, a built payload, carries its
@@ -134,6 +135,24 @@ func (c *Client) call(ctx context.Context, timeout time.Duration, method string,
 		return fmt.Errorf("%s: %w", method, err)
 	}
 	return nil
+}
+
+// ClientVersion names a client and its build.
+//
+// https://github.com/ethereum/execution-apis/blob/main/src/engine/identification.md#clientversionv1
+type ClientVersion struct {
+	Code    string `json:"code"`
+	Name    string `json:"name"`
+	Version string `json:"version"`
+	Commit  string `json:"commit"`
+}
+
+// ClientVersions returns the execution client's version, or several if it stands for more clients. It is told the
+// version of this one.
+//
+// https://github.com/ethereum/execution-apis/blob/main/src/engine/identification.md#engine_getclientversionv1
+func (c *Client) ClientVersions(ctx context.Context, own ClientVersion) (versions []ClientVersion, err error) {
+	return versions, c.call(ctx, clientVersionTimeout, "engine_getClientVersionV1", &versions, own)
 }
 
 // Validity is what the execution client makes of a payload.

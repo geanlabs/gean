@@ -97,6 +97,14 @@ func add[T any](bySlot map[types.Slot][]T, slot types.Slot, value T) {
 	maps.DeleteFunc(bySlot, func(old types.Slot, _ []T) bool { return old+2 < slot })
 }
 
+// PayloadVotes returns those of all slots.
+func (p *BLS) PayloadVotes() (votes []*hezetypes.PayloadAttestationMessage) {
+	for _, slot := range slices.Sorted(maps.Keys(p.payloadVotes)) {
+		votes = append(votes, p.payloadVotes[slot]...)
+	}
+	return votes
+}
+
 // Operations returns all there is for a block of a slot. The caller may keep it.
 func (p *BLS) Operations(slot types.Slot) *heze.Operations {
 	operations := &heze.Operations{

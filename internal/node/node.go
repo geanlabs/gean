@@ -160,9 +160,9 @@ func Run(ctx context.Context, cfg Config) (err error) {
 		// All that measures has stopped by then.
 		defer recorder.Close()
 	}
+	engine := execution.NewClient(c, cfg.ExecutionURL, secret, cfg.Clock)
 	n.chain, err = chain.New(ctx, chain.Options{
-		Config: c, Importer: i, Store: st, Clock: cfg.Clock,
-		Engine:      execution.NewClient(c, cfg.ExecutionURL, secret, cfg.Clock),
+		Config: c, Importer: i, Store: st, Clock: cfg.Clock, Engine: engine,
 		GenesisRoot: genesis.GenesisValidatorsRoot(), GenesisTimeMs: genesis.GenesisTime() * 1000,
 		Sampled: sampled, Custody: custody,
 		Wanted:    func(from peer.ID, missing validate.Missing) { n.syncer.Want(from, missing) },
@@ -178,7 +178,10 @@ func Run(ctx context.Context, cfg Config) (err error) {
 
 	var servers []*httpapi.Server
 	if cfg.APIAddress != "" {
-		handler := api.Handler(api.Options{Chain: n.chain, Host: n.host, Gossip: n.gossip, Behind: n.syncer.Behind, Version: version.String()})
+		handler := api.Handler(api.Options{
+			Chain: n.chain, Host: n.host, Gossip: n.gossip, Behind: n.syncer.Behind,
+			Version: version.String(), ExecutionVersion: engine.ClientVersions,
+		})
 		servers = append(servers, httpapi.New("beacon API", cfg.APIAddress, handler, 0))
 	}
 	if cfg.MetricsAddress != "" {

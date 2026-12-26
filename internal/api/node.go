@@ -1,18 +1,37 @@
 package api
 
 import (
+	"encoding/hex"
 	"maps"
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/geanlabs/gean/internal/core/p2p/host"
+	"github.com/geanlabs/gean/internal/execution"
 	"github.com/geanlabs/gean/internal/p2p"
 	"github.com/geanlabs/gean/internal/types"
 )
 
 func (a *api) version(*http.Request) (*answer, error) {
 	return &answer{data: map[string]any{"version": a.Version}}, nil
+}
+
+// versions returns this client's version and that of the execution client, if it tells.
+func (a *api) versions(r *http.Request) (*answer, error) {
+	name, commit, _ := strings.Cut(a.Version, "/")
+	own := execution.ClientVersion{Code: "GN", Name: name, Version: a.Version, Commit: "0x00000000"}
+	if digits, err := hex.DecodeString(commit); err == nil && len(digits) == 4 {
+		own.Commit = hexString(digits)
+	}
+	data := map[string]any{"beacon_node": own}
+	if a.ExecutionVersion != nil {
+		if versions, err := a.ExecutionVersion(r.Context(), own); err == nil && len(versions) > 0 {
+			data["execution_client"] = versions[0]
+		}
+	}
+	return &answer{data: data}, nil
 }
 
 func (a *api) identity(*http.Request) (*answer, error) {

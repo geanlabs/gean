@@ -311,6 +311,18 @@ func TestExecutionRequests(t *testing.T) {
 	}
 }
 
+func TestClientVersions(t *testing.T) {
+	c, last := newTestClient(t, `"result":[{"code":"GE","name":"go-ethereum","version":"1.16.4","commit":"0x0a1b2c3d"}]`)
+	own := ClientVersion{Code: "GN", Name: "gean", Version: "gean/01020304", Commit: "0x01020304"}
+	got, err := c.ClientVersions(t.Context(), own)
+	if want := []ClientVersion{{"GE", "go-ethereum", "1.16.4", "0x0a1b2c3d"}}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("versions %v, %v, want %v", got, err, want)
+	}
+	if want := `{"code":"GN","name":"gean","version":"gean/01020304","commit":"0x01020304"}`; last.Method != "engine_getClientVersionV1" || len(last.Params) != 1 || string(last.Params[0]) != want {
+		t.Errorf("request %s %s, want %s", last.Method, last.Params, want)
+	}
+}
+
 func TestWrongSecretIsRefused(t *testing.T) {
 	client, _ := newTestClient(t, `"result":{"status":"VALID"}`)
 	client.secret = [32]byte{9}

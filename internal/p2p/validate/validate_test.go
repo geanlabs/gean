@@ -84,7 +84,7 @@ func TestPruneKeepsWhatStillCounts(t *testing.T) {
 	c.payloads[last] = knownPayload{}
 	for _, s := range []types.Slot{slot, slot - 1, slot - 20} {
 		c.payloadAttestations[slotVote{slot: s}] = true
-		c.preferences[preferencesKey{slot: s}] = &izar.ProposerPreferences{}
+		c.preferences[preferencesKey{slot: s}] = &versioned.Preferences{}
 		epoch := types.Epoch(uint64(s) / c.config.SlotsPerEpoch)
 		c.attestations[epochVote{epoch: epoch}] = true
 		c.aggregators[epochVote{epoch: epoch}] = true

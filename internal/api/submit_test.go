@@ -147,6 +147,20 @@ func TestSubmitVotes(t *testing.T) {
 			t.Errorf("votes: status %d, %v", code, got)
 		}
 	}
+	pool := func(query string) []any {
+		t.Helper()
+		code, got := f.get("GET", path+query, "")
+		if code != 200 || at(t, got, "version") != "izar" {
+			t.Fatalf("pool: status %d, %v", code, got)
+		}
+		return at(t, got, "data").([]any)
+	}
+	if got := pool(""); len(got) != len(votes) || at(t, got[0], "data.slot") != decimal(votes[0].Data.Slot) {
+		t.Errorf("%d votes in the pool, want %d", len(got), len(votes))
+	}
+	if got := pool("?slot=1"); len(got) != 0 {
+		t.Errorf("%d votes of slot 1", len(got))
+	}
 	for _, body := range []string{`{}`, `[{}]`, `[1]`, `["x"]`} {
 		if code, _ := f.get("POST", path, body); code != 400 {
 			t.Errorf("%s: status %d, want 400", body, code)
@@ -166,5 +180,8 @@ func TestSubmitSlashing(t *testing.T) {
 	slashing.SignedHeader1.Message.ProposerIndex = 4
 	if code, _ := f.get("POST", path, toJSON(t, slashing)); code != 400 {
 		t.Errorf("headers of two proposers: status %d, want 400", code)
+	}
+	if _, got := f.get("GET", path, ""); len(at(t, got, "data").([]any)) != 1 || at(t, got, "data.0.signed_header_1.message.proposer_index") != "3" {
+		t.Errorf("slashings in the pool: %v", got)
 	}
 }
