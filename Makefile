@@ -51,8 +51,8 @@ docker-build: ## Build the Docker image DOCKER_IMAGE:DOCKER_TAG
 test: $(LEAN_XMSS_LIB) ## Run unit tests
 	go test ./... -v -count=1
 
-spectest: ## Run the reference tests (make spec-tests, or GEAN_SPEC_TESTS_DIR)
-	go test -tags spectests ./testing/spectest/ -count=1 -v
+spectest: $(LEAN_XMSS_LIB) ## Run the reference tests (make spec-tests, or GEAN_SPEC_TESTS_DIR and GEAN_LEAN_SPEC_TESTS)
+	go test -tags spectests ./testing/spectest/ ./testing/spectest/lean -count=1 -v
 
 # The reference tests of the consensus-specs release pins.env names, one tarball per preset and one
 # for what no preset changes, each checked against its pinned digest. A tarball holds every fork's
@@ -60,7 +60,11 @@ spectest: ## Run the reference tests (make spec-tests, or GEAN_SPEC_TESTS_DIR)
 SPEC_TESTS_STAMP := spectests/.commit-$(CONSENSUS_SPECS_COMMIT)
 SPEC_TESTS_URL := https://github.com/ethereum/consensus-specs/releases/download/$(CONSENSUS_SPECS_VERSION)
 
-spec-tests: $(SPEC_TESTS_STAMP) ## Download the reference tests into spectests/
+# Those of lean, which its spec publishes under a tag that moves.
+LEAN_SPEC_TESTS_STAMP := spectests/lean/.sha256-$(LEAN_SPEC_TESTS_SHA256)
+LEAN_SPEC_TESTS_URL := https://github.com/leanEthereum/leanSpec/releases/download/latest/fixtures-prod-scheme.tar.gz
+
+spec-tests: $(SPEC_TESTS_STAMP) $(LEAN_SPEC_TESTS_STAMP) ## Download the reference tests into spectests/
 
 $(SPEC_TESTS_STAMP):
 	@rm -rf spectests.download
@@ -79,6 +83,16 @@ $(SPEC_TESTS_STAMP):
 	done
 	rm -rf spectests
 	mv spectests.download/tests spectests
+	rm -rf spectests.download
+	touch $@
+
+# After the others, whose directory it is in.
+$(LEAN_SPEC_TESTS_STAMP): | $(SPEC_TESTS_STAMP)
+	@rm -rf spectests.download spectests/lean
+	@mkdir -p spectests.download spectests/lean
+	curl --fail --silent --show-error --location --retry 3 --output spectests.download/lean.tar.gz $(LEAN_SPEC_TESTS_URL)
+	@printf '%s  %s\n' $(LEAN_SPEC_TESTS_SHA256) spectests.download/lean.tar.gz | sha256sum --check --quiet
+	tar -xzf spectests.download/lean.tar.gz -C spectests/lean --strip-components=1 fixtures/consensus
 	rm -rf spectests.download
 	touch $@
 

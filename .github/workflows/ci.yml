@@ -101,6 +101,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      - uses: $/.github/actions/lean-xmss
       - id: pins
         run: echo "key=spectests-$(cat pins.env Makefile | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
       - id: cache

@@ -28,9 +28,11 @@ var runners = map[string]func(t *testing.T, raw json.RawMessage){
 	"api_endpoint":     runAPI,
 	"fork_choice":      runForkChoice,
 	"justifiability":   runJustifiability,
+	"networking_codec": runCodec,
 	"slot_clock":       runSlotClock,
 	"ssz":              runSSZ,
 	"state_transition": runStateTransition,
+	"sync":             runCheckpoint,
 }
 
 // testsDir is where the tests are.
@@ -39,6 +41,16 @@ func testsDir() string {
 		return root
 	}
 	return "../../../spectests/lean"
+}
+
+const keysOfBefore = "these are of the scheme before leanVM's"
+
+// skipped are the kinds of tests that gean cannot run, and why.
+var skipped = map[string]string{
+	"gossipsub_handler":            "the rules of gossip are libp2p's, which tests them itself",
+	"poseidon_permutation":         keysOfBefore,
+	"verify_signatures":            keysOfBefore,
+	"verify_single_message_proofs": keysOfBefore,
 }
 
 func TestSpec(t *testing.T) {
@@ -56,8 +68,11 @@ func TestSpec(t *testing.T) {
 	for _, kind := range kinds {
 		t.Run(kind.Name(), func(t *testing.T) {
 			run := runners[kind.Name()]
+			if why := skipped[kind.Name()]; why != "" {
+				t.Skip(why)
+			}
 			if run == nil {
-				t.Skip("gean does not run these yet")
+				t.Fatal("no code for these tests")
 			}
 			dir := filepath.Join(root, "consensus", kind.Name())
 			err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
