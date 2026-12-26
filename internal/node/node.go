@@ -84,8 +84,8 @@ type node struct {
 }
 
 // Run runs a node until ctx is done, or until it cannot go on.
-func Run(ctx context.Context, cfg Config) (err error) {
-	ctx, cancel := context.WithCancel(ctx)
+func Run(asked context.Context, cfg Config) (err error) {
+	ctx, cancel := context.WithCancel(asked)
 	defer cancel()
 	if cfg.Clock == nil {
 		cfg.Clock = clock.Real{}
@@ -110,6 +110,12 @@ func Run(ctx context.Context, cfg Config) (err error) {
 		return fmt.Errorf("open the store: %w", err)
 	}
 	defer func() { err = errors.Join(err, backend.Close()) }()
+	defer func() {
+		// Being told to stop while it starts is no failure.
+		if asked.Err() != nil && errors.Is(err, context.Canceled) {
+			err = nil
+		}
+	}()
 	st := store.New(c, backend)
 	i, err := openChain(ctx, &cfg, network, st)
 	if err != nil {

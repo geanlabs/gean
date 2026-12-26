@@ -231,3 +231,14 @@ func TestNodesSync(t *testing.T) {
 	start(t, b)
 	waitForMetric(t, b.MetricsAddress, "beacon_head_slot 60")
 }
+
+// A node that is told to stop while it still starts ends without an error.
+func TestStopWhileStarting(t *testing.T) {
+	chain := testchain.New(t)
+	n := newNetwork(t, chain, clock.NewFake(clock.FromUnixMilli(chain.Genesis.State.GenesisTime*1000)))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := node.Run(ctx, n.config("a")); err != nil {
+		t.Errorf("node: %v", err)
+	}
+}
