@@ -198,6 +198,9 @@ func TestFailedWrite(t *testing.T) {
 	if len(blocks) != int(last)+1 {
 		t.Errorf("%d blocks up to slot %d", len(blocks), last)
 	}
+	if blocks, err = c.Range(3, 6); err != nil || len(blocks) != 3 || blocks[0].Slot != 3 {
+		t.Errorf("slots 3 to 5: %+v, %v", blocks, err)
+	}
 }
 
 // Many proofs of one vote do not push out the others, or each other.
