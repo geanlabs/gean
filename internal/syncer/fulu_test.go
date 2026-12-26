@@ -116,10 +116,7 @@ func TestBackfillOverTheChangeToGloas(t *testing.T) {
 			client.connect(server)
 			client.sync()
 			client.eventually("the head", func() bool { return client.chain.Status().HeadRoot == server.chain.Status().HeadRoot })
-			client.eventually("the first block", func() bool {
-				oldest, err := client.chain.Store.Oldest()
-				return err == nil && oldest.Slot == 0
-			})
+			client.eventually("the first block", func() bool { return client.chain.Status().EarliestAvailableSlot == 0 })
 			client.eventually("the last payload", func() bool { return len(client.slots(client.chain.EnvelopesByRange(20, 1))) == 1 })
 			client.same(server, 0)
 		})
