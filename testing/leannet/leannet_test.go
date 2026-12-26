@@ -6,6 +6,7 @@ package leannet
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -29,6 +30,10 @@ const (
 	port       = 19000 // for peers; each node has the next, as it does of those below
 	apiPort    = 15052
 	metrics    = 15152
+	// slot is long, as the clients share one machine and each proof uses all of it. A block of ethlambda
+	// with 3 proofs takes 11 seconds there, in which it handles no messages. In slots of 4 seconds it can
+	// fall behind for good.
+	slot = 12 * time.Second
 	// target is how far finality has to get.
 	target = 6
 )
@@ -105,19 +110,20 @@ func startOther(t *testing.T, i int, network, name, logs string, flags ...string
 	})
 }
 
+// TestNetwork has a test for each client, in which that one proves the votes.
 func TestNetwork(t *testing.T) {
 	logs := os.Getenv("LEANNET_LOGS")
 	if logs == "" {
 		logs = t.TempDir()
 	}
-	// Before the clock of the first network runs.
+	// Before the clock of a network runs.
 	if out, err := exec.Command("docker", "pull", "--quiet", image).CombinedOutput(); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
 	for _, geanProves := range []bool{true, false} {
-		name := "gean proves votes"
+		name := "gean"
 		if !geanProves {
-			name = "the other client proves votes"
+			name = "other"
 		}
 		t.Run(name, func(t *testing.T) { testNetwork(t, geanProves, logs) })
 	}
@@ -131,12 +137,20 @@ func testNetwork(t *testing.T, geanProves bool, logs string) {
 	}, io.Discard); err != nil {
 		t.Fatal(err)
 	}
+	config, err := os.OpenFile(filepath.Join(network, keygen.ConfigFile), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = fmt.Fprintf(config, "MILLISECONDS_PER_SLOT: %d\n", slot.Milliseconds())
+	if err := errors.Join(err, config.Close()); err != nil {
+		t.Fatal(err)
+	}
 	startGean(t, 0, "node0", node.Config{NetworkDir: network, Aggregator: geanProves})
 	if geanProves {
 		startOther(t, 1, network, "node1", logs)
 	} else {
 		// It comes late, and has to get gean's first blocks by itself.
-		time.Sleep(time.Until(genesis.Add(5 * types.DefaultSlotMs * time.Millisecond)))
+		time.Sleep(time.Until(genesis.Add(5 * slot)))
 		startOther(t, 1, network, "node1", logs, "--is-aggregator")
 	}
 
@@ -177,10 +191,11 @@ func testNetwork(t *testing.T, geanProves bool, logs string) {
 func eventually(t *testing.T, what string, wrong func() string) {
 	t.Helper()
 	why := ""
-	for end := time.Now().Add(4 * time.Minute); time.Now().Before(end); time.Sleep(250 * time.Millisecond) {
+	const wait = 25 * slot
+	for end := time.Now().Add(wait); time.Now().Before(end); time.Sleep(250 * time.Millisecond) {
 		if why = wrong(); why == "" {
 			return
 		}
 	}
-	t.Fatalf("%s: not after 4 minutes: %s", what, why)
+	t.Fatalf("%s: not after %v: %s", what, wait, why)
 }
