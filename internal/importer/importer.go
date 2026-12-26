@@ -3,6 +3,7 @@
 package importer
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -61,6 +62,11 @@ var ErrInvalidBlock = errors.New("invalid block")
 
 // recentEpochs is how many epochs before the newest block states are held for.
 const recentEpochs = 2
+
+// maxValidatorLists is how many lists of validators the states held may have in all. A state has its parent's unless its
+// block changed a validator, and on a large network each takes as much memory as all else of ten states. One operator
+// that leaves with many validators has all blocks for hours change some.
+const maxValidatorLists = 8
 
 // New starts the chain of an empty store at an anchor block and its post state, and returns its
 // importer.
@@ -751,6 +757,27 @@ func seatsOf(committee []types.ValidatorIndex, validator types.ValidatorIndex) [
 	return seats
 }
 
+// limitLists drops the oldest states until those held have few enough lists of validators. The head's stays, as messages
+// are checked with it.
+func (i *Importer) limitLists() {
+	lists := map[any]bool{}
+	head := i.forkChoice.Head().Root
+	if s := i.states[head]; s != nil {
+		lists[s.ValidatorList()] = true
+	}
+	newestFirst := slices.SortedFunc(maps.Keys(i.states), func(a, b types.Root) int {
+		return cmp.Compare(i.states[b].Slot(), i.states[a].Slot())
+	})
+	for _, root := range newestFirst {
+		list := i.states[root].ValidatorList()
+		if !lists[list] && len(lists) == maxValidatorLists {
+			delete(i.states, root)
+			continue
+		}
+		lists[list] = true
+	}
+}
+
 // prune drops what finality has settled, and states that are not recent.
 func (i *Importer) prune() error {
 	i.settleLightClients()
@@ -764,6 +791,7 @@ func (i *Importer) prune() error {
 	maps.DeleteFunc(i.states, func(_ types.Root, s *versioned.State) bool {
 		return s.Slot()+types.Slot(recentEpochs*i.config.SlotsPerEpoch) < i.newest
 	})
+	i.limitLists()
 	finalized := transition.ComputeStartSlotAtEpoch(i.config, i.forkChoice.Finalized().Epoch)
 	maps.DeleteFunc(i.invalid, func(_ types.Root, of refused) bool { return of.slot <= finalized })
 	// Votes no longer come for a target before the previous epoch.
