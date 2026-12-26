@@ -2,6 +2,7 @@ package keygen
 
 import (
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -67,6 +68,7 @@ func TestOptions(t *testing.T) {
 		"no nodes":            func(o *Options) { o.Nodes = 0 },
 		"idle node":           func(o *Options) { o.Nodes = 5 },
 		"ports past the last": func(o *Options) { o.Port = 65533 },
+		"huge port":           func(o *Options) { o.Port = math.MaxInt },
 		"no slots":            func(o *Options) { o.Slots = 0 },
 		"too many slots":      func(o *Options) { o.Slots = 1<<32 + 1 },
 	} {

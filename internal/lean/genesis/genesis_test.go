@@ -22,7 +22,7 @@ MILLISECONDS_PER_SLOT: 6000
 GENESIS_VALIDATORS:
   - attestation_pubkey: "` + a + `"
     proposal_pubkey: "0x` + b + `"
-  - {attestation_pubkey: ` + b + `, proposal_pubkey: ` + a + `}
+  - {attestation_pubkey: ` + strings.Repeat("c3", 32) + `, proposal_pubkey: ` + strings.Repeat("d4", 32) + `}
 `))
 	if err != nil {
 		t.Fatal(err)
@@ -34,7 +34,7 @@ GENESIS_VALIDATORS:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := state.CheckValidators(); err != nil || len(state.Validators) != 2 || state.Validators[1].AttestationPubkey[0] != 0xb2 {
+	if err := state.CheckValidators(); err != nil || len(state.Validators) != 2 || state.Validators[1].AttestationPubkey[0] != 0xc3 {
 		t.Errorf("validators %v: %v", state.Validators, err)
 	}
 	if err := c.Check(state); err != nil {
@@ -59,15 +59,17 @@ func TestParseRefuses(t *testing.T) {
 		t.Fatal(c, err)
 	}
 	for name, config := range map[string]string{
-		"no time":         strings.Replace(good, "GENESIS_TIME", "TIME", 1),
-		"no validators":   "GENESIS_TIME: 5",
-		"many validators": good + strings.Repeat(validator, types.ValidatorRegistryLimit),
-		"short key":       strings.Replace(good, "a1a1", "a1", 1),
-		"no hex":          strings.Replace(good, "a1a1", "xyxy", 1),
-		"one key":         strings.Replace(good, ", proposal_pubkey: "+b, "", 1),
-		"fast slots":      good + "\nMILLISECONDS_PER_SLOT: 3995",
-		"uneven slots":    good + "\nMILLISECONDS_PER_SLOT: 4001",
-		"slots of zero":   good + "\nMILLISECONDS_PER_SLOT: 0",
+		"no time":           strings.Replace(good, "GENESIS_TIME", "TIME", 1),
+		"no validators":     "GENESIS_TIME: 5",
+		"many validators":   good + strings.Repeat(validator, types.ValidatorRegistryLimit),
+		"short key":         strings.Replace(good, "a1a1", "a1", 1),
+		"no hex":            strings.Replace(good, "a1a1", "xyxy", 1),
+		"one key":           strings.Replace(good, ", proposal_pubkey: "+b, "", 1),
+		"a validator twice": good + validator,
+		"one key for both":  strings.Replace(good, b, a, 1),
+		"fast slots":        good + "\nMILLISECONDS_PER_SLOT: 3995",
+		"uneven slots":      good + "\nMILLISECONDS_PER_SLOT: 4001",
+		"slots of zero":     good + "\nMILLISECONDS_PER_SLOT: 0",
 	} {
 		if _, err := Parse([]byte(config)); err == nil {
 			t.Errorf("accepted a config with %s", name)

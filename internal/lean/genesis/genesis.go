@@ -56,10 +56,16 @@ func Parse(data []byte) (*Config, error) {
 		return nil, fmt.Errorf("GENESIS_VALIDATORS has %d validators, not 1 to %d", n, types.ValidatorRegistryLimit)
 	}
 	c := &Config{GenesisTime: *file.GenesisTime, SlotMs: file.SlotMs}
+	seen := make(map[pubkey]bool)
 	for i, v := range file.Validators {
 		if v.Attestation == (pubkey{}) || v.Proposal == (pubkey{}) {
 			return nil, fmt.Errorf("validator %d lacks a key", i)
 		}
+		// One signature would count for all validators with its key, and a key must not sign twice at a slot.
+		if seen[v.Attestation] || seen[v.Proposal] || v.Attestation == v.Proposal {
+			return nil, fmt.Errorf("validator %d has a key that is in use already", i)
+		}
+		seen[v.Attestation], seen[v.Proposal] = true, true
 		c.Validators = append(c.Validators, types.Validator{
 			AttestationPubkey: types.Pubkey(v.Attestation),
 			ProposalPubkey:    types.Pubkey(v.Proposal),

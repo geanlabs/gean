@@ -46,8 +46,8 @@ func (o *Options) check() error {
 		return fmt.Errorf("%d validators, not 1 to %d", o.Validators, types.ValidatorRegistryLimit)
 	case o.Nodes < 1 || o.Nodes > o.Validators:
 		return fmt.Errorf("%d nodes, not 1 to one for each validator", o.Nodes)
-	case o.Port < 1 || o.Port+o.Nodes-1 > math.MaxUint16:
-		return fmt.Errorf("ports %d to %d are not all ports", o.Port, o.Port+o.Nodes-1)
+	case o.Port < 1 || o.Port > math.MaxUint16-(o.Nodes-1):
+		return fmt.Errorf("no ports for %d nodes from %d on", o.Nodes, o.Port)
 	case o.Slots < 1 || o.Slots > 1<<32:
 		return fmt.Errorf("keys for %d slots, not 1 to 2^32", o.Slots)
 	}
