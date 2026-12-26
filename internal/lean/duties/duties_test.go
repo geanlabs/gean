@@ -50,6 +50,10 @@ type skewed struct {
 
 func (s *skewed) Now() time.Time { return s.Fake.Now().Add(-time.Duration(s.back.Load())) }
 
+func (s *skewed) TimerAt(t time.Time) clock.Timer {
+	return s.Fake.TimerAt(t.Add(time.Duration(s.back.Load())))
+}
+
 func (n *node) send(m any) error {
 	n.sent <- published{m, clock.UnixMilli(n.clock)}
 	return nil

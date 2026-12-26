@@ -30,6 +30,17 @@ func (f *Fake) Now() time.Time {
 func (f *Fake) NewTimer(d time.Duration) Timer {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	return f.newTimerLocked(d)
+}
+
+// TimerAt returns a timer that fires once the fake time reaches t, which may be now.
+func (f *Fake) TimerAt(t time.Time) Timer {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.newTimerLocked(t.Sub(f.now))
+}
+
+func (f *Fake) newTimerLocked(d time.Duration) Timer {
 	t := &fakeTimer{clock: f, ch: make(chan time.Time, 1)}
 	t.armLocked(d)
 	f.timers = append(f.timers, t)

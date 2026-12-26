@@ -29,6 +29,7 @@ const (
 	ConfigFile     = "config.yaml"
 	ValidatorsFile = "annotated_validators.yaml"
 	NodesFile      = "nodes.yaml"
+	NamesFile      = "validator-config.yaml"
 	KeysDir        = "hash-sig-keys"
 )
 
@@ -75,6 +76,13 @@ type key struct {
 	File   string `yaml:"privkey_file"`
 }
 
+// name is an entry of NamesFile, by which other clients name the nodes that they are connected to.
+type name struct {
+	Name   string
+	Secret string `yaml:"privkey"`
+	Count  int    // of validators
+}
+
 // Run writes the directory. It tells progress of each validator, as keys for many slots take a while.
 func Run(o Options, progress io.Writer) error {
 	if err := o.check(); err != nil {
@@ -105,16 +113,26 @@ func Run(o Options, progress io.Writer) error {
 	}
 
 	records := make([]string, o.Nodes)
+	names := struct {
+		Config struct {
+			Committees int `yaml:"attestation_committee_count"`
+		}
+		Validators []name
+	}{Validators: make([]name, o.Nodes)}
+	names.Config.Committees = 1
 	for i := range records {
-		var err error
-		if records[i], err = o.newNode(i); err != nil {
+		secret, record, err := o.newNode(i)
+		if err != nil {
 			return err
 		}
+		records[i] = record
+		names.Validators[i] = name{nodeName(i), secret, len(nodes[nodeName(i)]) / 2}
 	}
 	if config.GenesisTime == 0 {
 		config.GenesisTime = uint64(time.Now().Add(time.Minute).Unix()) //nolint:gosec // after 1970
 	}
-	return errors.Join(o.write(ConfigFile, config), o.write(ValidatorsFile, nodes), o.write(NodesFile, records))
+	return errors.Join(o.write(ConfigFile, config, 0o644), o.write(ValidatorsFile, nodes, 0o644),
+		o.write(NodesFile, records, 0o644), o.write(NamesFile, names, 0o600))
 }
 
 func nodeName(i int) string { return fmt.Sprintf("node%d", i) }
@@ -135,16 +153,17 @@ func (o *Options) newKey(index int, duty string) (key, error) {
 	return k, os.WriteFile(filepath.Join(o.Dir, KeysDir, k.File), data, 0o600)
 }
 
-// newNode writes the key of node i, and returns its record, by which the others dial it.
-func (o *Options) newNode(i int) (string, error) {
+// newNode writes the key of node i, and returns it with the node's record, by which the others dial it.
+func (o *Options) newNode(i int) (key, enr string, err error) {
 	secret, err := gethcrypto.GenerateKey()
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if err := gethcrypto.SaveECDSA(filepath.Join(o.Dir, nodeName(i)+".key"), secret); err != nil {
-		return "", err
+		return "", "", err
 	}
-	return record(secret, uint16(o.Port+i)) //nolint:gosec // check has bounded it
+	enr, err = record(secret, uint16(o.Port+i)) //nolint:gosec // check has bounded it
+	return hex.EncodeToString(gethcrypto.FromECDSA(secret)), enr, err
 }
 
 func record(secret *ecdsa.PrivateKey, port uint16) (string, error) {
@@ -161,10 +180,10 @@ func record(secret *ecdsa.PrivateKey, port uint16) (string, error) {
 	return node.String(), nil
 }
 
-func (o *Options) write(name string, content any) error {
+func (o *Options) write(name string, content any, mode os.FileMode) error {
 	data, err := yaml.Marshal(content)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(o.Dir, name), data, 0o644)
+	return os.WriteFile(filepath.Join(o.Dir, name), data, mode)
 }

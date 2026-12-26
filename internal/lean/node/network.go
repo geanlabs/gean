@@ -47,7 +47,7 @@ func loadNetwork(cfg *Config) (*network, error) {
 		}
 	}
 	if n.committees == 0 {
-		if n.committees, err = committees(filepath.Join(cfg.NetworkDir, "validator-config.yaml")); err != nil {
+		if n.committees, err = committees(filepath.Join(cfg.NetworkDir, keygen.NamesFile)); err != nil {
 			return nil, err
 		}
 	}

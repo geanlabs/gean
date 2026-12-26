@@ -112,7 +112,7 @@ func (d *Duties) Run(ctx context.Context) {
 
 // sleepUntil reports whether ctx was not done before a time.
 func (d *Duties) sleepUntil(ctx context.Context, until time.Time) bool {
-	timer := d.Clock.NewTimer(until.Sub(d.Clock.Now()))
+	timer := d.Clock.TimerAt(until)
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():

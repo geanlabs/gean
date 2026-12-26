@@ -1,0 +1,48 @@
+name: leannet
+
+# Lean networks of gean and another client, which have to finalize.
+on:
+  schedule:
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - internal/lean/**
+      - testing/leannet/**
+      - .github/workflows/leannet.yml
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  network:
+    strategy:
+      fail-fast: false
+      matrix:
+        prover: [gean, other]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: $/.github/actions/lean-xmss
+      - run: mkdir "$RUNNER_TEMP/logs"
+      - run: go test -tags leannet ./testing/leannet -run "TestNetwork/^$PROVER$" -count=1 -v -timeout 25m
+        env:
+          PROVER: ${{ matrix.prover }}
+          LEANNET_LOGS: ${{ runner.temp }}/logs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: leannet-logs-${{ matrix.prover }}
+          path: ${{ runner.temp }}/logs
+          retention-days: 7

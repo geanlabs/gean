@@ -18,6 +18,9 @@ type Clock interface {
 	Now() time.Time
 	// NewTimer returns a Timer that fires once, after d.
 	NewTimer(d time.Duration) Timer
+	// TimerAt returns a Timer that fires once, at t. Unlike a NewTimer of the time until t, it is
+	// not late if a Fake is moved meanwhile.
+	TimerAt(t time.Time) Timer
 }
 
 // Timer is a single-shot timer, the Clock counterpart of *time.Timer.
@@ -40,6 +43,9 @@ func (Real) Now() time.Time { return time.Now() }
 
 // NewTimer returns a timer backed by time.NewTimer.
 func (Real) NewTimer(d time.Duration) Timer { return realTimer{time.NewTimer(d)} }
+
+// TimerAt returns a timer of the time until t.
+func (Real) TimerAt(t time.Time) Timer { return realTimer{time.NewTimer(time.Until(t))} }
 
 type realTimer struct{ t *time.Timer }
 

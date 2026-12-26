@@ -325,7 +325,7 @@ func (c *Chain) build(ctx context.Context, p *proposal) (*execution.BuiltPayload
 	if err != nil {
 		return nil, err
 	}
-	timer := c.Clock.NewTimer(started.started.Add(buildTime).Sub(c.Clock.Now()))
+	timer := c.Clock.TimerAt(started.started.Add(buildTime))
 	defer timer.Stop()
 	select {
 	case <-timer.C():
