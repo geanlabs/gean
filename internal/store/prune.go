@@ -58,9 +58,20 @@ func (s *Store) Finalize(slot types.Slot, root types.Root, state *versioned.Stat
 			descends[since[i].Root] = true
 		}
 	}
+	r, err := s.backend.BeginRead()
+	if err != nil {
+		return err
+	}
+	// PutBlock may have stored the state, which is so large that writing it again takes seconds.
+	stored, err := r.Has(states, blockKey(slot, root))
+	if err != nil {
+		return err
+	}
 	return s.write(func(b *batch) {
 		// The state is first, as the batch's buffer is made to fit what it begins with.
-		b.putSSZ(states, blockKey(slot, root), nil, state.Value())
+		if !stored {
+			b.putSSZ(states, blockKey(slot, root), nil, state.Value())
+		}
 		for i := range since {
 			switch entry := &since[i]; {
 			case !leads[entry.Root] && !descends[entry.Root]:
