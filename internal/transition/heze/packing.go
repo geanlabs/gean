@@ -44,7 +44,9 @@ func Pack(c *types.Config, cache *CommitteeCache, s *heze.BeaconState, parent ty
 	// The transition finds the parent in the header of the block itself.
 	s.LatestBlockHeader.ParentRoot = parent
 	body.ProposerSlashings = pack(operations.ProposerSlashings, c.MaxProposerSlashings, p.ProcessProposerSlashing)
-	body.AttesterSlashings = pack(operations.AttesterSlashings, c.MaxAttesterSlashingsElectra, p.ProcessAttesterSlashing)
+	if getCurrentEpoch(c, s) < c.AttesterSlashingsDisabledEpoch {
+		body.AttesterSlashings = pack(operations.AttesterSlashings, c.MaxAttesterSlashingsElectra, p.ProcessAttesterSlashing)
+	}
 	if body.Attestations, err = p.packAttestations(operations, parentSlot); err != nil {
 		return err
 	}
