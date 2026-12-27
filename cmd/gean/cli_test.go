@@ -70,7 +70,7 @@ func TestRunCommand(t *testing.T) {
 		{"no history", []string{"validator", "export-history", "--data-dir", t.TempDir(), "--file", filepath.Join(t.TempDir(), "out")}, 1, "", "gean validator export-history: "},
 		{"accept without an epoch", []string{"validator", "accept-copy", "--network", "net", "--data-dir", "data", "--first-unused-leaf", "7"}, 2, "", "--last-epoch is required"},
 		{"accept with a negative leaf", []string{"validator", "accept-copy", "--network", "net", "--data-dir", "data", "--first-unused-leaf", "-7", "--last-epoch", "5"}, 2, "", "--first-unused-leaf"},
-		{"no network", required, 1, "", "gean beacon: network files: "},
+		{"no network", required, 1, "", "gean beacon: network files: network net: "},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -92,7 +92,7 @@ func TestParseBeacon(t *testing.T) {
 	args := append(required[1:len(required):len(required)], "--bootnodes", "a,b", "--bootnodes", "c", "--metrics-port", "0")
 	got, err := parseBeacon(args, t.Output())
 	want := &node.Config{
-		NetworkDir: "net", DataDir: "data", ExecutionURL: "http://el:8551", JWTSecretFile: "jwt",
+		Network: "net", DataDir: "data", ExecutionURL: "http://el:8551", JWTSecretFile: "jwt",
 		Port: 9000, DiscoveryPort: 9001, Bootnodes: []string{"a", "b", "c"}, APIAddress: "127.0.0.1:5052",
 	}
 	if err != nil || !reflect.DeepEqual(got, want) {
@@ -119,7 +119,7 @@ func TestParseValidator(t *testing.T) {
 		"--xmss-cache-url", "set.xmss", "--vrf-state-url", "http://keys/set.vrf", "--new-keys", "--first-unused-leaf", "9", "--bls-keys-dir", "bls-keys", "--bls-secrets-dir", "bls-secrets", "--enable-doppelganger-protection")
 	got, err := parseValidator("gean validator", args, t.Output())
 	want := &validator.Config{
-		NetworkDir: "net", DataDir: "data", KeysDir: "keys", SecretsDir: "secrets", BLSKeysDir: "bls-keys", BLSSecretsDir: "bls-secrets", BeaconNodes: []string{"http://127.0.0.1:5052"}, MetricsAddress: "127.0.0.1:5064",
+		Network: "net", DataDir: "data", KeysDir: "keys", SecretsDir: "secrets", BLSKeysDir: "bls-keys", BLSSecretsDir: "bls-secrets", BeaconNodes: []string{"http://127.0.0.1:5052"}, MetricsAddress: "127.0.0.1:5064",
 		XMSSCache: "set.xmss", VRFCache: "http://keys/set.vrf", NewKeys: true, FirstUnusedLeaf: 9, Doppelganger: true,
 		Leaves: keys.Range{Last: 1048575}, Slots: keys.Range{First: 8, Last: 15}, GasLimit: 60_000_000, Graffiti: [32]byte{'g', 'e', 'a', 'n'},
 		Bids: validator.BidTerms{Min: 9, Boost: 100},

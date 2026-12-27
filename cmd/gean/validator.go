@@ -9,12 +9,12 @@ import (
 	"io"
 	"net"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/geanlabs/gean/internal/core/version"
 	"github.com/geanlabs/gean/internal/crypto/keys"
+	"github.com/geanlabs/gean/internal/network"
 	"github.com/geanlabs/gean/internal/signer"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/validator"
@@ -62,7 +62,7 @@ func parseValidator(name string, args []string, stderr io.Writer) (*validator.Co
 	cfg := &validator.Config{Leaves: keys.Range{Last: 1<<20 - 1}, Slots: keys.Range{Last: 1<<20 - 1}}
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	flags.StringVar(&cfg.NetworkDir, "network", "", "`directory` with the network's config.yaml (required)")
+	flags.StringVar(&cfg.Network, "network", "", "`name` of a public network, hoodi or mainnet, or directory with the config.yaml of another (required)")
 	flags.StringVar(&cfg.DataDir, "data-dir", "", "`directory` for what the keys have signed, which has to stay with them (required)")
 	beaconNodes := flags.String("beacon-nodes", "http://127.0.0.1:5052", "comma-separated `URLs` of the beacon nodes' APIs, the preferred first. The first of the fittest is used, and the next if it fails")
 	flags.StringVar(&cfg.KeysDir, "keys-dir", "", "`directory` with a keystore per key that signs from Izar on, at 0x<public key>/voting-keystore.json. Without them nothing is signed from then on")
@@ -172,7 +172,7 @@ func parseHistory(name string, args []string, stderr io.Writer) (dataDir, file s
 func parseAcceptCopy(name string, args []string, stdout, stderr io.Writer) (run func() error, err error) {
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	networkDir := flags.String("network", "", "`directory` with the network's config.yaml (required)")
+	networkName := flags.String("network", "", "`name` of a public network, hoodi or mainnet, or directory with the config.yaml of another (required)")
 	dataDir := flags.String("data-dir", "", "`directory` of the validator client, which must not be running (required)")
 	leaf := flags.String("first-unused-leaf", "", "`leaf` that no XMSS key has signed at here, nor at any after it. If the number is too low, signatures can be forged (required)")
 	epoch := flags.String("last-epoch", "", "`epoch` after which no key has signed here. If it is too low, validators may be slashed. If it is too high, they propose nothing until it has passed, and vote only once the chain has justified about that epoch (required)")
@@ -193,11 +193,7 @@ func parseAcceptCopy(name string, args []string, stdout, stderr io.Writer) (run 
 		return nil, errUsage
 	}
 	return func() error {
-		text, err := os.ReadFile(filepath.Join(*networkDir, "config.yaml"))
-		if err != nil {
-			return err
-		}
-		config, err := types.ParseConfig(text)
+		config, err := network.Config(*networkName)
 		if err != nil {
 			return err
 		}

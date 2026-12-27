@@ -68,11 +68,11 @@ func parseBeacon(args []string, stderr io.Writer) (*node.Config, error) {
 	cfg := &node.Config{}
 	flags := flag.NewFlagSet("gean beacon", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	flags.StringVar(&cfg.NetworkDir, "network", "", "`directory` with the network's config.yaml, genesis.ssz and, if any, bootstrap_nodes.txt or .yaml (required)")
+	flags.StringVar(&cfg.Network, "network", "", "`name` of a public network, hoodi or mainnet, or directory with the config.yaml, genesis.ssz and, if any, bootstrap_nodes.txt or .yaml of another (required)")
 	flags.StringVar(&cfg.DataDir, "data-dir", "", "`directory` for the chain and the node's key (required)")
 	flags.StringVar(&cfg.ExecutionURL, "execution-endpoint", "", "`URL` of the execution client's Engine API (required)")
 	flags.StringVar(&cfg.JWTSecretFile, "execution-jwt-secret", "", "`file` with the hex secret shared with the execution client (required)")
-	flags.StringVar(&cfg.CheckpointURL, "checkpoint-sync-url", "", "`URL` of a trusted Beacon API server, whose finalized block an empty data directory starts from instead of genesis")
+	flags.StringVar(&cfg.CheckpointURL, "checkpoint-sync-url", "", "`URL` of a trusted Beacon API server, whose finalized block an empty data directory starts from instead of genesis. Public networks need it")
 	flags.IntVar(&cfg.Port, "port", 9000, "TCP and UDP port for peers")
 	flags.IntVar(&cfg.DiscoveryPort, "discovery-port", 9001, "UDP port for discovery, which cannot be the one for peers")
 	reachFlags(flags, &cfg.AdvertiseIP, &cfg.Bootnodes)

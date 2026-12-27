@@ -19,7 +19,7 @@ func TestParseBootnodesEmpty(t *testing.T) {
 
 func TestParseBootnodesWithYAMLList(t *testing.T) {
 	content := `- "/ip4/127.0.0.1/udp/9000/quic-v1/p2p/12D3KooWDpJ7As7BWAwRMfu1VU2WCqNjvq387JEYKDBj4kx6nXTN"
-- "/ip4/127.0.0.1/udp/9001/quic-v1/p2p/12D3KooWLc4yBi3vYo4udihGu2HFxCWMWCdJoXYMFNp2CX9otY5A"
+- "/ip4/127.0.0.1/udp/9001/quic-v1/p2p/12D3KooWLc4yBi3vYo4udihGu2HFxCWMWCdJoXYMFNp2CX9otY5A" # home
 `
 	addrs, _, err := ParseBootnodes(content)
 	if err != nil {

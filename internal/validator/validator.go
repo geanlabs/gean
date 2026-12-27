@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -21,6 +20,7 @@ import (
 	"github.com/geanlabs/gean/internal/core/lifecycle"
 	"github.com/geanlabs/gean/internal/core/logger"
 	"github.com/geanlabs/gean/internal/crypto/keys"
+	"github.com/geanlabs/gean/internal/network"
 	"github.com/geanlabs/gean/internal/signer"
 	"github.com/geanlabs/gean/internal/telemetry"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
@@ -31,8 +31,8 @@ import (
 
 // Config is what a validator client is started with.
 type Config struct {
-	// NetworkDir has the network's config.yaml.
-	NetworkDir string
+	// Network is the name of a public network, or a directory with the config.yaml of another.
+	Network string
 	// DataDir is where the signing history is, which has to stay with the keys.
 	DataDir string
 	// BeaconNodes has the URLs of the Beacon APIs to use, the preferred first.
@@ -123,16 +123,12 @@ func Run(ctx context.Context, cfg Config) (err error) {
 	if cfg.Clock == nil {
 		cfg.Clock = clock.Real{}
 	}
-	text, err := os.ReadFile(filepath.Join(cfg.NetworkDir, "config.yaml"))
-	if err != nil {
-		return err
-	}
 	c := &client{
 		Config: cfg, keys: map[string]*keys.Key{}, blsKeys: map[string]*keys.BLSKey{}, byIndex: map[types.ValidatorIndex]account{},
 		found: map[string]bool{}, cannotPropose: map[types.ValidatorIndex]bool{},
 		changed: make(chan struct{}), watched: map[types.ValidatorIndex]*watch{},
 	}
-	if c.config, err = types.ParseConfig(text); err != nil {
+	if c.config, err = network.Config(cfg.Network); err != nil {
 		return err
 	}
 	if c.nodes, err = newBeaconNodes(c.config, cfg.BeaconNodes, cfg.Clock); err != nil {
