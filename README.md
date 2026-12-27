@@ -97,6 +97,13 @@ Open an issue, or email <longs@geanlabs.com>. Report vulnerabilities privately, 
 
 Thank you to them, and to [everyone who has worked on gean](https://github.com/geanlabs/gean/graphs/contributors).
 
+## Donations
+
+gean is open source and free to use. If you want to support the work on it, you can send a donation to this Ethereum
+address:
+
+`0xc4cc1Fec5CA2De990029192EC12548b1708D10d7`
+
 ## License
 
 [MIT](LICENSE)
