@@ -82,21 +82,12 @@ Open an issue, or email <longs@geanlabs.com>. Report vulnerabilities privately, 
 
 ## Acknowledgements
 
-- [Ethereum consensus specs](https://github.com/ethereum/consensus-specs)
-- [leanSpec](https://github.com/leanEthereum/leanSpec)
+- [ethlambda](https://github.com/lambdaclass/ethlambda)
 - [Lighthouse](https://github.com/sigp/lighthouse)
 - [Prysm](https://github.com/OffchainLabs/prysm)
-- [ethlambda](https://github.com/lambdaclass/ethlambda)
-- [Silver](https://github.com/gattaca-com/silver)
-- [leanVM](https://github.com/leanEthereum/leanVM)
-- [blst](https://github.com/supranational/blst)
-- [go-eth-kzg](https://github.com/crate-crypto/go-eth-kzg)
-- [go-ethereum](https://github.com/ethereum/go-ethereum)
-- [go-libp2p](https://github.com/libp2p/go-libp2p)
-- [Pebble](https://github.com/cockroachdb/pebble)
-- [dynamic-ssz](https://github.com/pk910/dynamic-ssz)
-- [ethereum-package](https://github.com/ethpandaops/ethereum-package)
-- [eth-clients](https://github.com/eth-clients)
+- [Ethereum](https://ethereum.org/en/)
+- [LeanEthereum](https://github.com/leanEthereum)
+- [Zeam](https://github.com/blockblaz/zeam)
 
 ## Donations
 
