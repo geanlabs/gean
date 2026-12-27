@@ -189,6 +189,11 @@ func TestFinalize(t *testing.T) {
 			t.Errorf("column of slot %d is held: %t, %v, want %t", tt.slot, column != nil, err, tt.want)
 		}
 	}
+	// A state is large, so one that is stored is not written again.
+	if err := s.Finalize(17, types.Root{17}, testState(s.config, 99)); err != nil {
+		t.Fatal(err)
+	}
+	check(t, s, "finalized 17", []byte{14, 17}, []byte{17})
 }
 
 func TestPrepend(t *testing.T) {
