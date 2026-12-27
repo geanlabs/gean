@@ -3,6 +3,8 @@
 package versioned
 
 import (
+	"encoding/binary"
+	"errors"
 	"fmt"
 
 	"github.com/geanlabs/gean/internal/types"
@@ -143,6 +145,17 @@ func DecodeBlock(c *types.Config, slot types.Slot, data []byte) (*Block, error) 
 		return nil, fmt.Errorf("block of slot %d, want %d", b.Slot(), slot)
 	}
 	return b, err
+}
+
+// DecodeUnknownBlock reads the SSZ encoding of a block whose slot is not known.
+func DecodeUnknownBlock(c *types.Config, data []byte) (*Block, error) {
+	// In all forks, it starts with the offset of its message, and that with its slot.
+	if len(data) >= 4 {
+		if at := uint64(binary.LittleEndian.Uint32(data)); at+8 <= uint64(len(data)) {
+			return UnmarshalBlock(c, forkAt(c, types.Slot(binary.LittleEndian.Uint64(data[at:]))), data)
+		}
+	}
+	return nil, errors.New("the block has no slot")
 }
 
 // UnmarshalBlock reads the SSZ encoding of a block of a fork.

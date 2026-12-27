@@ -49,19 +49,19 @@ cd gean
 make build
 ```
 
-Then run a beacon node next to an execution client. The network directory has the network's `config.yaml` and
-`genesis.ssz`:
+Then follow Hoodi, a public test network, next to an execution client that does too:
 
 ```sh
-bin/gean beacon --network ./network --data-dir ./data \
+bin/gean beacon --network hoodi --data-dir ./data --checkpoint-sync-url https://checkpoint-sync.hoodi.ethpandaops.io \
   --execution-endpoint http://127.0.0.1:8551 --execution-jwt-secret ./jwt.hex
 ```
 
-The Beacon API is on port 5052 and metrics are on 5054, both for the local machine only.
+For a network of your own, `--network` takes a directory with its `config.yaml` and `genesis.ssz`. The Beacon API
+is on port 5052 and metrics are on 5054, both for the local machine only.
 
 ## Documentation
 
-- [Running a beacon node](docs/beacon.md): checkpoint sync, images and telemetry
+- [Running a beacon node](docs/beacon.md): networks, checkpoint sync, images and telemetry
 - [Running validators](docs/validator.md): keys, moving them, backups and doppelganger protection. **Read it before
   you run any**: keys that sign in two places, or without their history, can be slashed.
 - [Lean Ethereum](docs/lean.md)
@@ -80,22 +80,23 @@ the code and its rules. Run `make lint` and `make test` before you open a pull r
 
 Open an issue, or email <longs@geanlabs.com>. Report vulnerabilities privately, as [SECURITY.md](SECURITY.md) says.
 
-## Whose work gean builds on
+## Acknowledgements
 
-- **The rules:** the authors of the [consensus specs](https://github.com/ethereum/consensus-specs) and of
-  [leanSpec](https://github.com/leanEthereum/leanSpec), whose tests also tell us when gean is wrong.
-- **Other clients:** we read [Lighthouse](https://github.com/sigp/lighthouse),
-  [Prysm](https://github.com/OffchainLabs/prysm), [ethlambda](https://github.com/lambdaclass/ethlambda) and
-  [Silver](https://github.com/gattaca-com/silver) to see how others solved the same problems.
-- **Cryptography:** [leanVM](https://github.com/leanEthereum/leanVM), [blst](https://github.com/supranational/blst) and
-  [go-eth-kzg](https://github.com/crate-crypto/go-eth-kzg).
-- **Libraries:** [go-ethereum](https://github.com/ethereum/go-ethereum), [go-libp2p](https://github.com/libp2p/go-libp2p),
-  [Pebble](https://github.com/cockroachdb/pebble) and [dynamic-ssz](https://github.com/pk910/dynamic-ssz).
-- **Test networks:** [ethereum-package](https://github.com/ethpandaops/ethereum-package) by ethPandaOps, the
-  [era files](https://github.com/eth-clients/e2store-format-specs) that Nimbus hosts, and
-  [eth-clients](https://github.com/eth-clients) for the configs of public networks.
-
-Thank you to them, and to [everyone who has worked on gean](https://github.com/geanlabs/gean/graphs/contributors).
+- [Ethereum consensus specs](https://github.com/ethereum/consensus-specs)
+- [leanSpec](https://github.com/leanEthereum/leanSpec)
+- [Lighthouse](https://github.com/sigp/lighthouse)
+- [Prysm](https://github.com/OffchainLabs/prysm)
+- [ethlambda](https://github.com/lambdaclass/ethlambda)
+- [Silver](https://github.com/gattaca-com/silver)
+- [leanVM](https://github.com/leanEthereum/leanVM)
+- [blst](https://github.com/supranational/blst)
+- [go-eth-kzg](https://github.com/crate-crypto/go-eth-kzg)
+- [go-ethereum](https://github.com/ethereum/go-ethereum)
+- [go-libp2p](https://github.com/libp2p/go-libp2p)
+- [Pebble](https://github.com/cockroachdb/pebble)
+- [dynamic-ssz](https://github.com/pk910/dynamic-ssz)
+- [ethereum-package](https://github.com/ethpandaops/ethereum-package)
+- [eth-clients](https://github.com/eth-clients)
 
 ## Donations
 

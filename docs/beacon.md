@@ -12,6 +12,19 @@ It serves the [Beacon API](https://github.com/ethereum/beacon-APIs) on port 5052
 to the local machine only. `gean beacon --help` lists the flags. With `--checkpoint-sync-url`, an empty data
 directory starts from the finalized block of a trusted beacon node instead of genesis.
 
+## Hoodi and mainnet
+
+The files of these are built in, so `--network` takes their name instead of a directory. They started with forks that
+gean does not run, so an empty data directory needs a `--checkpoint-sync-url`, for which there are
+[public servers](https://eth-clients.github.io/checkpoint-sync-endpoints/):
+
+```sh
+bin/gean beacon --network hoodi --data-dir ./data --checkpoint-sync-url https://checkpoint-sync.hoodi.ethpandaops.io \
+  --execution-endpoint http://127.0.0.1:8551 --execution-jwt-secret ./jwt.hex
+```
+
+The node trusts the block that it gets from there. Compare the root that it logs with that of another source.
+
 ## Images
 
 `ghcr.io/geanlabs/gean` has images for amd64 and arm64. `unstable` is the newest `main`, `sha-abc1234` is that

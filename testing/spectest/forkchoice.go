@@ -197,7 +197,6 @@ func checkAnchor(t *testing.T, config *types.Config, block *versioned.Block, sta
 		t.Fatal(err)
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Eth-Consensus-Version", block.Fork().String())
 		if strings.Contains(r.URL.Path, "/blocks/") {
 			_, _ = w.Write(encodedBlock)
 		} else {
@@ -205,7 +204,7 @@ func checkAnchor(t *testing.T, config *types.Config, block *versioned.Block, sta
 		}
 	}))
 	defer server.Close()
-	fetched, err := checkpoint.Fetch(t.Context(), config, server.URL, state)
+	fetched, err := checkpoint.Fetch(t.Context(), config, server.URL, checkpoint.GenesisOf(state))
 	anchors := []*checkpoint.Anchor{fetched}
 	if state.Slot() == 0 && err == nil {
 		var genesis *checkpoint.Anchor
