@@ -1,4 +1,6 @@
-# gean: an Ethereum consensus client in Go
+# gean: Ethereum consensus client
+
+An open-source Ethereum consensus client, written in Go and maintained by [geanlabs](https://geanlabs.com).
 
 <p align="center">
   <img src="docs/assets/gean-banner.svg" alt="gean: an Ethereum consensus client in Go" width="100%">
@@ -8,29 +10,27 @@
 [![consensus-specs](https://img.shields.io/badge/dynamic/regex?url=https%3A%2F%2Fraw.githubusercontent.com%2Fgeanlabs%2Fgean%2Fmain%2Fpins.env&search=CONSENSUS_SPECS_VERSION%3D(.*)&replace=%241&label=consensus-specs&color=blue)](https://github.com/ethereum/consensus-specs/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-gean is a beacon node and a validator client in one program. It follows Ethereum's beacon chain, and is
-being built for the fork that makes it post-quantum.
+[Documentation](#documentation)
 
 > [!WARNING]
-> gean is for development networks only. Do not use it on mainnet, or with keys that hold real ETH.
+> gean is for test networks only. Do not run validators with it on mainnet, or give it keys that hold real ETH.
 
-## What it does
+## Overview
 
-- **Forks:** Fulu, Gloas, Heze and Izar, the post-quantum fork, and the change from each to the next.
-- **Validators:** proposes, attests and aggregates, with a slashing protection history and failover between
-  beacon nodes.
-- **Standard interfaces:** the [Beacon API](https://github.com/ethereum/beacon-APIs), the Engine API,
+gean is:
+
+- A beacon node and a validator client in one program, for the Fulu, Gloas and Heze forks and for Izar, the
+  post-quantum one.
+- Able to run [lean Ethereum](docs/lean.md) too, a small chain with post-quantum signatures only.
+- Built on the standard interfaces: the [Beacon API](https://github.com/ethereum/beacon-APIs), the Engine API,
   checkpoint sync and Prometheus metrics.
-- **Lean Ethereum:** also runs [lean](docs/lean.md), a small chain with post-quantum signatures only.
+- Tested on each change with the official tests of the consensus specs.
+- Tested every night in networks with Prysm, Lighthouse, Teku, Lodestar, Nimbus, ethlambda and Silver, on top of
+  Geth, Nethermind, Besu, Reth, Erigon and ethrex, and on real blocks of mainnet and Hoodi. Its chain rules are
+  fuzzed.
+- Fully open-source, under the MIT license.
 
-## How it is tested
-
-- The official consensus-spec tests run on each change.
-- Every night, gean runs in networks with Prysm, Lighthouse, Teku, Lodestar, Nimbus, ethlambda and Silver, and
-  on top of Geth, Nethermind, Besu, Reth, Erigon and ethrex.
-- Every night, the chain rules are fuzzed.
-
-Where gean knowingly departs from the spec is in [spec deviations](docs/spec_deviations.md).
+Where it knowingly departs from the spec is in [spec deviations](docs/spec_deviations.md).
 
 ## Quick start
 
@@ -58,25 +58,44 @@ bin/gean beacon --network ./network --data-dir ./data \
 ```
 
 The Beacon API is on port 5052 and metrics are on 5054, both for the local machine only.
-`gean beacon --help` lists all flags.
-
-To run validators, **read [Running validators](docs/validator.md) first**: keys that sign in two places, or
-without their history, can be slashed.
 
 ## Documentation
 
-- [Running a beacon node](docs/beacon.md): images, checkpoint sync and telemetry
-- [Running validators](docs/validator.md): keys, moving them, backups and doppelganger protection
+- [Running a beacon node](docs/beacon.md): checkpoint sync, images and telemetry
+- [Running validators](docs/validator.md): keys, moving them, backups and doppelganger protection. **Read it before
+  you run any**: keys that sign in two places, or without their history, can be slashed.
 - [Lean Ethereum](docs/lean.md)
 - [Spec deviations](docs/spec_deviations.md)
 
+## Branches
+
+`main` is the only permanent branch. The `unstable` image is built from it, and there are no releases yet.
+
 ## Contributing
 
-`make help` lists what there is to run, and [AGENTS.md](AGENTS.md) explains the layout of the code and its rules.
-Run `make lint` and `make test` before you open a pull request.
+Contributors are welcome. `make help` lists what there is to run, and [AGENTS.md](AGENTS.md) explains the layout of
+the code and its rules. Run `make lint` and `make test` before you open a pull request against `main`.
 
-Report vulnerabilities privately, as [SECURITY.md](SECURITY.md) says. For anything else, open an issue or email
-<longs@geanlabs.com>.
+## Contact
+
+Open an issue, or email <longs@geanlabs.com>. Report vulnerabilities privately, as [SECURITY.md](SECURITY.md) says.
+
+## Whose work gean builds on
+
+- **The rules:** the authors of the [consensus specs](https://github.com/ethereum/consensus-specs) and of
+  [leanSpec](https://github.com/leanEthereum/leanSpec), whose tests also tell us when gean is wrong.
+- **Other clients:** we read [Lighthouse](https://github.com/sigp/lighthouse),
+  [Prysm](https://github.com/OffchainLabs/prysm), [ethlambda](https://github.com/lambdaclass/ethlambda) and
+  [Silver](https://github.com/gattaca-com/silver) to see how others solved the same problems.
+- **Cryptography:** [leanVM](https://github.com/leanEthereum/leanVM), [blst](https://github.com/supranational/blst) and
+  [go-eth-kzg](https://github.com/crate-crypto/go-eth-kzg).
+- **Libraries:** [go-ethereum](https://github.com/ethereum/go-ethereum), [go-libp2p](https://github.com/libp2p/go-libp2p),
+  [Pebble](https://github.com/cockroachdb/pebble) and [dynamic-ssz](https://github.com/pk910/dynamic-ssz).
+- **Test networks:** [ethereum-package](https://github.com/ethpandaops/ethereum-package) by ethPandaOps, the
+  [era files](https://github.com/eth-clients/e2store-format-specs) that Nimbus hosts, and
+  [eth-clients](https://github.com/eth-clients) for the configs of public networks.
+
+Thank you to them, and to [everyone who has worked on gean](https://github.com/geanlabs/gean/graphs/contributors).
 
 ## License
 
