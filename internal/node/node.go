@@ -132,6 +132,7 @@ func Run(asked context.Context, cfg Config) (err error) {
 		}
 	}()
 	st := store.New(c, backend)
+	defer st.Close()
 	i, err := openChain(ctx, &cfg, files, st)
 	if err != nil {
 		return err

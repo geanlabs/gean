@@ -204,13 +204,15 @@ func TestNodesSync(t *testing.T) {
 	// The first node's store has the chain.
 	backend, err := storage.NewPebbleBackend(filepath.Join(n.dir, "a", "chain"))
 	check(t, err)
-	i, err := importer.New(c, store.New(c, backend), &versioned.Block{Izar: chain.Genesis.Signed}, &versioned.State{Izar: chain.Genesis.State}, testchain.AnySignature)
+	st := store.New(c, backend)
+	i, err := importer.New(c, st, &versioned.Block{Izar: chain.Genesis.Signed}, &versioned.State{Izar: chain.Genesis.State}, testchain.AnySignature)
 	check(t, err)
 	check(t, i.OnTick(clock.UnixMilli(now)))
 	for _, b := range blocks {
 		check(t, i.OnBlock(&versioned.Block{Izar: b.Signed}))
 		check(t, i.OnPayloadStatus(&versioned.Envelope{Izar: b.Envelope}, execution.PayloadStatus{Validity: execution.Valid}))
 	}
+	st.Wait()
 	check(t, backend.Close())
 
 	a, b := n.config("a"), n.config("b")

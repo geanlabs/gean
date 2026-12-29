@@ -107,7 +107,9 @@ func TestHistory(t *testing.T) {
 	}()
 
 	node.LimitGarbage()
-	r, imported, started := newReplay(c, store.New(c, backend)), 0, time.Now()
+	st := store.New(c, backend)
+	defer st.Wait()
+	r, imported, started := newReplay(c, st), 0, time.Now()
 	err = r.run(strings.Fields(os.Getenv("ERAS")), int(count), func() {
 		if imported++; imported%256 == 0 {
 			t.Logf("%s: slot %d, %d MiB of memory", time.Since(started).Round(time.Second), r.last.Slot(), peakMemory(t))

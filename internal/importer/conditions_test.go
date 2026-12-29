@@ -2,8 +2,13 @@ package importer_test
 
 import (
 	"errors"
+	"fmt"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/geanlabs/gean/internal/core/storage"
 	"github.com/geanlabs/gean/internal/execution"
@@ -18,7 +23,10 @@ import (
 // history is a backend that remembers its writes in order.
 type history struct {
 	*storage.InMemoryBackend
-	writes []*write
+	// beforeState is called before each write of a part of a state, which fails if it does.
+	beforeState func() error
+	mu          sync.Mutex
+	writes      []*write
 }
 
 // write is all that one batch did.
@@ -26,6 +34,7 @@ type write struct {
 	storage.WriteBatch
 	history *history
 	steps   []func(storage.WriteBatch) error
+	ofState bool
 }
 
 func (h *history) BeginWrite() (storage.WriteBatch, error) {
@@ -39,6 +48,7 @@ func (w *write) do(step func(storage.WriteBatch) error) error {
 }
 
 func (w *write) PutBatch(table storage.Table, entries []storage.KV) error {
+	w.ofState = w.ofState || table == "states"
 	return w.do(func(b storage.WriteBatch) error { return b.PutBatch(table, entries) })
 }
 
@@ -46,7 +56,18 @@ func (w *write) DeleteBatch(table storage.Table, keys [][]byte) error {
 	return w.do(func(b storage.WriteBatch) error { return b.DeleteBatch(table, keys) })
 }
 
+func (w *write) DeleteRange(table storage.Table, start, end []byte) error {
+	return w.do(func(b storage.WriteBatch) error { return b.DeleteRange(table, start, end) })
+}
+
 func (w *write) Commit() error {
+	if w.ofState && w.history.beforeState != nil {
+		if err := w.history.beforeState(); err != nil {
+			return err
+		}
+	}
+	w.history.mu.Lock()
+	defer w.history.mu.Unlock()
 	w.history.writes = append(w.history.writes, w)
 	return w.WriteBatch.Commit()
 }
@@ -128,10 +149,11 @@ func wantHead(t *testing.T, i *importer.Importer, c *testchain.Chain, want *test
 	}
 }
 
-// A node may lose its last writes with the power. Whichever was the last that it kept, it gets back to the chain.
+// A node may lose its last writes with the power. Whichever was the last that it kept, it gets back to the chain, also
+// if its disk is so slow that a state is saved over many blocks.
 func TestCrashAfterAnyWrite(t *testing.T) {
 	c := testchain.New(t)
-	// The first slots of two epochs are empty, so that a block is finalized whose state was not stored with it.
+	// The first slots of two epochs are empty, so that a block is finalized whose state was not saved when it came.
 	blocks := c.Extend(c.Genesis, 15)
 	for _, slot := range []types.Slot{17, 25} {
 		blocks = append(blocks, c.Build(blocks[len(blocks)-1], slot, testchain.Options{}))
@@ -146,20 +168,42 @@ func TestCrashAfterAnyWrite(t *testing.T) {
 		"early": slices.Concat(blocks[:12], []*testchain.Block{early}, blocks[12:]),
 		"last":  slices.Concat(blocks[:12], []*testchain.Block{last}, blocks[12:]),
 	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			crashAfterAnyWrite(t, c, blocks, order, now)
-		})
+		for _, every := range []int{0, 3} {
+			t.Run(fmt.Sprintf("%s/%d", name, every), func(t *testing.T) {
+				t.Parallel()
+				crashAfterAnyWrite(t, c, blocks, order, now, every)
+			})
+		}
 	}
 }
 
-// crashAfterAnyWrite imports blocks in an order that has others too, and then all that is missing after each write.
-func crashAfterAnyWrite(t *testing.T, c *testchain.Chain, blocks, order []*testchain.Block, now types.Slot) {
+// crashAfterAnyWrite imports blocks in an order that has others too, and then all that is missing after each write. The
+// disk takes a part of a state every few blocks, or at once if that is 0.
+func crashAfterAnyWrite(t *testing.T, c *testchain.Chain, blocks, order []*testchain.Block, now types.Slot, every int) {
 	kept := &history{InMemoryBackend: storage.NewInMemoryBackend()}
 	i := newChain(t, c, kept)
+	first := len(kept.writes)
+	parts := make(chan struct{}, len(order))
+	if every > 0 {
+		kept.beforeState = func() error {
+			<-parts
+			return nil
+		}
+	}
 	check(t, i.OnTick(i.ForkChoice().SlotStartMs(now)))
-	for _, b := range order {
+	for n, b := range order {
 		check(t, add(i, b))
+		if every > 0 && n%every == 0 {
+			parts <- struct{}{}
+		} else if every == 0 {
+			i.Wait()
+		}
+	}
+	close(parts)
+	// The finalized state is saved, and then the store starts from it.
+	for range 2 {
+		i.Wait()
+		check(t, i.OnTick(i.ForkChoice().SlotStartMs(now)))
 	}
 	tip := blocks[len(blocks)-1]
 	wantHead(t, i, c, tip)
@@ -168,10 +212,15 @@ func crashAfterAnyWrite(t *testing.T, c *testchain.Chain, blocks, order []*testc
 		t.Fatalf("finalized epoch %d", finalized.Epoch)
 	}
 
-	if _, err := importer.Open(c.Config, store.New(c.Config, kept.after(t, 0)), testchain.AnySignature); !errors.Is(err, store.ErrEmpty) {
-		t.Errorf("without a write: %v, want %v", err, store.ErrEmpty)
+	for count := range first {
+		if _, err := importer.Open(c.Config, store.New(c.Config, kept.after(t, count)), testchain.AnySignature); !errors.Is(err, store.ErrEmpty) {
+			t.Errorf("after %d writes of the first block: %v, want %v", count, err, store.ErrEmpty)
+		}
 	}
-	for count := 1; count <= len(kept.writes); count++ {
+	if slot, _, err := store.New(c.Config, kept).Finalized(); err != nil || slot == 0 {
+		t.Fatalf("the store starts from slot %d, %v", slot, err)
+	}
+	for count := first; count <= len(kept.writes); count++ {
 		backend := kept.after(t, count)
 		i := reopen(t, c, backend, now)
 		if count == len(kept.writes) {
@@ -192,6 +241,95 @@ func crashAfterAnyWrite(t *testing.T, c *testchain.Chain, blocks, order []*testc
 			t.Fatalf("after %d of %d writes: finalized %v, want %v", count, len(kept.writes), got, finalized)
 		}
 	}
+}
+
+// While the disk takes no state, the chain goes on, and what finality left behind is deleted. The store starts from the
+// finalized block only once it has its state.
+func TestStatesFail(t *testing.T) {
+	c := testchain.New(t)
+	var broken atomic.Bool
+	kept := &history{InMemoryBackend: storage.NewInMemoryBackend(), beforeState: func() error {
+		if broken.Load() {
+			return errors.New("the disk is full")
+		}
+		return nil
+	}}
+	i := newChain(t, c, kept)
+	st := store.New(c.Config, kept)
+	broken.Store(true)
+	blocks := c.Extend(c.Genesis, 40)
+	fork := c.Build(blocks[1], 4, testchain.Options{Graffiti: 1, NoVotes: true})
+	follow(t, i, blocks[:4]...)
+	check(t, add(i, fork))
+	follow(t, i, blocks[4:]...)
+	wantHead(t, i, c, blocks[39])
+	finalized := i.ForkChoice().Finalized().Root
+	if slot, _, err := st.Finalized(); err != nil || slot != 0 || finalized == c.Genesis.Root {
+		t.Fatalf("the store starts from slot %d, %v, without a state of a later block; finalized %x", slot, err, finalized)
+	}
+	if block, err := st.Block(fork.Root); err != nil || block != nil {
+		t.Errorf("a block that finality left behind is stored: %v", err)
+	}
+	wantHead(t, reopen(t, c, kept, 40), c, blocks[39])
+
+	i.Wait()
+	broken.Store(false)
+	for range 2 {
+		check(t, i.OnTick(i.ForkChoice().SlotStartMs(40)))
+		i.Wait()
+	}
+	if _, root, err := st.Finalized(); err != nil || root != finalized {
+		t.Errorf("the store starts from %x, %v, want %x", root, err, finalized)
+	}
+	// That of a later epoch was lost, and is saved again.
+	tip := blocks[39]
+	if has, err := st.HasState(40, tip.Root); err != nil || has {
+		t.Fatalf("the state of slot 40 is stored: %v", err)
+	}
+	i = reopen(t, c, kept, 40)
+	wantHead(t, i, c, tip)
+	i.Wait()
+	if has, err := st.HasState(40, tip.Root); err != nil || !has {
+		t.Errorf("the state of slot 40 is not saved again: %v", err)
+	}
+}
+
+// If each state takes longer to save than an epoch to import, as while a node with a slow disk catches up, the store still
+// comes to start from later blocks, and deletes the states before them.
+func TestStatesLag(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := testchain.New(t)
+		kept := &history{InMemoryBackend: storage.NewInMemoryBackend()}
+		i := newChain(t, c, kept)
+		kept.beforeState = func() error {
+			time.Sleep(50 * time.Millisecond)
+			return nil
+		}
+		st := store.New(c.Config, kept)
+		for _, b := range c.Extend(c.Genesis, 120) {
+			follow(t, i, b)
+			time.Sleep(5 * time.Millisecond)
+		}
+		// Saving a state takes 100 ms and importing an epoch 40, so the store is some epochs behind, but not ever more.
+		slot, _, err := st.Finalized()
+		check(t, err)
+		if final, _ := i.ForkChoice().Slot(i.ForkChoice().Finalized().Root); final < 96 || slot+48 < final {
+			t.Errorf("the store starts from slot %d, though slot %d is final", slot, final)
+		}
+		i.Wait()
+		stored := 0
+		for entry, err := range st.Chain(0) {
+			check(t, err)
+			if has, err := st.HasState(entry.Slot, entry.Root); err != nil {
+				t.Fatal(err)
+			} else if has {
+				stored++
+			}
+		}
+		if stored > 9 {
+			t.Errorf("%d states are stored", stored)
+		}
+	})
 }
 
 // Without votes nothing is finalized, so a node holds all blocks, but not all their states. It also starts again from
@@ -215,6 +353,7 @@ func TestLongWithoutFinality(t *testing.T) {
 		t.Fatalf("finalized epoch %d without votes", epoch)
 	}
 
+	i.Wait()
 	// The states of an epoch are rebuilt from its first, which would take ever longer from the finalized one.
 	first := 0
 	for entry, err := range store.New(c.Config, backend).Chain(1) {

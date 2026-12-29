@@ -180,7 +180,7 @@ func (c *lightClient) unasked(finalized types.Slot, want []*gloas.LightClientUpd
 	for slot := types.Slot(1); slot <= finalized; slot++ {
 		root := c.roots[slot]
 		block := c.blocks[root]
-		err := st.PutBlock(root, block, nil)
+		err := st.PutBlock(root, block)
 		if err == nil {
 			err = light.Add(r, root, block, state)
 		}
