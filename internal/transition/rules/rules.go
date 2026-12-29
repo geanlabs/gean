@@ -88,8 +88,8 @@ func copyState(s *versioned.State) *versioned.State {
 	return &versioned.State{Izar: state.Copy(s.Izar)}
 }
 
-// share makes s hold the lists of from that it has too, if both are of one fork.
-func share(s, from *versioned.State) {
+// Share makes s hold the lists of from that it has too, if both are of one fork. Neither may be changed afterwards.
+func Share(s, from *versioned.State) {
 	switch {
 	case s.Fulu != nil && from.Fulu != nil:
 		state.Share(s.Fulu, from.Fulu)
@@ -251,7 +251,7 @@ func (r *Rules) Apply(parent *versioned.State, b *versioned.Block, v Verifiers) 
 	if err != nil {
 		return nil, err
 	}
-	share(s, parent)
+	Share(s, parent)
 	return s, nil
 }
 

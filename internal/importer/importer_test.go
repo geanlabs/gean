@@ -45,7 +45,7 @@ func newImporter(t *testing.T) (i *Importer, first, tip types.Root) {
 		config:           c,
 		verify:           newVerifier(func(xmss.PublicKey, xmss.Message, xmss.Signature) error { return errSignature }),
 		states:           newHeldStates(map[types.Root]*versioned.State{first: at(0), tip: at(1)}),
-		checkpointStates: map[izar.Checkpoint]*versioned.State{},
+		checkpointStates: map[izar.Checkpoint]func() (*versioned.State, error){},
 		invalid:          map[types.Root]refused{},
 		rules:            rules.New(c),
 		store:            store.New(c, storage.NewInMemoryBackend()),
@@ -135,13 +135,14 @@ func TestInvalidBlockIsRemembered(t *testing.T) {
 func TestVotersBeforeIzar(t *testing.T) {
 	i, _, _ := newImporter(t)
 	checkpoint := izar.Checkpoint{Epoch: 3}
-	i.checkpointStates[checkpoint] = &versioned.State{Heze: &heze.BeaconState{
+	s := &versioned.State{Heze: &heze.BeaconState{
 		Slot: types.Slot(3 * i.config.SlotsPerEpoch),
 		Validators: []heze.Validator{
 			{ActivationEpoch: 3, ExitEpoch: 4, EffectiveBalance: 5}, {ActivationEpoch: 4, ExitEpoch: 9, EffectiveBalance: 6},
 			{ExitEpoch: 3, EffectiveBalance: 7}, {ExitEpoch: 9, Slashed: true, EffectiveBalance: 8},
 		},
 	}}
+	i.checkpointStates[checkpoint] = func() (*versioned.State, error) { return s, nil }
 	got, err := i.votersAt(checkpoint)
 	want := []forkchoice.Voter{
 		{Index: 0, Balance: 5, Active: true, Counts: true}, {Index: 1, Balance: 6}, {Index: 2, Balance: 7}, {Index: 3, Balance: 8, Active: true},

@@ -8,6 +8,7 @@ import (
 	"github.com/geanlabs/gean/internal/p2p/validate"
 	"github.com/geanlabs/gean/internal/transition"
 	"github.com/geanlabs/gean/internal/transition/heze"
+	"github.com/geanlabs/gean/internal/transition/rules"
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/fulu"
 	hezetypes "github.com/geanlabs/gean/internal/types/heze"
@@ -59,7 +60,28 @@ func (n *blsNode) propose(slot types.Slot) *Produced {
 	if err := n.publish(p); err != nil {
 		n.t.Fatalf("slot %d: %v", slot, err)
 	}
+	if uint64(slot)%n.Config.SlotsPerEpoch == 0 {
+		n.checkPrepared(slot, p.Block)
+	}
 	return p
+}
+
+// checkPrepared checks that the first block of an epoch was made on a prepared state, and is valid on its parent's too.
+func (n *blsNode) checkPrepared(slot types.Slot, block *versioned.Block) {
+	n.t.Helper()
+	parent := block.Header().ParentRoot
+	var before *versioned.State
+	if err := n.Do(n.t.Context(), func(*validate.Checker) {
+		before = n.Importer.RecentState(parent)
+		if n.Importer.Prepared(parent, slot) == nil {
+			n.t.Errorf("slot %d: the epoch was not prepared", slot)
+		}
+	}); err != nil {
+		n.t.Fatal(err)
+	}
+	if _, err := rules.New(n.Config).Apply(before, block, rules.Trusting); err != nil {
+		n.t.Errorf("slot %d: on the parent's state: %v", slot, err)
+	}
 }
 
 // attest sends the votes of everyone who has one in a slot.
