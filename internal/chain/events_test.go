@@ -104,7 +104,8 @@ func TestFinalizedEvent(t *testing.T) {
 
 // One subscriber cannot hold up the chain, and none is left waiting when it stops.
 func TestSubscriptionsEnd(t *testing.T) {
-	n := newNode(t, testchain.New(t), 1)
+	// This one does not run, so it has no events of its own.
+	n := &Chain{ctx: t.Context(), events: events{subscribers: map[chan any]bool{}}}
 	slow, stop := n.Subscribe()
 	defer stop()
 	for range eventBacklog + 1 {

@@ -270,9 +270,12 @@ func TestStatesFail(t *testing.T) {
 	if block, err := st.Block(fork.Root); err != nil || block != nil {
 		t.Errorf("a block that finality left behind is stored: %v", err)
 	}
-	wantHead(t, reopen(t, c, kept, 40), c, blocks[39])
+	again := reopen(t, c, kept, 40)
+	wantHead(t, again, c, blocks[39])
 
+	// Neither is still saving a state when the disk takes them again.
 	i.Wait()
+	again.Wait()
 	broken.Store(false)
 	for range 2 {
 		check(t, i.OnTick(i.ForkChoice().SlotStartMs(40)))
