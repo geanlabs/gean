@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/geanlabs/gean/internal/core/crypto/bls"
@@ -42,7 +43,7 @@ func Write(t testing.TB, keysDir, secretsDir string, account [32]byte, lastLeaf,
 	vrfRoot, err = proofs.Root()
 	check(err)
 
-	write(t, keysDir, secretsDir, publicKey[:], account, 32, `,"scheme":"leanxmss","version":5`)
+	write(t, keysDir, secretsDir, publicKey[:], account, 32, publicKey[:], `,"scheme":"leanxmss","version":5`)
 	return publicKey, vrfRoot
 }
 
@@ -54,13 +55,13 @@ func WriteBLS(t testing.TB, keysDir, secretsDir string, encoded [32]byte) (publi
 		t.Fatal(err)
 	}
 	publicKey = secret.PublicKey()
-	write(t, keysDir, secretsDir, publicKey[:], encoded, 16, `,"version":4`)
+	write(t, keysDir, secretsDir, publicKey[:], encoded, 16, nil, `,"version":4`)
 	return publicKey
 }
 
-// write writes the keystore of a secret, encrypted with a key of a size, and its password. The rest is the keystore's
-// other fields.
-func write(t testing.TB, keysDir, secretsDir string, publicKey []byte, secret [32]byte, keySize int, rest string) {
+// write writes the keystore of a secret, encrypted with a key of a size, and its password. The checksum is also of
+// the bytes covered. The rest is the keystore's other fields.
+func write(t testing.TB, keysDir, secretsDir string, publicKey []byte, secret [32]byte, keySize int, covered []byte, rest string) {
 	t.Helper()
 	check := func(err error) {
 		t.Helper()
@@ -74,7 +75,7 @@ func write(t testing.TB, keysDir, secretsDir string, publicKey []byte, secret [3
 	check(err)
 	var encrypted [32]byte
 	cipher.NewCTR(block, make([]byte, aes.BlockSize)).XORKeyStream(encrypted[:], secret[:])
-	checksum := sha256.Sum256(append(derived[keySize:2*keySize:2*keySize], encrypted[:]...))
+	checksum := sha256.Sum256(slices.Concat(derived[keySize:2*keySize], encrypted[:], covered))
 	keystore := fmt.Sprintf(`{"crypto":{"kdf":{"function":"pbkdf2","params":{"dklen":%d,"c":1,"prf":"hmac-sha256","salt":"01"}},
 		"checksum":{"function":"sha256","message":"%x"},"cipher":{"function":"aes-%d-ctr","params":{"iv":"%032x"},"message":"%x"}},
 		"pubkey":"%x"%s}`, 2*keySize, checksum, 8*keySize, 0, encrypted, publicKey, rest)

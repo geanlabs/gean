@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"math/bits"
+	"slices"
 	"strings"
 
 	"golang.org/x/crypto/scrypt"
@@ -29,8 +30,8 @@ import (
 var ErrPassword = errors.New("wrong password, or damaged keystore")
 
 // keystore is a secret of 32 bytes, encrypted: an ERC-8519 keystore of a validator's account seed, or an EIP-2335 keystore
-// of a BLS secret key. The former derives 64 bytes instead of 32, encrypts with AES-256 instead of AES-128, and takes the
-// password as it is.
+// of a BLS secret key. The former derives 64 bytes instead of 32, encrypts with AES-256 instead of AES-128, has a
+// checksum that covers the public key, and takes the password as it is.
 type keystore struct {
 	Crypto struct {
 		KDF struct {
@@ -90,7 +91,7 @@ func openKeystore(data, password []byte) (publicKey xmss.PublicKey, seed [32]byt
 	case len(k.Pubkey) != len(publicKey):
 		return publicKey, seed, fmt.Errorf("public key of %d bytes, want %d", len(k.Pubkey), len(publicKey))
 	}
-	seed, err = k.decrypt(password, 32)
+	seed, err = k.decrypt(password, 32, k.Pubkey)
 	return xmss.PublicKey(k.Pubkey), seed, err
 }
 
@@ -108,7 +109,7 @@ func openBLSKeystore(data, password []byte) (publicKey types.BLSPubkey, secret *
 	case len(k.Pubkey) != len(publicKey):
 		return publicKey, nil, fmt.Errorf("public key of %d bytes, want %d", len(k.Pubkey), len(publicKey))
 	}
-	encoded, err := k.decrypt(normalize(password), 16)
+	encoded, err := k.decrypt(normalize(password), 16, nil)
 	if err != nil {
 		return publicKey, nil, err
 	}
@@ -131,8 +132,8 @@ func normalize(password []byte) []byte {
 	}, norm.NFKD.Bytes(password))
 }
 
-// decrypt returns the secret, which is encrypted with a key of keySize bytes.
-func (k *keystore) decrypt(password []byte, keySize int) (secret [32]byte, err error) {
+// decrypt returns the secret, which is encrypted with a key of keySize bytes. The checksum is also of the bytes covered.
+func (k *keystore) decrypt(password []byte, keySize int, covered []byte) (secret [32]byte, err error) {
 	kdf, params, encryption := k.Crypto.KDF, k.Crypto.KDF.Params, k.Crypto.Cipher
 	switch {
 	case k.Crypto.Checksum.Function != "sha256":
@@ -165,7 +166,7 @@ func (k *keystore) decrypt(password []byte, keySize int) (secret [32]byte, err e
 		return secret, err
 	}
 
-	checksum := sha256.Sum256(append(derived[keySize:2*keySize:2*keySize], encryption.Message...))
+	checksum := sha256.Sum256(slices.Concat(derived[keySize:2*keySize], encryption.Message, covered))
 	if subtle.ConstantTimeCompare(checksum[:], k.Crypto.Checksum.Message) != 1 {
 		return secret, ErrPassword
 	}
