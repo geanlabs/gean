@@ -30,17 +30,17 @@ func bytes32(t *testing.T, text string) [32]byte {
 	return [32]byte(b)
 }
 
-// The keystores and seeds are the vectors of eth2-val-tools, which makes the devnets' keys.
+// The keystores are the vectors of ERC-8519.
 const (
 	vectorSeed   = "78897286a417216b2c8fed7023496767bff03e25ce194c3c8123ab1a93feaed1"
-	vectorPubkey = "2800e8e0ff40c6fe75454b44d343a50f126e1d06a7bf79c61f70c4fa58f1ada34499a949a72a7b58"
+	vectorPubkey = "a981d7cfc5f9ca875237a6beb0db78ecc00eb892783b39ff49d3bd750b317fb11a4c1b5d14cf2666"
 	vectorSalt   = "d4e56740f876aef8c010b86a40d5f56745a118d0906a34e69aec8c0db1cb8fa3"
 	vectorScrypt = `{"crypto":{"kdf":{"function":"scrypt","params":{"dklen":64,"n":262144,"r":8,"p":1,"salt":"` + vectorSalt + `"},"message":""},
-		"checksum":{"function":"sha256","params":{},"message":"beacf7fc11c7cc9d51031d749e111ba5fcbd0d7afc7e4bac9d071b4deb3a1003"},
+		"checksum":{"function":"sha256","params":{},"message":"94729b1baa92f72f74cebcb4e1b1ee188a69bc1bcd889975a29a94242ef80b14"},
 		"cipher":{"function":"aes-256-ctr","params":{"iv":"264daa3f303d7259501c93d997d84fe6"},"message":"418939abcc4966a0a8e8a9963704429ba647c66579fe594b08964fa5dbce5fb2"}},
 		"description":"","scheme":"leanxmss","pubkey":"` + vectorPubkey + `","path":"m/5326/3600/1/0/0","uuid":"8c5b9f4a-2f0e-4b6d-9a3c-1e7d5f2b8a60","version":5}`
 	vectorPBKDF2 = `{"crypto":{"kdf":{"function":"pbkdf2","params":{"dklen":64,"c":262144,"prf":"hmac-sha256","salt":"` + vectorSalt + `"},"message":""},
-		"checksum":{"function":"sha256","params":{},"message":"a205b2c54f55e442302f1b9757abdb17e218c19ec0c507c15bcaea08022c0168"},
+		"checksum":{"function":"sha256","params":{},"message":"3f25c8415d8756af1a0ee87d01b0b3adfb1b5df854dbc3b0115bc31e9024db7b"},
 		"cipher":{"function":"aes-256-ctr","params":{"iv":"264daa3f303d7259501c93d997d84fe6"},"message":"8e4864769eed6c16d233a8f0a3ae8b273d0369f9acc79a562d171ab1b132e1b8"}},
 		"description":"","scheme":"leanxmss","pubkey":"` + vectorPubkey + `","path":"m/5326/3600/1/0/0","uuid":"3e1f7a92-6c4d-4b8e-b5a1-9d2c0f6e7b34","version":5}`
 )
@@ -57,7 +57,7 @@ func TestOpenKeystore(t *testing.T) {
 		t.Errorf("another password: %v, want %v", err, ErrPassword)
 	}
 	for _, change := range [][2]string{
-		{`"version":5`, `"version":4`}, {"leanxmss", "bls"}, {`"pubkey":"28`, `"pubkey":"`}, {"aes-256-ctr", "aes-128-ctr"},
+		{`"version":5`, `"version":4`}, {"leanxmss", "bls"}, {`"pubkey":"a9`, `"pubkey":"`}, {`"pubkey":"a9`, `"pubkey":"a8`}, {"aes-256-ctr", "aes-128-ctr"},
 		{`"dklen":64`, `"dklen":32`}, {`"c":262144`, `"c":0`}, {`"c":262144`, `"c":99999999999`}, {"hmac-sha256", "hmac-sha512"},
 		{`"pbkdf2"`, `"argon2"`}, {`"iv":"26`, `"iv":"`}, {`"message":"8e`, `"message":"`}, {`"message":"8e`, `"message":"zz`},
 		{`"message":"8e`, `"message":"00`}, {`"function":"sha256"`, `"function":"sha512"`},
