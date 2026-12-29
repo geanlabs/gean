@@ -31,6 +31,10 @@ type WriteBatch interface {
 
 	DeleteBatch(table Table, keys [][]byte) error
 
+	// DeleteRange deletes the keys from start up to end, which stays. It does not read them, so it
+	// takes no longer for large values.
+	DeleteRange(table Table, start, end []byte) error
+
 	Commit() error
 }
 

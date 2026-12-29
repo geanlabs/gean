@@ -70,15 +70,11 @@ func newTestStore(t *testing.T, backend storage.Backend) *Store {
 		slot   types.Slot
 		parent byte
 	}{{11, 11, 10}, {12, 13, 11}, {13, 13, 11}, {14, 14, 13}, {15, 15, 10}, {16, 16, 14}, {17, 17, 14}} {
-		var state *versioned.State
-		if b.root%2 == 1 {
-			state = testState(c, b.slot)
-		}
 		envelope := &versioned.Envelope{Izar: &izar.SignedExecutionPayloadEnvelope{
 			Message: izar.ExecutionPayloadEnvelope{BeaconBlockRoot: types.Root{b.root}},
 		}}
 		if err := errors.Join(
-			s.PutBlock(types.Root{b.root}, testBlock(b.slot, b.parent), state),
+			s.PutBlock(types.Root{b.root}, testBlock(b.slot, b.parent)),
 			s.PutEnvelope(b.slot, envelope),
 			s.PutColumns([]*izar.DataColumnSidecar{
 				{Slot: b.slot, BeaconBlockRoot: types.Root{b.root}, Index: 3}, {Slot: b.slot, BeaconBlockRoot: types.Root{b.root}, Index: 127},
@@ -86,8 +82,22 @@ func newTestStore(t *testing.T, backend storage.Backend) *Store {
 		); err != nil {
 			t.Fatal(err)
 		}
+		if b.root%2 == 1 {
+			s.SaveState(b.slot, types.Root{b.root}, testState(c, b.slot))
+		}
 	}
+	s.Wait()
 	return s
+}
+
+// finalize makes a block of slot the finalized one, once its state is stored.
+func finalize(s *Store, slot types.Slot, root byte) error {
+	if err := s.Settle(types.Root{root}); err != nil {
+		return err
+	}
+	s.SaveState(slot, types.Root{root}, largeState(s.config, slot))
+	s.Wait()
+	return s.Finalize(slot, types.Root{root})
 }
 
 // check compares which blocks are held, each with all that belongs to it, and which have a state.
@@ -146,13 +156,13 @@ func TestFinalize(t *testing.T) {
 	s := newTestStore(t, backend)
 	check(t, s, "at first", []byte{10, 11, 12, 13, 14, 15, 16, 17}, []byte{10, 11, 13, 15, 17})
 
-	if err := s.Finalize(14, types.Root{14}, testState(s.config, 14)); err != nil {
+	if err := finalize(s, 14, 14); err != nil {
 		t.Fatal(err)
 	}
 	// The forks before block 14 are gone, and 15, a later block on an earlier fork. 16 and 17 may
 	// still win.
 	check(t, s, "finalized 14", []byte{10, 11, 13, 14, 16, 17}, []byte{14, 17})
-	if err := s.Finalize(12, types.Root{12}, testState(s.config, 13)); err == nil {
+	if err := s.Settle(types.Root{12}); err == nil {
 		t.Error("finalized a block on another chain")
 	}
 
@@ -189,11 +199,6 @@ func TestFinalize(t *testing.T) {
 			t.Errorf("column of slot %d is held: %t, %v, want %t", tt.slot, column != nil, err, tt.want)
 		}
 	}
-	// A state is large, so one that is stored is not written again.
-	if err := s.Finalize(17, types.Root{17}, testState(s.config, 99)); err != nil {
-		t.Fatal(err)
-	}
-	check(t, s, "finalized 17", []byte{14, 17}, []byte{17})
 }
 
 func TestPrepend(t *testing.T) {

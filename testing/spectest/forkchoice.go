@@ -261,6 +261,11 @@ func checkBackfill(t *testing.T, config *types.Config, st *store.Store, i *impor
 // restart opens the store again, and checks that the blocks, payloads and states are all there.
 func restart(t *testing.T, config *types.Config, st *store.Store, before *importer.Importer) {
 	t.Helper()
+	// The store starts from the finalized block once its state is saved.
+	st.Wait()
+	if err := before.OnTick(before.ForkChoice().TimeMs()); err != nil {
+		t.Fatal(err)
+	}
 	after, err := importer.Open(config, st, func(xmss.PublicKey, xmss.Message, xmss.Signature) error {
 		return errors.New("a stored signature was verified again")
 	})

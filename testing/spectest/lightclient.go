@@ -256,7 +256,7 @@ func lightClientData(t *testing.T, c Case) {
 				t.Fatalf("step %d: %v", n, err)
 			}
 			k.blocks[root] = block
-			if err := st.PutBlock(root, block, nil); err != nil {
+			if err := st.PutBlock(root, block); err != nil {
 				t.Fatal(err)
 			}
 			if err := k.keeper.Add(k.rules, root, block, parent); err != nil {

@@ -43,8 +43,11 @@ type Importer struct {
 	states *heldStates
 	// newest is the highest slot of a block imported.
 	newest types.Slot
-	// finalized is the finalized block that the store knows of.
-	finalized types.Root
+	// finalized is the finalized block that the store has settled. anchor is the one that the store starts from, which
+	// follows once its state is stored.
+	finalized, anchor types.Root
+	// next is the block that the store starts from once its state is saved, or empty.
+	next lightclient.Place
 	// replaying is set while blocks come from the store.
 	replaying bool
 	// checkpointStates holds states advanced to a checkpoint's epoch.
@@ -111,6 +114,7 @@ func start(c *types.Config, st *store.Store, root types.Root, block *versioned.B
 		store:            st,
 		newest:           block.Slot(),
 		finalized:        root,
+		anchor:           root,
 		config:           c,
 		verify:           newVerifier(verify),
 		VerifyBLS:        new(heze.Keys).Verify,
@@ -452,14 +456,9 @@ func (i *Importer) AddBlock(p *PendingBlock, err error) error {
 	if err != nil {
 		return err
 	}
-	// The block is stored first, as those on it cannot be replayed without it. The first state of an
-	// epoch on each branch is what the others are rebuilt from.
+	// The block is stored first, as those on it cannot be replayed without it.
 	if !i.replaying {
-		var snapshot *versioned.State
-		if transition.ComputeEpochAtSlot(i.config, block.Slot) > transition.ComputeEpochAtSlot(i.config, p.parent.Slot()) {
-			snapshot = p.post
-		}
-		if err := i.store.PutBlock(root, signed, snapshot); err != nil {
+		if err := i.store.PutBlock(root, signed); err != nil {
 			return err
 		}
 	}
@@ -467,6 +466,15 @@ func (i *Importer) AddBlock(p *PendingBlock, err error) error {
 	if err := i.forkChoice.AddBlock(root, forkChoiceBlock(signed), forkChoicePost); err != nil {
 		i.states.remove(root)
 		return err
+	}
+	// The first state of an epoch on each branch is what the others are rebuilt from. A block that is replayed mostly has
+	// it.
+	if transition.ComputeEpochAtSlot(i.config, block.Slot) > transition.ComputeEpochAtSlot(i.config, p.parent.Slot()) {
+		if stored, err := i.store.HasState(block.Slot, root); err != nil {
+			return err
+		} else if !stored {
+			i.store.SaveState(block.Slot, root, p.post)
+		}
 	}
 	if p.Payload.Validity == execution.Valid {
 		own, _ := signed.ExecutionHashes()
@@ -840,17 +848,38 @@ func (i *Importer) settleLightClients() {
 func (i *Importer) finalize() error {
 	root := i.forkChoice.Finalized().Root
 	slot, ok := i.forkChoice.Slot(root)
-	if !ok || root == i.finalized {
+	if !ok || root == i.anchor {
 		return nil
 	}
-	s, err := i.State(root)
-	if err != nil {
+	if root != i.finalized {
+		if err := i.store.Settle(root); err != nil {
+			return err
+		}
+		i.finalized = root
+	}
+	// One whose state is being saved comes first, though a later one may be final by now. On a slow disk there would
+	// else always be a later one.
+	if i.next == (lightclient.Place{}) {
+		i.next = lightclient.Place{Slot: slot, Root: root}
+	}
+	if i.store.Saving(i.next.Root) {
+		return nil
+	}
+	if stored, err := i.store.HasState(i.next.Slot, i.next.Root); err != nil {
+		return err
+	} else if !stored {
+		s, err := i.State(root)
+		if err != nil {
+			return err
+		}
+		i.store.SaveState(slot, root, s)
+		i.next = lightclient.Place{Slot: slot, Root: root}
+		return nil
+	}
+	if err := i.store.Finalize(i.next.Slot, i.next.Root); err != nil {
 		return err
 	}
-	if err := i.store.Finalize(slot, root, s); err != nil {
-		return err
-	}
-	i.finalized = root
+	i.anchor, i.next = i.next.Root, lightclient.Place{}
 	epoch := transition.ComputeEpochAtSlot(i.config, i.forkChoice.CurrentSlot())
 	before := func(epochs types.Epoch) types.Slot {
 		return transition.ComputeStartSlotAtEpoch(i.config, epoch-min(epoch, epochs))

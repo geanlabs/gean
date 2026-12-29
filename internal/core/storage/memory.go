@@ -2,6 +2,7 @@ package storage
 
 import (
 	"bytes"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
@@ -114,6 +115,8 @@ type batchOp struct {
 	key    string
 	value  []byte
 	delete bool
+	// end is set if all keys from key up to it are deleted.
+	end *string
 }
 
 func (b *inMemoryWriteBatch) PutBatch(table Table, entries []KV) error {
@@ -136,6 +139,15 @@ func (b *inMemoryWriteBatch) DeleteBatch(table Table, keys [][]byte) error {
 	return nil
 }
 
+func (b *inMemoryWriteBatch) DeleteRange(table Table, start, end []byte) error {
+	if b.closed {
+		return errBatchClosed
+	}
+	until := string(end)
+	b.ops = append(b.ops, batchOp{table: table, key: string(start), end: &until})
+	return nil
+}
+
 func (b *inMemoryWriteBatch) Commit() error {
 	if b.closed {
 		return errBatchClosed
@@ -148,9 +160,12 @@ func (b *inMemoryWriteBatch) Commit() error {
 			t = make(map[string][]byte)
 			b.backend.tables[op.table] = t
 		}
-		if op.delete {
+		switch {
+		case op.end != nil:
+			maps.DeleteFunc(t, func(key string, _ []byte) bool { return key >= op.key && key < *op.end })
+		case op.delete:
 			delete(t, op.key)
-		} else {
+		default:
 			t[op.key] = op.value
 		}
 	}

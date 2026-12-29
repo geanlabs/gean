@@ -54,7 +54,7 @@ func TestLightClientData(t *testing.T) {
 		}
 	}
 	check("at first", 0)
-	if err := errors.Join(s.Finalize(16, types.Root{16}, testState(s.config, 16)), s.Expire(16, 16)); err != nil {
+	if err := errors.Join(finalize(s, 16, 16), s.Expire(16, 16)); err != nil {
 		t.Fatal(err)
 	}
 	check("expired", 2)
