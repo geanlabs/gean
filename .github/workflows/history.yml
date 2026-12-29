@@ -67,10 +67,11 @@ jobs:
       - name: Import the blocks
         env:
           BLOCKS: ${{ matrix.blocks }}
-          # Runners differ in speed, so the times are about twice what is normal.
+          # Runners differ in speed, so the times are more than twice what is normal. An epoch that is not
+          # prepared takes longer than MAX_EPOCH_MS.
           MAX_BLOCK_MS: 600
-          MAX_PREPARE_MS: 4500
-          MAX_EPOCH_MS: 1500
+          MAX_PREPARE_MS: 2000
+          MAX_EPOCH_MS: 600
           MAX_MEMORY_MIB: 13000
           MAX_DISK_MIB: 6000
         run: go test -tags replay ./testing/replay -run TestHistory -count=1 -v -timeout 5h
