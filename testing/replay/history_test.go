@@ -83,8 +83,9 @@ func percentile(sorted []time.Duration, percent int) int64 {
 // TestHistory imports the blocks of the era files ERAS, except those of the first, on the network of CONFIG. BLOCKS is how
 // many, or 0 for all. The state transition checks each against the state root that the network agreed on.
 //
-// The most that it may take is in MAX_BLOCK_MS, MAX_EPOCH_MS, MAX_MEMORY_MIB and MAX_DISK_MIB, where the first is for
-// the median block, and the second for the median first block of an epoch.
+// The most that it may take is in MAX_BLOCK_MS, MAX_PREPARE_MS, MAX_EPOCH_MS, MAX_MEMORY_MIB and MAX_DISK_MIB. The first is
+// for the median block, the second for the median time to prepare an epoch, and the third for the median first block of
+// one that is prepared.
 func TestHistory(t *testing.T) {
 	data, err := os.ReadFile(os.Getenv("CONFIG"))
 	if err != nil {
@@ -139,6 +140,7 @@ func TestHistory(t *testing.T) {
 		}
 	}
 	slices.Sort(firsts)
+	slices.Sort(r.prepared)
 	all := slices.Sorted(maps.Values(r.took))
 	disk, err := sizeOf(dir)
 	if err != nil {
@@ -151,6 +153,7 @@ func TestHistory(t *testing.T) {
 	}{
 		{"Median block, ms", "MAX_BLOCK_MS", percentile(all, 50)},
 		{"99 of 100 blocks, ms", "", percentile(all, 99)},
+		{"Median time to prepare an epoch, ms", "MAX_PREPARE_MS", percentile(r.prepared, 50)},
 		{"Median first block of an epoch, ms", "MAX_EPOCH_MS", percentile(firsts, 50)},
 		{"Slowest block, ms", "", percentile(all, 100)},
 		{"Peak memory, MiB", "MAX_MEMORY_MIB", peakMemory(t)},

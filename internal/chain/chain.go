@@ -102,6 +102,8 @@ type Chain struct {
 	states     states
 	proposals  proposals
 	events     events
+	// preparing is set while a state is advanced to the next epoch.
+	preparing bool
 }
 
 // New returns a chain that Run starts. It stops when ctx is done.
@@ -263,8 +265,45 @@ func (c *Chain) onSlot() uint64 {
 	c.sent = execution.ForkchoiceState{}
 	c.updateHead()
 	ahead := time.Duration(c.Config.SlotDurationMs*2/3) * time.Millisecond //nolint:gosec // A slot is short.
-	c.after(ahead, func() { c.buildAhead(slot + 1) })
+	c.after(ahead, func() {
+		// This slot may have no block, or a late one.
+		c.prepareEpoch(slot + 1)
+		c.buildAhead(slot + 1)
+	})
 	return now
+}
+
+// prepareEpoch has the head's state advanced to the epoch that starts with a slot, if one does. On a large network that is
+// most of the work to import the epoch's first block, which would otherwise be done too late for that block's votes.
+func (c *Chain) prepareEpoch(slot types.Slot) {
+	if uint64(slot)%c.Config.SlotsPerEpoch != 0 || c.CurrentSlot() > slot || c.preparing {
+		return
+	}
+	store, epoch := c.Importer.ForkChoice(), transition.ComputeEpochAtSlot(c.Config, slot)
+	head := store.Head().Root
+	// A node that syncs would do this for many epochs, on heads that soon change.
+	if of, _ := store.Slot(head); transition.ComputeEpochAtSlot(c.Config, of)+1 != epoch {
+		return
+	}
+	prepare, err := c.Importer.PrepareEpoch(head, epoch)
+	if err != nil {
+		logger.Error(logger.Chain, "read the head's state: %v", err)
+		return
+	}
+	if prepare == nil {
+		return
+	}
+	c.preparing = true
+	c.group.Go(func() {
+		if err := prepare(); err != nil {
+			logger.Warn(logger.Chain, "prepare epoch %d: %v", epoch, err)
+		}
+		c.post(func() {
+			c.preparing = false
+			// The head may have changed in the meantime.
+			c.prepareEpoch(slot)
+		})
+	})
 }
 
 // untilSlotAfter returns how long it is until the first start of a slot after ms, which may be over.

@@ -25,6 +25,8 @@ type replay struct {
 	root  types.Root
 	// took has how long each import was, by slot.
 	took map[types.Slot]time.Duration
+	// prepared has how long it took to prepare each epoch that has a block. A node does so before the epoch starts.
+	prepared []time.Duration
 }
 
 // start gets to a block that a node can start from, which is one of an epoch's first slot, and opens the chain there.
@@ -66,12 +68,28 @@ func (r *replay) add(block *versioned.Block) error {
 	if err := r.chain.OnTick(s.GenesisTime()*1000 + uint64(block.Slot())*r.config.SlotDurationMs); err != nil {
 		return err
 	}
+	if epoch := uint64(block.Slot()) / r.config.SlotsPerEpoch; epoch > uint64(r.last.Slot())/r.config.SlotsPerEpoch {
+		if err := r.prepare(types.Epoch(epoch)); err != nil {
+			return fmt.Errorf("prepare epoch %d: %w", epoch, err)
+		}
+	}
 	start := time.Now()
 	if err := r.chain.OnBlock(block); err != nil {
 		return fmt.Errorf("block of slot %d: %w", block.Slot(), err)
 	}
 	r.took[block.Slot()] = time.Since(start)
 	return r.is(block)
+}
+
+func (r *replay) prepare(epoch types.Epoch) error {
+	start := time.Now()
+	prepare, err := r.chain.PrepareEpoch(r.root, epoch)
+	if err != nil || prepare == nil {
+		return err
+	}
+	err = prepare()
+	r.prepared = append(r.prepared, time.Since(start))
+	return err
 }
 
 // run imports up to count blocks of the files, or all if that is 0. The first file is there for its state, and each of the

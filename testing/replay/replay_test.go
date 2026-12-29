@@ -137,6 +137,9 @@ func TestReplay(t *testing.T) {
 			if len(r.took) != len(blocks)-after {
 				t.Errorf("imported %d blocks into the chain, want %d", len(r.took), len(blocks)-after)
 			}
+			if first, last := uint64(blocks[after-1].Signed.Message.Slot), uint64(want.Signed.Message.Slot); uint64(len(r.prepared)) != last/c.SlotsPerEpoch-first/c.SlotsPerEpoch {
+				t.Errorf("prepared %d epochs between slots %d and %d", len(r.prepared), first, last)
+			}
 			if r, _, err = run(paths[1:], 3); err != nil || len(r.took) != 3 {
 				t.Errorf("imported %d blocks, want 3: %v", len(r.took), err)
 			}
