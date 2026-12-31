@@ -27,8 +27,8 @@ const weightDenominator = 64
 // EpochStep is a part of epoch processing.
 type EpochStep = func(*types.Config, *heze.BeaconState) error
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/heze/beacon-chain.md#modified-process_epoch
-func processEpoch(c *types.Config, cache *CommitteeCache, s *heze.BeaconState, pendingDeposits EpochStep) error {
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/heze/beacon-chain.md#modified-process_epoch
+func processEpoch(c *types.Config, cache *CommitteeCache, s *heze.BeaconState) error {
 	sinceGloas := func(step EpochStep) EpochStep {
 		if beforeGloas(c, s) {
 			return func(*types.Config, *heze.BeaconState) error { return nil }
@@ -41,7 +41,7 @@ func processEpoch(c *types.Config, cache *CommitteeCache, s *heze.BeaconState, p
 		ProcessRewardsAndPenalties,
 		ProcessRegistryUpdates,
 		ProcessSlashings,
-		pendingDeposits,
+		ProcessPendingDeposits,
 		ProcessPendingConsolidations,
 		sinceGloas(ProcessBuilderPendingPayments),
 		ProcessEffectiveBalanceUpdates,
@@ -63,7 +63,7 @@ func processEpoch(c *types.Config, cache *CommitteeCache, s *heze.BeaconState, p
 // participants returns which validators are in get_unslashed_participating_indices, and their balance. It takes the
 // previous or the current epoch.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/beacon-chain.md#get_unslashed_participating_indices
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/altair/beacon-chain.md#get_unslashed_participating_indices
 func participants(c *types.Config, s *heze.BeaconState, flagIndex int, epoch types.Epoch) ([]bool, types.Gwei, error) {
 	flags := s.PreviousEpochParticipation
 	if epoch == getCurrentEpoch(c, s) {
@@ -78,7 +78,7 @@ func participants(c *types.Config, s *heze.BeaconState, flagIndex int, epoch typ
 	return in, balance, err
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/beacon-chain.md#justification-and-finalization
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/altair/beacon-chain.md#justification-and-finalization
 func ProcessJustificationAndFinalization(c *types.Config, s *heze.BeaconState) error {
 	current := getCurrentEpoch(c, s)
 	// The first checkpoints have a stub for a root.
@@ -133,18 +133,18 @@ func ProcessJustificationAndFinalization(c *types.Config, s *heze.BeaconState) e
 
 // isEligible is whether a validator is in get_eligible_validator_indices.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#helpers-2
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#helpers-2
 func isEligible(v *heze.Validator, previousEpoch types.Epoch) bool {
 	return isActiveValidator(v, previousEpoch) || (v.Slashed && previousEpoch+1 < v.WithdrawableEpoch)
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#helpers-2
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#helpers-2
 func isInInactivityLeak(c *types.Config, s *heze.BeaconState) (bool, error) {
 	delay, err := transition.CheckedSub(getPreviousEpoch(c, s), s.FinalizedCheckpoint.Epoch, "finality delay")
 	return uint64(delay) > c.MinEpochsToInactivityPenalty, err
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/beacon-chain.md#inactivity-scores
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/altair/beacon-chain.md#inactivity-scores
 func ProcessInactivityUpdates(c *types.Config, s *heze.BeaconState) error {
 	if getCurrentEpoch(c, s) == genesisEpoch {
 		return nil
@@ -175,7 +175,7 @@ func ProcessInactivityUpdates(c *types.Config, s *heze.BeaconState) error {
 	return nil
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/beacon-chain.md#rewards-and-penalties-1
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/altair/beacon-chain.md#rewards-and-penalties-1
 func ProcessRewardsAndPenalties(c *types.Config, s *heze.BeaconState) error {
 	if getCurrentEpoch(c, s) == genesisEpoch {
 		return nil
@@ -209,12 +209,12 @@ func ProcessRewardsAndPenalties(c *types.Config, s *heze.BeaconState) error {
 
 // getBaseRewardPerIncrement takes the total active balance.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/beacon-chain.md#get_base_reward_per_increment
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/altair/beacon-chain.md#get_base_reward_per_increment
 func getBaseRewardPerIncrement(c *types.Config, active types.Gwei) types.Gwei {
 	return c.EffectiveBalanceIncrement * types.Gwei(c.BaseRewardFactor) / types.Gwei(transition.IntegerSquareroot(uint64(active)))
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/beacon-chain.md#get_flag_index_deltas
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/altair/beacon-chain.md#get_flag_index_deltas
 func GetFlagIndexDeltas(c *types.Config, s *heze.BeaconState, flagIndex int) (rewards, penalties []types.Gwei, err error) {
 	rewards, penalties = make([]types.Gwei, len(s.Validators)), make([]types.Gwei, len(s.Validators))
 	previous := getPreviousEpoch(c, s)
@@ -288,7 +288,7 @@ func AttestationRewards(c *types.Config, s *heze.BeaconState) (*transition.Attes
 
 // GetInactivityPenaltyDeltas returns no rewards.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/bellatrix/beacon-chain.md#modified-get_inactivity_penalty_deltas
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/bellatrix/beacon-chain.md#modified-get_inactivity_penalty_deltas
 func GetInactivityPenaltyDeltas(c *types.Config, s *heze.BeaconState) (rewards, penalties []types.Gwei, err error) {
 	rewards, penalties = make([]types.Gwei, len(s.Validators)), make([]types.Gwei, len(s.Validators))
 	previous := getPreviousEpoch(c, s)
@@ -310,7 +310,7 @@ func GetInactivityPenaltyDeltas(c *types.Config, s *heze.BeaconState) (rewards, 
 	return rewards, penalties, nil
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#modified-process_registry_updates
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/electra/beacon-chain.md#modified-process_registry_updates
 func ProcessRegistryUpdates(c *types.Config, s *heze.BeaconState) error {
 	epoch := getCurrentEpoch(c, s)
 	active, err := getTotalActiveBalance(c, s)
@@ -333,7 +333,7 @@ func ProcessRegistryUpdates(c *types.Config, s *heze.BeaconState) error {
 	return nil
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#modified-process_slashings
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/electra/beacon-chain.md#modified-process_slashings
 func ProcessSlashings(c *types.Config, s *heze.BeaconState) error {
 	active, err := getTotalActiveBalance(c, s)
 	if err != nil {
@@ -364,20 +364,8 @@ func ProcessSlashings(c *types.Config, s *heze.BeaconState) error {
 	return nil
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-process_pending_deposits
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#modified-process_pending_deposits
 func ProcessPendingDeposits(c *types.Config, s *heze.BeaconState) error {
-	return processPendingDeposits(c, s, false)
-}
-
-// ProcessPendingDepositsOfGloas is ProcessPendingDeposits in Fulu and Gloas, when a deposit could still make a validator
-// that withdraws with a BLS key.
-//
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-process_pending_deposits
-func ProcessPendingDepositsOfGloas(c *types.Config, s *heze.BeaconState) error {
-	return processPendingDeposits(c, s, true)
-}
-
-func processPendingDeposits(c *types.Config, s *heze.BeaconState, blsCredentials bool) error {
 	if len(s.PendingDeposits) == 0 {
 		s.DepositBalanceToConsume = 0
 		return nil
@@ -434,7 +422,7 @@ func processPendingDeposits(c *types.Config, s *heze.BeaconState, blsCredentials
 			}
 			continue
 		}
-		added, err := addDepositedValidator(c, s, deposit, blsCredentials)
+		added, err := addDepositedValidator(c, s, deposit)
 		if err != nil {
 			return err
 		}
@@ -453,9 +441,10 @@ func processPendingDeposits(c *types.Config, s *heze.BeaconState, blsCredentials
 // addDepositedValidator is apply_pending_deposit for a key that no validator has. It adds none if the deposit is not
 // valid.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/heze/beacon-chain.md#modified-apply_pending_deposit
-func addDepositedValidator(c *types.Config, s *heze.BeaconState, deposit *izar.PendingDeposit, blsCredentials bool) (bool, error) {
-	if deposit.WithdrawalCredentials[0] == blsWithdrawalPrefix && !blsCredentials {
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/heze/beacon-chain.md#modified-apply_pending_deposit
+func addDepositedValidator(c *types.Config, s *heze.BeaconState, deposit *izar.PendingDeposit) (bool, error) {
+	// The deposit's own slot decides, so that every branch at the start of Heze gives the same validator an index.
+	if deposit.WithdrawalCredentials[0] == blsWithdrawalPrefix && computeEpochAtSlot(c, deposit.Slot) >= c.ForkEpoch(types.Heze) {
 		return false, nil
 	}
 	message := heze.DepositMessage{Pubkey: deposit.Pubkey, WithdrawalCredentials: deposit.WithdrawalCredentials, Amount: deposit.Amount}
@@ -478,7 +467,7 @@ func addDepositedValidator(c *types.Config, s *heze.BeaconState, deposit *izar.P
 
 // isValidDepositSignature takes the domain type of validators' or of builders' deposits.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#new-is_valid_deposit_signature
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/electra/beacon-chain.md#new-is_valid_deposit_signature
 func isValidDepositSignature(c *types.Config, domainType [4]byte, message *heze.DepositMessage, signature types.BLSSignature) (bool, error) {
 	key, err := bls.ParsePublicKey(message.Pubkey)
 	if err != nil {
@@ -502,7 +491,7 @@ func depositSigningRoot(c *types.Config, domainType [4]byte, message *heze.Depos
 	return computeSigningRoot(c, message, transition.ComputeDomain(domainType, c.ForkVersion(types.Phase0), types.Root{}))
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#new-process_pending_consolidations
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/electra/beacon-chain.md#new-process_pending_consolidations
 func ProcessPendingConsolidations(c *types.Config, s *heze.BeaconState) error {
 	nextEpoch, next := getCurrentEpoch(c, s)+1, 0
 	for _, consolidation := range s.PendingConsolidations {
@@ -524,7 +513,7 @@ func ProcessPendingConsolidations(c *types.Config, s *heze.BeaconState) error {
 	return nil
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-process_builder_pending_payments
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-process_builder_pending_payments
 func ProcessBuilderPendingPayments(c *types.Config, s *heze.BeaconState) error {
 	active, err := getTotalActiveBalance(c, s)
 	if err != nil {
@@ -541,7 +530,7 @@ func ProcessBuilderPendingPayments(c *types.Config, s *heze.BeaconState) error {
 	return nil
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#modified-process_effective_balance_updates
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/electra/beacon-chain.md#modified-process_effective_balance_updates
 func ProcessEffectiveBalanceUpdates(c *types.Config, s *heze.BeaconState) error {
 	increment := c.EffectiveBalanceIncrement / types.Gwei(c.HysteresisQuotient)
 	downward, upward := increment*types.Gwei(c.HysteresisDownwardMultiplier), increment*types.Gwei(c.HysteresisUpwardMultiplier)
@@ -558,13 +547,13 @@ func ProcessEffectiveBalanceUpdates(c *types.Config, s *heze.BeaconState) error 
 	return nil
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#slashings-balances-updates
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#slashings-balances-updates
 func ProcessSlashingsReset(c *types.Config, s *heze.BeaconState) error {
 	s.Slashings[(uint64(getCurrentEpoch(c, s))+1)%c.EpochsPerSlashingsVector] = 0
 	return nil
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#randao-mixes-updates
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#randao-mixes-updates
 func ProcessRandaoMixesReset(c *types.Config, s *heze.BeaconState) error {
 	epoch := uint64(getCurrentEpoch(c, s))
 	s.RandaoMixes[(epoch+1)%c.EpochsPerHistoricalVector] = s.RandaoMixes[epoch%c.EpochsPerHistoricalVector]
@@ -576,7 +565,7 @@ type historicalRoots = dynssz.TypeWrapper[struct {
 	Data []types.Root `ssz-size:"8192" dynssz-size:"SLOTS_PER_HISTORICAL_ROOT"`
 }, []types.Root]
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/capella/beacon-chain.md#historical-summaries-updates
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/capella/beacon-chain.md#historical-summaries-updates
 func ProcessHistoricalSummariesUpdate(c *types.Config, s *heze.BeaconState) error {
 	if (uint64(getCurrentEpoch(c, s))+1)%(c.SlotsPerHistoricalRoot/c.SlotsPerEpoch) != 0 {
 		return nil
@@ -593,14 +582,14 @@ func ProcessHistoricalSummariesUpdate(c *types.Config, s *heze.BeaconState) erro
 	return nil
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/beacon-chain.md#participation-flags-updates
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/altair/beacon-chain.md#participation-flags-updates
 func ProcessParticipationFlagUpdates(_ *types.Config, s *heze.BeaconState) error {
 	s.PreviousEpochParticipation = s.CurrentEpochParticipation
 	s.CurrentEpochParticipation = make([]types.ParticipationFlags, len(s.Validators))
 	return nil
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/beacon-chain.md#sync-committee-updates
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/altair/beacon-chain.md#sync-committee-updates
 func ProcessSyncCommitteeUpdates(c *types.Config, s *heze.BeaconState) error {
 	next := getCurrentEpoch(c, s) + 1
 	if uint64(next)%c.EpochsPerSyncCommitteePeriod != 0 {
@@ -616,7 +605,7 @@ func ProcessSyncCommitteeUpdates(c *types.Config, s *heze.BeaconState) error {
 
 // getNextSyncCommittee takes the next epoch. A validator can be in the committee more than once.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/beacon-chain.md#get_next_sync_committee
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/altair/beacon-chain.md#get_next_sync_committee
 func getNextSyncCommittee(c *types.Config, s *heze.BeaconState, epoch types.Epoch) (heze.SyncCommittee, error) {
 	members, err := transition.ComputeBalanceWeightedSelection(c, effectiveBalances(s), c.MaxEffectiveBalanceElectra,
 		getActiveValidatorIndices(s, epoch), transition.GetSeed(c, s.RandaoMixes, epoch, domainSyncCommittee), c.SyncCommitteeSize, true)
@@ -636,7 +625,7 @@ func getNextSyncCommittee(c *types.Config, s *heze.BeaconState, epoch types.Epoc
 	return committee, err
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/beacon-chain.md#new-process_proposer_lookahead
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/fulu/beacon-chain.md#new-process_proposer_lookahead
 func ProcessProposerLookahead(c *types.Config, s *heze.BeaconState) error {
 	proposers, err := getBeaconProposerIndices(c, s, getCurrentEpoch(c, s)+types.Epoch(c.MinSeedLookahead)+1)
 	if err != nil {
@@ -647,7 +636,7 @@ func ProcessProposerLookahead(c *types.Config, s *heze.BeaconState) error {
 	return nil
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-process_ptc_window
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-process_ptc_window
 func ProcessPTCWindow(c *types.Config, cache *CommitteeCache, s *heze.BeaconState) error {
 	epoch := getCurrentEpoch(c, s) + types.Epoch(c.MinSeedLookahead) + 1
 	last := s.PTCWindow[copy(s.PTCWindow, s.PTCWindow[c.SlotsPerEpoch:]):]

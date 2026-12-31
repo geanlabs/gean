@@ -12,7 +12,7 @@ import (
 
 // ProposerSlashing checks a message of the proposer_slashing topic.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/p2p-interface.md#proposer_slashing
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/p2p-interface.md#proposer_slashing
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/p2p-interface.md#modified-proposer_slashing
 func (c *Checker) ProposerSlashing(slashing *versioned.ProposerSlashing) (*Pending, error) {
 	proposer := slashing.Proposer()
@@ -44,7 +44,7 @@ func (c *Checker) ProposerSlashing(slashing *versioned.ProposerSlashing) (*Pendi
 
 // AttesterSlashing checks a message of the attester_slashing topic.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/p2p-interface.md#modified-attester_slashing
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/fulu/p2p-interface.md#modified-attester_slashing
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/p2p-interface.md#modified-attester_slashing
 func (c *Checker) AttesterSlashing(slashing *versioned.AttesterSlashing, nowMs uint64) (*Pending, error) {
 	first, second := slashing.Attesters()

@@ -14,8 +14,8 @@ change adds is reviewed like the code it excuses.
 
 ## 1. Get the spec at the pin
 
-The pin is `CONSENSUS_SPECS_COMMIT` in `pins.env`. Read the spec at that commit, never a branch
-head, which moves ahead of the devnets. In a consensus-specs clone, check for the commit with
+The pin is `CONSENSUS_SPECS_COMMIT` in `pins.env`, and `IZAR_SPECS_COMMIT` for Izar. Read each
+fork's spec at its pin, never a branch head, which moves ahead of the devnets. In a consensus-specs clone, check for the commit with
 `git cat-file -e <commit>^{commit}` and `git fetch origin <commit>` only if it is missing; then
 use `git show <commit>:<path>` and `git grep <commit>`. Without a clone, read
 `https://raw.githubusercontent.com/ethereum/consensus-specs/<commit>/<path>`.

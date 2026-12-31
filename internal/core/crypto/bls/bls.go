@@ -16,7 +16,7 @@ var (
 	errInvalidSecretKey = errors.New("invalid BLS secret key")
 )
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#bls-signatures
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#bls-signatures
 var domainSeparationTag = []byte("BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_")
 
 // PublicKey is a public key that is ready to verify with. To parse one takes about a twentieth of the time that a
@@ -60,7 +60,7 @@ func (k *SecretKey) Sign(message [32]byte) [96]byte {
 
 // AggregatePublicKeys returns the sum of the keys, compressed.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/bls.md#eth_aggregate_pubkeys
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/altair/bls.md#eth_aggregate_pubkeys
 func AggregatePublicKeys(keys []*PublicKey) ([48]byte, error) {
 	if len(keys) == 0 {
 		return [48]byte{}, errNoPublicKeys
@@ -85,7 +85,7 @@ func Verify(keys []*PublicKey, message [32]byte, signature [96]byte) error {
 
 // AggregateSignatures returns the sum of signatures, compressed. That of none is the point at infinity.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#bls-signatures
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#bls-signatures
 func AggregateSignatures(signatures [][96]byte) ([96]byte, error) {
 	if len(signatures) == 0 {
 		return [96]byte{0xc0}, nil

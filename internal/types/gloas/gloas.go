@@ -1,5 +1,5 @@
 // Package gloas holds the containers of the Gloas fork that differ from Heze's, at the pinned consensus-specs commit
-// (https://github.com/ethereum/consensus-specs/tree/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas). The rules of
+// (https://github.com/ethereum/consensus-specs/tree/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas). The rules of
 // package izar hold for them too.
 package gloas
 
@@ -46,7 +46,7 @@ func NewBeaconBlock(h *heze.BeaconBlock, vote Eth1Data) *BeaconBlock {
 // CheckLimits refuses a body with deposits. Decoding does not, as the encoder takes a limit of 0 for none, so what
 // decodes a block has to call this.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-deposits
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#modified-deposits
 func (b *BeaconBlockBody) CheckLimits() error {
 	if len(b.Deposits) != 0 {
 		return fmt.Errorf("block has %d deposits, want none", len(b.Deposits))

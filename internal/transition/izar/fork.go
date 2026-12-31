@@ -127,7 +127,7 @@ func computeLegacyXMSSPubkey(pubkey types.BLSPubkey) izar.XMSSPubkey {
 
 // hezeMaxEffectiveBalance is Heze's get_max_effective_balance.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#new-get_max_effective_balance
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/electra/beacon-chain.md#new-get_max_effective_balance
 func hezeMaxEffectiveBalance(c *types.Config, v *heze.Validator) types.Gwei {
 	if v.WithdrawalCredentials[0] == compoundingWithdrawalPrefix {
 		return c.MaxEffectiveBalanceElectra

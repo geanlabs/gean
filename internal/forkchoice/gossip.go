@@ -50,7 +50,7 @@ func (s *Store) Ancestors(root types.Root) iter.Seq[types.Root] {
 // DependentRoot returns the block that settles the shuffling of epoch on the chain of a block that
 // fork choice holds.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-get_shuffling_dependent_root
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/fork-choice.md#modified-get_shuffling_dependent_root
 func (s *Store) DependentRoot(root types.Root, epoch types.Epoch) (types.Root, bool) {
 	i, ok := s.indices[root]
 	if !ok {
@@ -63,7 +63,7 @@ func (s *Store) DependentRoot(root types.Root, epoch types.Epoch) (types.Root, b
 // CouldBeDependentRoot reports whether some chain has the block as its latest at the dependent slot,
 // or may yet have.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#new-is_valid_dependent_root
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/fork-choice.md#new-is_valid_dependent_root
 func (s *Store) CouldBeDependentRoot(root types.Root, dependentSlot types.Slot) bool {
 	at, ok := s.indices[root]
 	if !ok {
@@ -76,7 +76,7 @@ func (s *Store) CouldBeDependentRoot(root types.Root, dependentSlot types.Slot) 
 
 // BidFitsHead reports whether a proposer that follows this fork choice could take the bid.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#new-is_bid_compatible_with_head
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/p2p-interface.md#new-is_bid_compatible_with_head
 func (s *Store) BidFitsHead(bid *izar.ExecutionPayloadBid) bool {
 	node := s.Head()
 	i := s.indices[node.Root]

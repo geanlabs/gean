@@ -16,7 +16,7 @@ import (
 
 // Attestation checks a message of a beacon_attestation topic.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#modified-beacon_attestation_subnet_id
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/p2p-interface.md#modified-beacon_attestation_subnet_id
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/p2p-interface.md#modified-beacon_attestation_subnet_id
 func (c *Checker) Attestation(attestation *versioned.SingleAttestation, subnet, nowMs uint64) (*Pending, error) {
 	data, index, attester := attestation.Data(), attestation.Committee(), attestation.Attester()
@@ -42,7 +42,7 @@ func (c *Checker) Attestation(attestation *versioned.SingleAttestation, subnet, 
 	if !slices.Contains(committees[index], attester) {
 		return nil, reject("validator %d is not in committee %d of slot %d", attester, index, data.Slot)
 	}
-	if err := c.checkVotedBlock(data); err != nil {
+	if err := c.checkAttestedPayload(data); err != nil {
 		return nil, err
 	}
 	return &Pending{
@@ -66,7 +66,7 @@ const AttestationSubnetCount = 64
 
 // SubnetOf returns the subnet of a committee, given how many a slot has.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/validator.md#broadcast-attestation
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/validator.md#broadcast-attestation
 func SubnetOf(c *types.Config, perSlot uint64, slot types.Slot, index types.CommitteeIndex, subnets uint64) uint64 {
 	return (perSlot*(uint64(slot)%c.SlotsPerEpoch) + uint64(index)) % subnets
 }
@@ -113,64 +113,39 @@ func (c *Checker) committeesOf(data *izar.AttestationData, ofIzar bool, nowMs ui
 	case !ofIzar && c.config.ForkAt(epoch) == types.Izar:
 		return nil, nil, reject("attestation of slot %d is of another fork", data.Slot)
 	}
-	s, err := c.committeeState(epoch)
+	// Finding the committees may take an epoch's work, which is not for a target that anyone made up.
+	root, err := c.chain.ForkChoice().CheckpointRoot(data.BeaconBlockRoot, epoch)
 	if err != nil {
 		return nil, nil, err
 	}
-	committees, err := c.slotCommittees(s, data.Slot)
+	if root != data.Target.Root {
+		return nil, nil, reject("attestation target is not on the chain of its block")
+	}
+	if !c.onFinalized(data.BeaconBlockRoot) {
+		return nil, nil, errors.New("attested block does not descend from the finalized block")
+	}
+	s, err := c.chain.CommitteeState(data)
+	if err != nil {
+		return nil, nil, err
+	}
+	committees, err := c.slotCommittees(s, data)
 	return s, committees, err
 }
 
-// checkVotedBlock checks what a vote is for.
-func (c *Checker) checkVotedBlock(data *izar.AttestationData) error {
-	root, err := c.chain.ForkChoice().CheckpointRoot(data.BeaconBlockRoot, data.Target.Epoch)
-	if err != nil {
-		return err
-	}
-	if root != data.Target.Root {
-		return reject("attestation target is not on the chain of its block")
-	}
-	if !c.onFinalized(data.BeaconBlockRoot) {
-		return errors.New("attested block does not descend from the finalized block")
-	}
-	return c.checkAttestedPayload(data)
-}
-
-// slotCommittees returns the committees of a slot. The attestations of one come together, so it keeps
-// the last answer.
-func (c *Checker) slotCommittees(s *versioned.State, slot types.Slot) ([][]types.ValidatorIndex, error) {
-	if last := &c.committees; last.state != s || last.slot != slot {
-		members, err := c.rules.Committees(s, slot)
+// slotCommittees returns the committees of a vote's slot. The votes of one come together, and those with the same target
+// have the same committees, so it keeps the last answer.
+func (c *Checker) slotCommittees(s *versioned.State, data *izar.AttestationData) ([][]types.ValidatorIndex, error) {
+	if last := &c.committees; last.target != data.Target.Root || last.slot != data.Slot || last.members == nil {
+		members, err := c.rules.Committees(s, data.Slot)
 		if err != nil {
 			return nil, err
 		}
-		*last = slotCommittees{s, slot, members}
+		*last = slotCommittees{data.Target.Root, data.Slot, members}
 	}
 	return c.committees.members, nil
 }
 
-// committeeState returns a state of the head's chain that has the committees of epoch. They are settled
-// when the epoch before it starts, so the head's own state mostly does. It has to be of the epoch's fork, or of one after
-// it with the same keys.
-func (c *Checker) committeeState(epoch types.Epoch) (*versioned.State, error) {
-	head := c.chain.ForkChoice().Head().Root
-	s, err := c.chain.State(head)
-	if err != nil {
-		return nil, err
-	}
-	fork, at := c.config.ForkAt(epoch), transition.ComputeEpochAtSlot(c.config, s.Slot())
-	switch {
-	case epoch+1 < at:
-		return nil, fmt.Errorf("attestation of epoch %d is older than the head's previous epoch", epoch)
-	case s.Izar != nil && fork != types.Izar:
-		return nil, fmt.Errorf("attestation of epoch %d is from before Izar", epoch)
-	case epoch <= at || epoch == at+1 && s.Fork() == fork:
-		return s, nil
-	}
-	return c.chain.EpochState(head, epoch)
-}
-
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#new-verify_attestation_payload_status
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/p2p-interface.md#new-verify_attestation_payload_status
 func (c *Checker) checkAttestedPayload(data *izar.AttestationData) error {
 	store, root := c.chain.ForkChoice(), data.BeaconBlockRoot
 	if data.Index == 0 {
@@ -192,7 +167,7 @@ func (c *Checker) checkAttestedPayload(data *izar.AttestationData) error {
 
 // PayloadAttestationMessage checks a message of the payload_attestation_message topic.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#new-payload_attestation_message
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/p2p-interface.md#new-payload_attestation_message
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/p2p-interface.md#modified-payload_attestation_message
 func (c *Checker) PayloadAttestationMessage(message *versioned.PayloadAttestationMessage, nowMs uint64) (*Pending, error) {
 	data, validator := message.Data(), message.Validator()

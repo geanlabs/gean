@@ -14,7 +14,7 @@ const BuilderIndexSelfBuild = types.BuilderIndex(math.MaxUint64)
 // the parent's payload, which has the given requests. It returns the withdrawals that the new payload
 // has to have.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/validator.md#executionpayload
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/validator.md#executionpayload
 func ApplyParentPayload(c *types.Config, s *izar.BeaconState, requests *izar.ExecutionRequests) ([]izar.Withdrawal, error) {
 	if err := applyParentExecutionPayload(c, s, requests); err != nil {
 		return nil, err

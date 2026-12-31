@@ -95,11 +95,11 @@ func TestCommitteesOfOtherStates(t *testing.T) {
 	last, before := blocks[len(blocks)-1], blocks[len(blocks)-2]
 	data := &izar.AttestationData{BeaconBlockRoot: before.Root, Target: izar.Checkpoint{Epoch: 4}}
 	i.states = newHeldStates(maps.Clone(states))
-	if s, err := i.committeeState(data); err != nil || s != states[before.Root] {
+	if s, err := i.CommitteeState(data); err != nil || s != states[before.Root] {
 		t.Errorf("a block's own state does not serve: %v", err)
 	}
 	i.states = newHeldStates(map[types.Root]*versioned.State{last.Root: states[last.Root]})
-	if s, err := i.committeeState(data); err != nil || s != states[last.Root] {
+	if s, err := i.CommitteeState(data); err != nil || s != states[last.Root] {
 		t.Errorf("a state is rebuilt for a vote, though another serves: %v", err)
 	}
 	// At a fork, the same chain before it is not enough.
@@ -108,6 +108,11 @@ func TestCommitteesOfOtherStates(t *testing.T) {
 	}
 	if s := i.withCommittees(data); s != states[last.Root] {
 		t.Error("no state serves at a fork, though one is of the same chain")
+	}
+	// The fork's first block comes too late to change its committees.
+	first := blocks[len(blocks)-int(perEpoch)] //nolint:gosec // It is small.
+	if !i.SameCommittees(first.Root, first.Signed.Message.ParentRoot, 4) {
+		t.Errorf("the block of slot %d has other committees than its parent", first.Signed.Message.Slot)
 	}
 	other := map[types.Root]*versioned.State{}
 	for _, b := range blocks {

@@ -78,7 +78,7 @@ func NewGossip(c *types.Config, h *host.Host, genesisRoot types.Root, chain Chai
 // columnSubnets. It joins the topics of another fork digest, or another attestation subnet, an epoch before that starts,
 // and leaves those of the last one two epochs after it ended.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/p2p-interface.md#transitioning-the-gossip
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/altair/p2p-interface.md#transitioning-the-gossip
 func (g *Gossip) Update(epoch types.Epoch, columnSubnets []uint64) error {
 	g.epoch.Store(uint64(epoch))
 	g.outdated.Store(false)
@@ -129,7 +129,7 @@ func (g *Gossip) Update(epoch types.Epoch, columnSubnets []uint64) error {
 // Aggregate has the node join the subnet of a committee at the next Update, as a validator aggregates its votes. It takes
 // how many committees the slot has. A slot of an epoch long after the next is refused.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/validator.md#lookahead
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/validator.md#lookahead
 func (g *Gossip) Aggregate(slot types.Slot, committees uint64, index types.CommitteeIndex) error {
 	epoch, current := types.Epoch(uint64(slot)/g.config.SlotsPerEpoch), types.Epoch(g.epoch.Load())
 	if committees > g.config.MaxCommitteesPerSlot || uint64(index) >= committees {
@@ -159,7 +159,7 @@ func (g *Gossip) Aggregate(slot types.Slot, committees uint64, index types.Commi
 // Outdated reports whether an Update would join more topics, as Aggregate was called since the last one.
 func (g *Gossip) Outdated() bool { return g.outdated.Load() }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/p2p-interface.md#topics-and-messages
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/p2p-interface.md#topics-and-messages
 func (g *Gossip) topicName(name string, epoch types.Epoch) string {
 	return fmt.Sprintf("/eth2/%x/%s/ssz_snappy", g.config.ComputeForkDigest(g.genesisRoot, epoch), name)
 }

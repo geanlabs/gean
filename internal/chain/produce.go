@@ -136,7 +136,8 @@ func (c *Chain) propose(ctx context.Context, slot types.Slot) (*proposal, error)
 				p.requests = &izar.ExecutionRequests{}
 			}
 		}
-		p.operations, p.blsOperations, p.selected = c.pool.Operations(), c.blsPool.Operations(slot), time.Now()
+		fits := c.fits(p.parentRoot)
+		p.operations, p.blsOperations, p.selected = c.pool.Operations(fits), c.blsPool.Operations(slot, fits), time.Now()
 		p.forkchoice = c.forkchoiceState(types.Hash32{})
 	}); err != nil || refusal != nil {
 		return nil, errors.Join(err, refusal)

@@ -87,7 +87,7 @@ func (c *Chain) Attached() []types.ValidatorIndex {
 // not if it keeps as many already, or if the last change is still to come. Peers are told at once, and that the
 // data of blocks up to now is not all here.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/validator.md#validator-custody
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/fulu/validator.md#validator-custody
 func (c *Chain) KeepMore(ctx context.Context, groups uint64, sampled []types.ColumnIndex) (more bool, err error) {
 	doErr := c.Do(ctx, func(*validate.Checker) {
 		last, slot := c.custody.Load(), c.CurrentSlot()

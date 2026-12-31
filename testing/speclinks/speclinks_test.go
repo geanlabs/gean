@@ -40,9 +40,9 @@ func TestAnchors(t *testing.T) {
 	}
 }
 
-// TestLinks needs the specs of the pinned commit, which make spec-links downloads.
+// TestLinks needs the specs of the pinned commits, which make spec-links downloads. Izar has its own.
 func TestLinks(t *testing.T) {
-	specs, commit := os.Getenv("GEAN_SPECS_DIR"), os.Getenv("CONSENSUS_SPECS_COMMIT")
+	specs := os.Getenv("GEAN_SPECS_DIR")
 	if specs == "" {
 		t.Skip("run by make spec-links")
 	}
@@ -70,12 +70,16 @@ func TestLinks(t *testing.T) {
 			for _, match := range link.FindAllStringSubmatch(line, -1) {
 				checked++
 				at, document, anchor := match[1], match[2], match[3]
+				commit := os.Getenv("CONSENSUS_SPECS_COMMIT")
+				if strings.HasPrefix(document, "specs/izar/") {
+					commit = os.Getenv("IZAR_SPECS_COMMIT")
+				}
 				if at != commit {
 					t.Errorf("%s:%d links to %s, not to the pinned commit", path, number+1, at)
 					continue
 				}
 				if _, ok := documents[document]; !ok {
-					content, err := os.ReadFile(filepath.Join(specs, document))
+					content, err := os.ReadFile(filepath.Join(specs, "consensus-specs-"+commit, document))
 					if err != nil {
 						t.Errorf("%s:%d: %v", path, number+1, err)
 						continue

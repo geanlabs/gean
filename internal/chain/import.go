@@ -259,7 +259,7 @@ func (c *Chain) importBlock(signed *versioned.Block, done func(error)) {
 // importPayloadWithin has the payload in a block of Fulu judged while the block's transition runs. The block is only
 // imported once both are done and its blob data is here.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/fork-choice.md#modified-on_block
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/fulu/fork-choice.md#modified-on_block
 func (c *Chain) importPayloadWithin(b *blockImport) {
 	root, block := b.pending.Root, &b.pending.Signed.Fulu.Message
 	p := &payloadImport{
@@ -420,7 +420,7 @@ func (c *Chain) importPayload(signed *versioned.Envelope, done func(error)) {
 // takeColumns has the execution client asked for the columns that a new block lacks. It has those of transactions that
 // were public before, so the block's data can be here, and get to peers, though its builder is slow to send it.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/p2p-interface.md#distributed-blob-publishing-using-blobs-retrieved-from-local-execution-layer-client
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/fulu/p2p-interface.md#distributed-blob-publishing-using-blobs-retrieved-from-local-execution-layer-client
 func (c *Chain) takeColumns(slot types.Slot, root types.Root, blobs []types.VersionedHash) {
 	missing := c.lacks(slot, root)
 	// The client drops the blobs of old blocks, and what this node made is published with its payload.
@@ -532,7 +532,7 @@ func (c *Chain) endPayload(root types.Root, err error) {
 
 // missingColumns returns the columns that a payload still waits for.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-is_data_available
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/fork-choice.md#modified-is_data_available
 func (c *Chain) missingColumns(root types.Root, p *payloadImport) []types.ColumnIndex {
 	if len(p.commitments) == 0 || c.ColumnsExpired(p.slot) {
 		return nil

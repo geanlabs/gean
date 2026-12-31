@@ -318,7 +318,7 @@ func (n *node) subnets() []uint64 {
 // keepMore has the node keep as many columns as it was told to, or as its validators call for if that is more. It
 // reports whether these are more than before. Those of blocks that are still to be synced are not changed.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/validator.md#validator-custody
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/fulu/validator.md#validator-custody
 func (n *node) keepMore(ctx context.Context) (bool, error) {
 	if n.syncer.Behind() {
 		return false, nil

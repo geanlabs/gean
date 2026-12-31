@@ -12,7 +12,7 @@ import (
 // builderIndexFlag is BUILDER_INDEX_FLAG, set on a withdrawal's validator index when it pays a builder.
 const builderIndexFlag = 1 << 40
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#new-has_execution_withdrawal_credential
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/electra/beacon-chain.md#new-has_execution_withdrawal_credential
 func hasExecutionWithdrawalCredential(v *heze.Validator) bool {
 	return v.WithdrawalCredentials[0] == eth1WithdrawalPrefix || v.WithdrawalCredentials[0] == compoundingWithdrawalPrefix
 }
@@ -47,7 +47,7 @@ func (w *withdrawalSweep) full() bool {
 
 // left returns what is left of a balance after the withdrawals so far.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-get_builder_balance_after_withdrawals
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-get_builder_balance_after_withdrawals
 func (w *withdrawalSweep) left(index types.ValidatorIndex, balance types.Gwei) types.Gwei {
 	for i := range w.withdrawals {
 		if w.withdrawals[i].ValidatorIndex == index {
@@ -59,7 +59,7 @@ func (w *withdrawalSweep) left(index types.ValidatorIndex, balance types.Gwei) t
 
 // builderPayments adds the builders' pending withdrawals, and returns how many of them it took.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-get_builder_withdrawals
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-get_builder_withdrawals
 func (w *withdrawalSweep) builderPayments() int {
 	for i := range w.state.BuilderPendingWithdrawals {
 		if w.full() {
@@ -73,7 +73,7 @@ func (w *withdrawalSweep) builderPayments() int {
 
 // partialWithdrawals adds the pending partial withdrawals that are due, and returns how many of them it took.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#new-get_pending_partial_withdrawals
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/electra/beacon-chain.md#new-get_pending_partial_withdrawals
 func (w *withdrawalSweep) partialWithdrawals() (int, error) {
 	c, s := w.config, w.state
 	limit := uint64(len(w.withdrawals)) + c.MaxPendingPartialsPerWithdrawalsSweep
@@ -96,7 +96,7 @@ func (w *withdrawalSweep) partialWithdrawals() (int, error) {
 
 // sweepBuilders adds the balances of builders that have exited, and returns how many builders it looked at.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-get_builders_sweep_withdrawals
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-get_builders_sweep_withdrawals
 func (w *withdrawalSweep) sweepBuilders() (uint64, error) {
 	s, count := w.state, uint64(len(w.state.Builders))
 	index := uint64(s.NextWithdrawalBuilderIndex)
@@ -119,7 +119,7 @@ func (w *withdrawalSweep) sweepBuilders() (uint64, error) {
 
 // sweepValidators adds the balances of validators that have exited, and what others have above their maximum.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#modified-get_validators_sweep_withdrawals
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/electra/beacon-chain.md#modified-get_validators_sweep_withdrawals
 func (w *withdrawalSweep) sweepValidators() error {
 	c, s, count := w.config, w.state, uint64(len(w.state.Validators))
 	index := uint64(s.NextWithdrawalValidatorIndex)
@@ -144,7 +144,7 @@ func (w *withdrawalSweep) sweepValidators() error {
 	return nil
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-apply_withdrawals
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#modified-apply_withdrawals
 func applyWithdrawals(s *heze.BeaconState, withdrawals []izar.Withdrawal) error {
 	for i := range withdrawals {
 		w := &withdrawals[i]
@@ -163,7 +163,7 @@ func applyWithdrawals(s *heze.BeaconState, withdrawals []izar.Withdrawal) error 
 
 // sweepWithdrawals returns the withdrawals that the next payload has to have.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-get_expected_withdrawals
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#modified-get_expected_withdrawals
 func sweepWithdrawals(c *types.Config, s *heze.BeaconState) (*withdrawalSweep, error) {
 	w := &withdrawalSweep{config: c, state: s, epoch: getCurrentEpoch(c, s)}
 	w.payments = w.builderPayments()
@@ -177,7 +177,7 @@ func sweepWithdrawals(c *types.Config, s *heze.BeaconState) (*withdrawalSweep, e
 	return w, w.sweepValidators()
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-process_withdrawals
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#modified-process_withdrawals
 func ProcessWithdrawals(c *types.Config, s *heze.BeaconState) error {
 	// The parent's payload was not revealed.
 	if s.LatestBlockHash != s.LatestExecutionPayloadBid.BlockHash {
@@ -189,13 +189,13 @@ func ProcessWithdrawals(c *types.Config, s *heze.BeaconState) error {
 // Withdraw makes the withdrawals that the block's payload has to have, and returns them. In Fulu, whose states have no
 // builders, that is all of process_withdrawals but the comparison with the payload.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#modified-process_withdrawals
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/electra/beacon-chain.md#modified-process_withdrawals
 func (p *BlockProcessor) Withdraw() ([]izar.Withdrawal, error) {
 	err := withdraw(p.config, p.state)
 	return p.state.PayloadExpectedWithdrawals, err
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-process_withdrawals
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#modified-process_withdrawals
 func withdraw(c *types.Config, s *heze.BeaconState) error {
 	w, err := sweepWithdrawals(c, s)
 	if err != nil {
@@ -218,7 +218,7 @@ func withdraw(c *types.Config, s *heze.BeaconState) error {
 	return updateNextWithdrawalValidatorIndex(c, s)
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/capella/beacon-chain.md#new-update_next_withdrawal_validator_index
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/capella/beacon-chain.md#new-update_next_withdrawal_validator_index
 func updateNextWithdrawalValidatorIndex(c *types.Config, s *heze.BeaconState) error {
 	withdrawals := s.PayloadExpectedWithdrawals
 	next, step := s.NextWithdrawalValidatorIndex, types.ValidatorIndex(c.MaxValidatorsPerWithdrawalsSweep)

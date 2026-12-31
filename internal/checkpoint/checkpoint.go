@@ -33,8 +33,8 @@ type Anchor struct {
 // Genesis returns the genesis block of a network from its genesis state. All that its body has is the state's
 // payload bid, by which the next block finds its parent payload. In Fulu it has nothing.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#genesis-block
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/tests/core/pyspec/eth_consensus_specs/test/helpers/genesis.py
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#genesis-block
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/tests/core/pyspec/eth_consensus_specs/test/helpers/genesis.py
 func Genesis(c *types.Config, encoded []byte) (*Anchor, error) {
 	s, err := versioned.DecodeState(c, 0, encoded)
 	if err != nil {

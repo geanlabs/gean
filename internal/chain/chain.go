@@ -384,7 +384,7 @@ func (c *Chain) forkchoiceState(head types.Hash32) execution.ForkchoiceState {
 	store := c.Importer.ForkChoice()
 	// The safe and finalized blocks are only known to be on the payloads that they build on.
 	//
-	// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fast-confirmation.md#modified-get_safe_execution_block_hash
+	// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/fast-confirmation.md#modified-get_safe_execution_block_hash
 	safe, _ := store.ExecutionHash(forkchoice.Node{Root: c.Importer.FastConfirmation().Safe(), Status: forkchoice.Empty})
 	finalized, _ := store.ExecutionHash(forkchoice.Node{Root: store.Finalized().Root, Status: forkchoice.Empty})
 	slot, _ := store.Slot(store.Head().Root)

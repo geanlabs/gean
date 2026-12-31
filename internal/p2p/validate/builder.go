@@ -14,7 +14,7 @@ import (
 
 // ExecutionPayloadBid checks a message of the execution_payload_bid topic.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#new-execution_payload_bid
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/p2p-interface.md#new-execution_payload_bid
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/p2p-interface.md#modified-execution_payload_bid
 func (c *Checker) ExecutionPayloadBid(signed *versioned.Bid, nowMs uint64) (*Pending, error) {
 	bid := signed.Message()
@@ -56,11 +56,11 @@ func (c *Checker) ExecutionPayloadBid(signed *versioned.Bid, nowMs uint64) (*Pen
 	if epoch > parentEpoch+types.Epoch(c.config.MinSeedLookahead) {
 		return nil, errors.New("bid's parent is too old to know the proposer")
 	}
-	if err := c.checkPreferences(bid, epoch); err != nil {
-		return nil, err
-	}
 	if !store.BidFitsHead(bid) {
 		return nil, errors.New("bid does not build on the head")
+	}
+	if err := c.checkPreferences(bid, parent, epoch); err != nil {
+		return nil, err
 	}
 	if bid.PrevRandao != parent.RandaoMixes()[uint64(parentEpoch)%c.config.EpochsPerHistoricalVector] {
 		return nil, reject("bid's prev_randao is not the parent's mix")
@@ -116,7 +116,7 @@ func (c *Checker) beatsBest(parent bidParent, value types.Gwei) error {
 }
 
 // checkPreferences checks a bid against what the slot's proposer asked for.
-func (c *Checker) checkPreferences(bid *izar.ExecutionPayloadBid, epoch types.Epoch) error {
+func (c *Checker) checkPreferences(bid *izar.ExecutionPayloadBid, parent *versioned.State, epoch types.Epoch) error {
 	dependent, _ := c.chain.ForkChoice().DependentRoot(bid.ParentBlockRoot, epoch)
 	signed := c.preferences[preferencesKey{bid.Slot, dependent}]
 	if signed == nil {
@@ -126,17 +126,38 @@ func (c *Checker) checkPreferences(bid *izar.ExecutionPayloadBid, epoch types.Ep
 	if bid.FeeRecipient != preferences.FeeRecipient {
 		return fmt.Errorf("bid pays %x, not %x", bid.FeeRecipient, preferences.FeeRecipient)
 	}
-	parent, ok := c.payloads[bid.ParentBlockHash]
-	if !ok {
-		return fmt.Errorf("bid builds on unknown payload %x", bid.ParentBlockHash)
+	parentLimit, err := c.parentGasLimit(bid, parent)
+	if err != nil {
+		return err
 	}
 	// This is the spec's is_gas_limit_target_compatible: the limit moves toward the target as far as
 	// one block may.
-	change := maxGasLimitChange(parent.gasLimit)
-	if want := min(max(preferences.TargetGasLimit, parent.gasLimit-change), parent.gasLimit+change); bid.GasLimit != want {
+	change := maxGasLimitChange(parentLimit)
+	if want := min(max(preferences.TargetGasLimit, parentLimit-change), parentLimit+change); bid.GasLimit != want {
 		return fmt.Errorf("bid has gas limit %d, want %d", bid.GasLimit, want)
 	}
 	return nil
+}
+
+// parentGasLimit returns the gas limit of the payload that a bid builds on, which has to be verified. A bid that fits the
+// head builds on the payload of its parent block, whose post state is given, or on the last one before it.
+func (c *Checker) parentGasLimit(bid *izar.ExecutionPayloadBid, parent *versioned.State) (uint64, error) {
+	store, root, s := c.chain.ForkChoice(), bid.ParentBlockRoot, parent
+	if own := s.LatestBid(); own != nil && own.BlockHash != bid.ParentBlockHash {
+		var ok bool
+		if root, ok = store.PayloadParent(root); !ok {
+			return 0, fmt.Errorf("bid builds on payload %x, which is older than the finalized block", bid.ParentBlockHash)
+		}
+		var err error
+		if s, err = c.chain.State(root); err != nil {
+			return 0, err
+		}
+	}
+	// A state of Fulu has no bid. The spec does not count the payloads of its blocks here.
+	if own := s.LatestBid(); own == nil || own.BlockHash != bid.ParentBlockHash || !store.PayloadVerified(root) {
+		return 0, fmt.Errorf("bid builds on payload %x, which is not verified", bid.ParentBlockHash)
+	}
+	return s.GasLimit(), nil
 }
 
 // KnownPreferences returns the preferences that were accepted for a slot and later ones.
@@ -151,7 +172,7 @@ func (c *Checker) KnownPreferences(from types.Slot) (all []*versioned.Preference
 
 // ProposerPreferences checks a message of the proposer_preferences topic.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#new-proposer_preferences
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/p2p-interface.md#new-proposer_preferences
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/p2p-interface.md#modified-proposer_preferences
 func (c *Checker) ProposerPreferences(signed *versioned.Preferences, nowMs uint64) (*Pending, error) {
 	preferences := signed.Message()

@@ -56,7 +56,7 @@ func NewBlockProcessor(c *types.Config, cache *CommitteeCache, s *heze.BeaconSta
 // ApplyBlock applies a block to its parent's post state advanced to the block's slot, and checks the block's signature and
 // state root. An error leaves the state partly changed.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#beacon-chain-state-transition-function
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#beacon-chain-state-transition-function
 func ApplyBlock(c *types.Config, h *state.HezeHasher, cache *CommitteeCache, s *heze.BeaconState, signed *heze.SignedBeaconBlock,
 	verify SignatureVerifier) error {
 	block := &signed.Message
@@ -87,7 +87,7 @@ func ApplyBlock(c *types.Config, h *state.HezeHasher, cache *CommitteeCache, s *
 
 // SelfBuiltBid returns the bid of a proposer for its own payload, which nobody signs.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/validator.md#signed-execution-payload-bid
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/validator.md#signed-execution-payload-bid
 func SelfBuiltBid(message izar.ExecutionPayloadBid) *heze.SignedExecutionPayloadBid {
 	return &heze.SignedExecutionPayloadBid{Message: message, Signature: infinitySignature}
 }
@@ -113,7 +113,7 @@ func Seal(c *types.Config, h *state.HezeHasher, cache *CommitteeCache, s *heze.B
 // ProcessBlock is process_block after a check of the block's signature. It takes the roots of the block and of its body,
 // as a block of Gloas has other roots than what Heze's rules see of it.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/heze/beacon-chain.md#modified-process_block
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/heze/beacon-chain.md#modified-process_block
 func (p *BlockProcessor) ProcessBlock(block *heze.BeaconBlock, root, body types.Root, signature types.BLSSignature) error {
 	if err := p.VerifyBlockSignature(block.ProposerIndex, root, signature); err != nil {
 		return err
@@ -123,7 +123,7 @@ func (p *BlockProcessor) ProcessBlock(block *heze.BeaconBlock, root, body types.
 
 // VerifyBlockSignature takes the root of the block.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#beacon-chain-state-transition-function
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#beacon-chain-state-transition-function
 func (p *BlockProcessor) VerifyBlockSignature(proposer types.ValidatorIndex, root types.Root, signature types.BLSSignature) error {
 	if uint64(proposer) >= uint64(len(p.state.Validators)) {
 		return fmt.Errorf("unknown proposer %d", proposer)
@@ -137,7 +137,7 @@ func (p *BlockProcessor) VerifyBlockSignature(proposer types.ValidatorIndex, roo
 
 // ProcessUnsigned is process_block, for a block without a signature. It takes the root of the block's body.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/heze/beacon-chain.md#modified-process_block
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/heze/beacon-chain.md#modified-process_block
 func (p *BlockProcessor) ProcessUnsigned(block *heze.BeaconBlock, body types.Root) error {
 	parentSlot := p.state.LatestBlockHeader.Slot
 	if err := p.ProcessParentExecutionPayload(block); err != nil {
@@ -166,7 +166,7 @@ func (p *BlockProcessor) ProcessUnsigned(block *heze.BeaconBlock, body types.Roo
 
 // ProcessBlockHeader takes the root of the block's body.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#block-header
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#block-header
 func (p *BlockProcessor) ProcessBlockHeader(block *heze.BeaconBlock, body types.Root) error {
 	c, s := p.config, p.state
 	parent, err := c.SSZ().HashTreeRoot(&s.LatestBlockHeader)
@@ -193,12 +193,12 @@ func (p *BlockProcessor) ProcessBlockHeader(block *heze.BeaconBlock, body types.
 	return nil
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/beacon-chain.md#modified-get_beacon_proposer_index
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/fulu/beacon-chain.md#modified-get_beacon_proposer_index
 func getBeaconProposerIndex(c *types.Config, s *heze.BeaconState) types.ValidatorIndex {
 	return s.ProposerLookahead[uint64(s.Slot)%c.SlotsPerEpoch]
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-process_execution_payload_bid
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-process_execution_payload_bid
 func (p *BlockProcessor) ProcessExecutionPayloadBid(signed *heze.SignedExecutionPayloadBid) error {
 	c, s, bid := p.config, p.state, &signed.Message
 	epoch := getCurrentEpoch(c, s)
@@ -244,7 +244,7 @@ func (p *BlockProcessor) ProcessExecutionPayloadBid(signed *heze.SignedExecution
 
 // checkBuilderBid checks a bid that a builder, not the proposer, made.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-process_execution_payload_bid
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-process_execution_payload_bid
 func (p *BlockProcessor) checkBuilderBid(signed *heze.SignedExecutionPayloadBid) error {
 	index := signed.Message.BuilderIndex
 	if err := CheckBuilder(p.state, index); err != nil {
@@ -262,7 +262,7 @@ func (p *BlockProcessor) checkBuilderBid(signed *heze.SignedExecutionPayloadBid)
 
 // CheckBuilder checks that index is a builder whose bids for payloads count.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-process_execution_payload_bid
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-process_execution_payload_bid
 func CheckBuilder(s *heze.BeaconState, index types.BuilderIndex) error {
 	if uint64(index) >= uint64(len(s.Builders)) {
 		return fmt.Errorf("unknown builder %d", index)
@@ -273,7 +273,7 @@ func CheckBuilder(s *heze.BeaconState, index types.BuilderIndex) error {
 	return nil
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-can_builder_cover_bid
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-can_builder_cover_bid
 func CanBuilderCoverBid(c *types.Config, s *heze.BeaconState, index types.BuilderIndex, amount types.Gwei) (bool, error) {
 	pending, err := getPendingBalanceToWithdrawForBuilder(s, index)
 	if err != nil {
@@ -289,7 +289,7 @@ func CanBuilderCoverBid(c *types.Config, s *heze.BeaconState, index types.Builde
 
 // BuilderBidLimit returns the number of bids that a builder may submit for each slot and parent.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#new-get_builder_bid_limit
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/p2p-interface.md#new-get_builder_bid_limit
 func BuilderBidLimit(s *heze.BeaconState, index types.BuilderIndex) (uint64, error) {
 	pending, err := getPendingBalanceToWithdrawForBuilder(s, index)
 	if err != nil {
@@ -302,13 +302,13 @@ func BuilderBidLimit(s *heze.BeaconState, index types.BuilderIndex) (uint64, err
 
 // VerifyExecutionPayloadBidSignature verifies the signature of a bid of a builder that the state has.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-verify_execution_payload_bid_signature
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-verify_execution_payload_bid_signature
 func VerifyExecutionPayloadBidSignature(c *types.Config, s *heze.BeaconState, signed *heze.SignedExecutionPayloadBid, verify SignatureVerifier) error {
 	domain := getDomain(s, domainBeaconBuilder, getCurrentEpoch(c, s))
 	return reader(c, s, verify).verifyOne(s.Builders[signed.Message.BuilderIndex].Pubkey, &signed.Message, domain, signed.Signature)
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#randao
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#randao
 func (p *BlockProcessor) ProcessRandao(body *heze.BeaconBlockBody) error {
 	c, s := p.config, p.state
 	epoch := getCurrentEpoch(c, s)
@@ -325,7 +325,7 @@ func (p *BlockProcessor) ProcessRandao(body *heze.BeaconBlockBody) error {
 
 // ProcessOperations takes the slot of the block's parent, which only the rules of Gloas and later forks read.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-process_operations
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#modified-process_operations
 func (p *BlockProcessor) ProcessOperations(body *heze.BeaconBlockBody, parentSlot types.Slot) error {
 	for _, process := range []func() error{
 		func() error { return each(body.ProposerSlashings, p.ProcessProposerSlashing) },
@@ -354,7 +354,7 @@ func each[T any](operations []T, process func(*T) error) error {
 	return nil
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#proposer-slashings
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#proposer-slashings
 func (p *BlockProcessor) ProcessProposerSlashing(slashing *heze.ProposerSlashing) error {
 	if err := CheckProposerSlashing(p.config, p.state, slashing); err != nil {
 		return err
@@ -367,7 +367,7 @@ func (p *BlockProcessor) ProcessProposerSlashing(slashing *heze.ProposerSlashing
 
 // CheckProposerSlashing makes process_proposer_slashing's checks that need no signature.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#proposer-slashings
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#proposer-slashings
 func CheckProposerSlashing(c *types.Config, s *heze.BeaconState, slashing *heze.ProposerSlashing) error {
 	header1, header2 := &slashing.SignedHeader1.Message, &slashing.SignedHeader2.Message
 	proposer := header1.ProposerIndex
@@ -388,7 +388,7 @@ func CheckProposerSlashing(c *types.Config, s *heze.BeaconState, slashing *heze.
 
 // VerifyProposerSlashingSignatures verifies the signatures of a slashing that CheckProposerSlashing accepted.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#proposer-slashings
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#proposer-slashings
 func VerifyProposerSlashingSignatures(c *types.Config, s *heze.BeaconState, slashing *heze.ProposerSlashing, verify SignatureVerifier) error {
 	header := &slashing.SignedHeader1.Message
 	domain := getDomain(s, domainBeaconProposer, computeEpochAtSlot(c, header.Slot))
@@ -400,7 +400,7 @@ func VerifyProposerSlashingSignatures(c *types.Config, s *heze.BeaconState, slas
 	return nil
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#attester-slashings
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#attester-slashings
 func (p *BlockProcessor) ProcessAttesterSlashing(slashing *heze.AttesterSlashing) error {
 	slashable, err := CheckAttesterSlashing(p.config, p.state, slashing)
 	if err != nil {
@@ -415,7 +415,7 @@ func (p *BlockProcessor) ProcessAttesterSlashing(slashing *heze.AttesterSlashing
 // CheckAttesterSlashing makes process_attester_slashing's checks that need no signature, and returns the validators it
 // slashes.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#attester-slashings
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#attester-slashings
 func CheckAttesterSlashing(c *types.Config, s *heze.BeaconState, slashing *heze.AttesterSlashing) ([]types.ValidatorIndex, error) {
 	first, second := &slashing.Attestation1, &slashing.Attestation2
 	if !isSlashableAttestationData(&first.Data, &second.Data) {
@@ -440,7 +440,7 @@ func CheckAttesterSlashing(c *types.Config, s *heze.BeaconState, slashing *heze.
 
 // VerifyAttesterSlashingSignatures verifies the signatures of a slashing that CheckAttesterSlashing accepted.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#attester-slashings
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#attester-slashings
 func VerifyAttesterSlashingSignatures(c *types.Config, s *heze.BeaconState, slashing *heze.AttesterSlashing, verify SignatureVerifier) error {
 	for _, attestation := range []*heze.IndexedAttestation{&slashing.Attestation1, &slashing.Attestation2} {
 		if err := VerifyIndexedAttestation(c, s, attestation, verify); err != nil {
@@ -450,12 +450,12 @@ func VerifyAttesterSlashingSignatures(c *types.Config, s *heze.BeaconState, slas
 	return nil
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#is_slashable_validator
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#is_slashable_validator
 func isSlashableValidator(v *heze.Validator, epoch types.Epoch) bool {
 	return !v.Slashed && v.ActivationEpoch <= epoch && epoch < v.WithdrawableEpoch
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#is_slashable_attestation_data
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#is_slashable_attestation_data
 func isSlashableAttestationData(first, second *izar.AttestationData) bool {
 	doubleVote := *first != *second && first.Target.Epoch == second.Target.Epoch
 	surroundVote := first.Source.Epoch < second.Source.Epoch && second.Target.Epoch < first.Target.Epoch
@@ -464,7 +464,7 @@ func isSlashableAttestationData(first, second *izar.AttestationData) bool {
 
 // slashValidator rewards the proposer as the whistleblower too, as every caller in the spec does.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-slash_validator
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#modified-slash_validator
 func (p *BlockProcessor) slashValidator(slashed types.ValidatorIndex, rewards *types.Gwei) error {
 	c, s := p.config, p.state
 	if err := initiateValidatorExit(c, s, p.active, slashed); err != nil {
@@ -495,7 +495,7 @@ func (p *BlockProcessor) slashValidator(slashed types.ValidatorIndex, rewards *t
 
 // checkAttestingIndices checks that indices are those of an indexed attestation: of validators, sorted, and each once.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#is_valid_indexed_attestation
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#is_valid_indexed_attestation
 func checkAttestingIndices(s *heze.BeaconState, indices []types.ValidatorIndex) error {
 	for i, index := range indices {
 		if i > 0 && index <= indices[i-1] {
@@ -519,7 +519,7 @@ func (p *BlockProcessor) getCommittees(epoch types.Epoch) *Committees {
 // GetAttestingIndices returns the attesters in index order, given the committees of the target epoch. It also makes
 // process_attestation's checks on the committees and on the length of the aggregation bits.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#modified-get_attesting_indices
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/electra/beacon-chain.md#modified-get_attesting_indices
 func (cs *Committees) GetAttestingIndices(attestation *heze.Attestation) ([]types.ValidatorIndex, error) {
 	length := transition.BitlistLen(attestation.AggregationBits)
 	var attesters []types.ValidatorIndex
@@ -554,7 +554,7 @@ func (cs *Committees) GetAttestingIndices(attestation *heze.Attestation) ([]type
 
 // isAttestationSameSlot reports whether the vote is for the block of its own slot.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-is_attestation_same_slot
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-is_attestation_same_slot
 func isAttestationSameSlot(c *types.Config, s *heze.BeaconState, data *izar.AttestationData) (bool, error) {
 	if data.Slot == 0 {
 		return true, nil
@@ -570,7 +570,7 @@ func isAttestationSameSlot(c *types.Config, s *heze.BeaconState, data *izar.Atte
 // getAttestationParticipationFlags is get_attestation_participation_flag_indices, but returns the flags as one mask. In
 // Fulu a vote is for a block and its payload at once.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-get_attestation_participation_flag_indices
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#modified-get_attestation_participation_flag_indices
 func getAttestationParticipationFlags(c *types.Config, s *heze.BeaconState, data *izar.AttestationData, sameSlot bool,
 	parentSlot types.Slot) (types.ParticipationFlags, error) {
 	justified := s.PreviousJustifiedCheckpoint
@@ -612,7 +612,7 @@ func getAttestationParticipationFlags(c *types.Config, s *heze.BeaconState, data
 
 // ProcessAttestation takes the slot of the block's parent.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-process_attestation
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#modified-process_attestation
 func (p *BlockProcessor) ProcessAttestation(attestation *heze.Attestation, parentSlot types.Slot) error {
 	c, s, data := p.config, p.state, &attestation.Data
 	current := getCurrentEpoch(c, s)
@@ -671,7 +671,7 @@ func (p *BlockProcessor) ProcessAttestation(attestation *heze.Attestation, paren
 	return increaseBalance(s, getBeaconProposerIndex(c, s), numerator/denominator)
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#modified-process_voluntary_exit
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/electra/beacon-chain.md#modified-process_voluntary_exit
 func (p *BlockProcessor) ProcessVoluntaryExit(signed *heze.SignedVoluntaryExit) error {
 	c, s, exit := p.config, p.state, &signed.Message
 	if uint64(exit.ValidatorIndex) >= uint64(len(s.Validators)) {
@@ -696,14 +696,14 @@ func (p *BlockProcessor) ProcessVoluntaryExit(signed *heze.SignedVoluntaryExit) 
 
 // VerifyVoluntaryExitSignature verifies the signature of an exit of a validator that the state has.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/deneb/beacon-chain.md#modified-process_voluntary_exit
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/deneb/beacon-chain.md#modified-process_voluntary_exit
 func VerifyVoluntaryExitSignature(c *types.Config, s *heze.BeaconState, signed *heze.SignedVoluntaryExit, verify SignatureVerifier) error {
 	// Exits stay valid in later forks, so their domain is always of Capella.
 	domain := transition.ComputeDomain(domainVoluntaryExit, c.ForkVersion(types.Capella), s.GenesisValidatorsRoot)
 	return reader(c, s, verify).verifyOne(s.Validators[signed.Message.ValidatorIndex].Pubkey, &signed.Message, domain, signed.Signature)
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/capella/beacon-chain.md#new-process_bls_to_execution_change
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/capella/beacon-chain.md#new-process_bls_to_execution_change
 func (p *BlockProcessor) ProcessBLSToExecutionChange(signed *heze.SignedBLSToExecutionChange) error {
 	change := &signed.Message
 	if err := CheckBLSToExecutionChange(p.state, change); err != nil {
@@ -720,7 +720,7 @@ func (p *BlockProcessor) ProcessBLSToExecutionChange(signed *heze.SignedBLSToExe
 
 // CheckBLSToExecutionChange makes process_bls_to_execution_change's checks that need no signature.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/capella/beacon-chain.md#new-process_bls_to_execution_change
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/capella/beacon-chain.md#new-process_bls_to_execution_change
 func CheckBLSToExecutionChange(s *heze.BeaconState, change *heze.BLSToExecutionChange) error {
 	if uint64(change.ValidatorIndex) >= uint64(len(s.Validators)) {
 		return fmt.Errorf("unknown validator %d", change.ValidatorIndex)
@@ -735,14 +735,14 @@ func CheckBLSToExecutionChange(s *heze.BeaconState, change *heze.BLSToExecutionC
 
 // VerifyBLSToExecutionChangeSignature verifies the signature of a change.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/capella/beacon-chain.md#new-process_bls_to_execution_change
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/capella/beacon-chain.md#new-process_bls_to_execution_change
 func VerifyBLSToExecutionChangeSignature(c *types.Config, s *heze.BeaconState, signed *heze.SignedBLSToExecutionChange, verify SignatureVerifier) error {
 	// The changes are valid in every fork, so their domain is of the first.
 	domain := transition.ComputeDomain(domainBLSToExecutionChange, c.ForkVersion(types.Phase0), s.GenesisValidatorsRoot)
 	return reader(c, s, verify).verifyOne(signed.Message.FromBLSPubkey, &signed.Message, domain, signed.Signature)
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-process_payload_attestation
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-process_payload_attestation
 func (p *BlockProcessor) ProcessPayloadAttestation(attestation *heze.PayloadAttestation) error {
 	c, s, data := p.config, p.state, &attestation.Data
 	if data.BeaconBlockRoot != s.LatestBlockHeader.ParentRoot {
@@ -766,7 +766,7 @@ func (p *BlockProcessor) ProcessPayloadAttestation(attestation *heze.PayloadAtte
 	return p.verifyAll(attesters, data, domainPTCAttester, epoch, attestation.Signature)
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/beacon-chain.md#sync-aggregate-processing
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/altair/beacon-chain.md#sync-aggregate-processing
 func (p *BlockProcessor) ProcessSyncAggregate(aggregate *heze.SyncAggregate) error {
 	c, s := p.config, p.state
 	committee := s.CurrentSyncCommittee.Pubkeys

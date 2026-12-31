@@ -17,7 +17,7 @@ import (
 // orderedTrieRoot returns the root of the Merkle Patricia trie that maps the RLP encoding of each index
 // to the value there. go-ethereum has one, in a package that brings its database with it.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#new-compute_ordered_trie_root
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/p2p-interface.md#new-compute_ordered_trie_root
 func orderedTrieRoot(values [][]byte) (common.Hash, error) {
 	if len(values) == 0 {
 		return crypto.Keccak256Hash(rlp.EmptyString), nil
@@ -102,7 +102,7 @@ var emptyListHash = crypto.Keccak256(rlp.EmptyList)
 
 // BlockHash returns the hash of the execution block that an envelope's payload describes.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#new-compute_execution_block_hash
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/p2p-interface.md#new-compute_execution_block_hash
 func BlockHash(c *types.Config, envelope *izar.ExecutionPayloadEnvelope) (types.Hash32, error) {
 	p := &envelope.Payload
 	transactionsRoot, err := orderedTrieRoot(p.Transactions)

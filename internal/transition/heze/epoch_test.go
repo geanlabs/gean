@@ -2,6 +2,7 @@ package heze
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"slices"
 	"testing"
@@ -15,13 +16,19 @@ import (
 
 const eth = types.Gwei(1_000_000_000)
 
-func testConfig(t *testing.T) *types.Config {
+func testConfig(t *testing.T) *types.Config { return testConfigWith(t, 0) }
+
+// testConfigWith returns a config whose Heze and Izar start in an epoch.
+func testConfigWith(t *testing.T, at types.Epoch) *types.Config {
 	t.Helper()
 	data, err := os.ReadFile("../../../testing/spectest/configs/minimal.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
 	// The rules are those of the fork that the config has at an epoch.
+	for _, fork := range []string{"HEZE", "IZAR"} {
+		data = bytes.Replace(data, []byte(fork+"_FORK_EPOCH: 18446744073709551615"), fmt.Appendf(nil, "%s_FORK_EPOCH: %d", fork, at), 1)
+	}
 	c, err := types.ParseConfig(bytes.ReplaceAll(data, []byte("_FORK_EPOCH: 18446744073709551615"), []byte("_FORK_EPOCH: 0")))
 	if err != nil {
 		t.Fatal(err)
@@ -141,9 +148,9 @@ func TestPendingDepositNeedsSignature(t *testing.T) {
 	}
 }
 
-// Heze stopped making validators that withdraw with a BLS key.
+// Only a deposit from before Heze makes a validator that withdraws with a BLS key, also if it is applied later.
 func TestPendingDepositWithBLSCredentials(t *testing.T) {
-	c := testConfig(t)
+	c := testConfigWith(t, 2)
 	secret := blst.KeyGen(slices.Repeat([]byte{7}, 32))
 	message := heze.DepositMessage{Pubkey: [48]byte(new(blst.P1Affine).From(secret).Compress()), Amount: 32 * eth}
 	root, err := depositSigningRoot(c, domainDeposit, &message)
@@ -154,18 +161,20 @@ func TestPendingDepositWithBLSCredentials(t *testing.T) {
 	deposit := izar.PendingDeposit{
 		Pubkey: message.Pubkey, Amount: message.Amount, Signature: [96]byte(new(blst.P2Affine).Sign(secret, root[:], tag).Compress()),
 	}
+	fork := computeStartSlotAtEpoch(c, 2)
 	for _, tt := range []struct {
-		fork    string
-		process EpochStep
-		want    int
-	}{{"gloas", ProcessPendingDepositsOfGloas, 5}, {"heze", ProcessPendingDeposits, 4}} {
+		slot types.Slot
+		want int
+	}{{fork - 1, 5}, {fork, 4}} {
 		s := testState(c, 4, 4)
+		s.FinalizedCheckpoint.Epoch = 3
+		deposit.Slot = tt.slot
 		s.PendingDeposits = []izar.PendingDeposit{deposit}
-		if err := tt.process(c, s); err != nil {
+		if err := ProcessPendingDeposits(c, s); err != nil {
 			t.Fatal(err)
 		}
 		if len(s.Validators) != tt.want {
-			t.Errorf("%s: %d validators, want %d", tt.fork, len(s.Validators), tt.want)
+			t.Errorf("deposit of slot %d: %d validators, want %d", tt.slot, len(s.Validators), tt.want)
 		}
 	}
 }

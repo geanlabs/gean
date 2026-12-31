@@ -33,7 +33,7 @@ func TestBLSOperations(t *testing.T) {
 		p.AddContribution(&heze.SyncCommitteeContribution{Slot: slot})
 	}
 
-	o := p.Operations(10)
+	o := p.Operations(10, anyData)
 	if len(o.Votes) != 2 || len(o.Aggregates) != 2 || len(o.Exits) != 1 || len(o.CredentialChanges) != 1 {
 		t.Errorf("%d votes, %d aggregates, %d exits, %d changes", len(o.Votes), len(o.Aggregates), len(o.Exits), len(o.CredentialChanges))
 	}
@@ -44,7 +44,7 @@ func TestBLSOperations(t *testing.T) {
 		len(o.Contributions) != 1 || o.Contributions[0].Slot != 9 {
 		t.Errorf("of the slot before: %v, %v, %v", o.PayloadVotes, o.SyncMessages, o.Contributions)
 	}
-	if o := p.Operations(7); len(o.PayloadVotes)+len(o.SyncMessages)+len(o.Contributions) != 0 {
+	if o := p.Operations(7, anyData); len(o.PayloadVotes)+len(o.SyncMessages)+len(o.Contributions) != 0 {
 		t.Error("kept what no block can have any more")
 	}
 }
@@ -73,7 +73,7 @@ func TestPruneBLS(t *testing.T) {
 	p.AddCredentialChange(&heze.SignedBLSToExecutionChange{})
 
 	p.Prune(3, finalized)
-	o := p.Operations(24)
+	o := p.Operations(24, anyData)
 	if len(o.Votes) != 2 || len(o.Aggregates) != 2 {
 		t.Errorf("%d votes and %d aggregates, want those of the last two epochs", len(o.Votes), len(o.Aggregates))
 	}
@@ -85,7 +85,7 @@ func TestPruneBLS(t *testing.T) {
 	}
 
 	p.Prune(3, nil)
-	if o := p.Operations(24); len(o.Votes)+len(o.Aggregates)+len(o.Exits)+len(o.ProposerSlashings)+len(o.AttesterSlashings) != 0 {
+	if o := p.Operations(24, anyData); len(o.Votes)+len(o.Aggregates)+len(o.Exits)+len(o.ProposerSlashings)+len(o.AttesterSlashings) != 0 {
 		t.Error("kept what no block of Izar can have")
 	}
 }

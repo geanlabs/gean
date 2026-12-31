@@ -57,10 +57,10 @@ func participants(a *heze.SyncAggregate) (count int) {
 
 // Header returns the header of a block.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/light-client/full-node.md#modified-block_to_light_client_header
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/light-client/full-node.md#modified-block_to_light_client_header
 //
 // One of Fulu has its own payload's hash, with the proof brought forward to Gloas:
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/light-client/fork.md#upgrading-light-client-data
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/light-client/fork.md#upgrading-light-client-data
 func Header(c *types.Config, b *versioned.Block) (*gloas.LightClientHeader, error) {
 	var body any
 	own, builtOn := b.ExecutionHashes()
@@ -137,7 +137,7 @@ func proveFor(r *rules.Rules, s *versioned.State, b *versioned.Block) (*Branches
 
 // NewBootstrap takes a block and its post state.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/light-client/full-node.md#create_light_client_bootstrap
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/altair/light-client/full-node.md#create_light_client_bootstrap
 func NewBootstrap(c *types.Config, r *rules.Rules, s *versioned.State, b *versioned.Block) (*gloas.LightClientBootstrap, error) {
 	header, err := Header(c, b)
 	if err != nil {
@@ -156,7 +156,7 @@ func NewBootstrap(c *types.Config, r *rules.Rules, s *versioned.State, b *versio
 // parent's post state. The last block that this state has as finalized is nil if it is not here, or the genesis block if
 // there is none yet.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/light-client/full-node.md#create_light_client_update
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/altair/light-client/full-node.md#create_light_client_update
 func NewUpdate(c *types.Config, r *rules.Rules, b, attested *versioned.Block, s *versioned.State, finalized *versioned.Block) (*gloas.LightClientUpdate, error) {
 	aggregate := SyncAggregate(b)
 	if participants(aggregate) == 0 {
@@ -192,7 +192,7 @@ func NewUpdate(c *types.Config, r *rules.Rules, b, attested *versioned.Block, s 
 
 // NewOptimisticUpdate returns the update to a block's parent that the block has the signature for.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/light-client/full-node.md#create_light_client_optimistic_update
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/altair/light-client/full-node.md#create_light_client_optimistic_update
 func NewOptimisticUpdate(c *types.Config, b, attested *versioned.Block) (*gloas.LightClientOptimisticUpdate, error) {
 	header, err := Header(c, attested)
 	if err != nil {
@@ -222,7 +222,7 @@ type facts struct {
 	attested, finalized, signedAt types.Slot
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/light-client/sync-protocol.md#is_better_update
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/altair/light-client/sync-protocol.md#is_better_update
 func (f *facts) rankFor(c *types.Config) Rank {
 	number := func(is bool) int64 {
 		if is {

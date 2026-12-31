@@ -82,7 +82,7 @@ func (c *client) subscribe(ctx context.Context, slot types.Slot) error {
 
 // aggregate sends the votes for data of the committees that one of the attesters aggregates for.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/validator.md#attestation-aggregation
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/validator.md#attestation-aggregation
 func (c *client) aggregate(ctx context.Context, slot types.Slot, data *izar.AttestationData, attesters []duty) error {
 	fork := c.config.ForkAt(c.epoch(slot))
 	c.mu.Lock()
@@ -150,7 +150,7 @@ func (c *client) aggregate(ctx context.Context, slot types.Slot, data *izar.Atte
 // signHead signs the head with the members of the sync committee, once the slot's block is there or late, and sends the
 // signatures of the parts of the committee that one of the validators aggregates for.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/validator.md#sync-committees
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/altair/validator.md#sync-committees
 func (c *client) signHead(ctx context.Context, slot types.Slot) error {
 	fork := c.config.ForkAt(c.epoch(slot))
 	// The signatures are for the block of the next slot.

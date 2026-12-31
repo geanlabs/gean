@@ -20,7 +20,7 @@ import (
 // ProcessSlots advances the state to slot, running epoch processing at each epoch's last slot. An error leaves the state
 // partly changed. The caller must not go beyond Gloas's first slot.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#beacon-chain-state-transition-function
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#beacon-chain-state-transition-function
 func ProcessSlots(c *types.Config, h *state.FuluHasher, cache *heze.CommitteeCache, s *fulu.BeaconState, slot types.Slot) error {
 	if s.Slot >= slot {
 		return fmt.Errorf("state at slot %d cannot advance to slot %d", s.Slot, slot)
@@ -34,7 +34,7 @@ func ProcessSlots(c *types.Config, h *state.FuluHasher, cache *heze.CommitteeCac
 			gloas.ProcessEth1DataReset(c, s.Slot, &s.Eth1DataVotes)
 		}
 		shared := s.Heze()
-		if err := heze.ProcessSlot(c, cache, shared, root, heze.ProcessPendingDepositsOfGloas); err != nil {
+		if err := heze.ProcessSlot(c, cache, shared, root); err != nil {
 			return err
 		}
 		s.SetHeze(shared)
@@ -45,7 +45,7 @@ func ProcessSlots(c *types.Config, h *state.FuluHasher, cache *heze.CommitteeCac
 // ApplyBlock applies a block to its parent's post state advanced to the block's slot, and checks the block's signature and
 // state root. An error leaves the state partly changed. The payload is left to the execution engine.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#beacon-chain-state-transition-function
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#beacon-chain-state-transition-function
 func ApplyBlock(c *types.Config, h *state.FuluHasher, cache *heze.CommitteeCache, s *fulu.BeaconState,
 	signed *fulu.SignedBeaconBlock, verify heze.SignatureVerifier) error {
 	block := &signed.Message
@@ -89,7 +89,7 @@ func Seal(c *types.Config, h *state.FuluHasher, cache *heze.CommitteeCache, s *f
 
 // ProcessUnsigned is process_block, for a block without a signature. It returns what processed it.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/beacon-chain.md#block-processing
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/fulu/beacon-chain.md#block-processing
 func ProcessUnsigned(c *types.Config, cache *heze.CommitteeCache, s *fulu.BeaconState, block *fulu.BeaconBlock,
 	verify heze.SignatureVerifier) (*heze.BlockProcessor, error) {
 	shared := s.Heze()
@@ -141,7 +141,7 @@ func processBlock(c *types.Config, p *heze.BlockProcessor, s *fulu.BeaconState, 
 
 // ProcessWithdrawals makes the withdrawals that the payload has to have, and checks that it has them.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#modified-process_withdrawals
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/electra/beacon-chain.md#modified-process_withdrawals
 func ProcessWithdrawals(p *heze.BlockProcessor, payload *fulu.ExecutionPayload) error {
 	expected, err := p.Withdraw()
 	if err != nil {
@@ -156,7 +156,7 @@ func ProcessWithdrawals(p *heze.BlockProcessor, payload *fulu.ExecutionPayload) 
 // ProcessExecutionPayload checks the payload against the state from before the block's randao reveal, and leaves its
 // execution to the execution engine.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/beacon-chain.md#modified-process_execution_payload
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/fulu/beacon-chain.md#modified-process_execution_payload
 func ProcessExecutionPayload(c *types.Config, s *fulu.BeaconState, body *fulu.BeaconBlockBody) error {
 	payload, epoch := &body.ExecutionPayload, types.Epoch(uint64(s.Slot)/c.SlotsPerEpoch)
 	switch {

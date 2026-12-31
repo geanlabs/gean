@@ -15,7 +15,7 @@ import (
 // InitializePTCWindow returns the payload timeliness committees of the state's epoch and of those it looks ahead to. The
 // epoch before has none.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork.md#new-initialize_ptc_window
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/fork.md#new-initialize_ptc_window
 func InitializePTCWindow(c *types.Config, cache *CommitteeCache, s *heze.BeaconState) ([][]types.ValidatorIndex, error) {
 	var window [][]types.ValidatorIndex
 	for range c.SlotsPerEpoch {
@@ -37,7 +37,7 @@ func InitializePTCWindow(c *types.Config, cache *CommitteeCache, s *heze.BeaconS
 
 // OnboardBuilders takes the deposits for builders out of the queue, and makes builders of them. The state has none yet.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork.md#new-onboard_builders_from_pending_deposits
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/fork.md#new-onboard_builders_from_pending_deposits
 func OnboardBuilders(c *types.Config, s *heze.BeaconState) error {
 	forBuilder := func(i int) bool { return s.PendingDeposits[i].WithdrawalCredentials[0] == builderWithdrawalPrefix }
 	valid, err := verifyDeposits(c, s.PendingDeposits, forBuilder)

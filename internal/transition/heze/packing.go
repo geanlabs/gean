@@ -34,7 +34,7 @@ func trusting([]types.BLSPubkey, types.Root, types.BLSSignature) error { return 
 // its slot, with the parent's payload applied if the block builds on it. Pack changes it, as it tries each operation
 // there.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/validator.md#constructing-the-beaconblockbody
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/validator.md#constructing-the-beaconblockbody
 func Pack(c *types.Config, cache *CommitteeCache, s *heze.BeaconState, parent types.Root, body *heze.BeaconBlockBody, operations *Operations) error {
 	p, err := NewBlockProcessor(c, cache, s, trusting)
 	if err != nil {
@@ -127,7 +127,7 @@ func voters(attestation *heze.Attestation, committee []types.ValidatorIndex) []b
 
 // join returns the attestation of the parts of the committees of a slot, without a signature. It is nil if nobody votes.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/validator.md#attestations
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/electra/validator.md#attestations
 func join(c *types.Config, data *izar.AttestationData, committees [][]types.ValidatorIndex, parts map[uint64]*part) (*heze.Attestation, [][96]byte) {
 	attestation := &heze.Attestation{Data: *data, CommitteeBits: make([]byte, (c.MaxCommitteesPerSlot+7)/8)}
 	var signatures [][96]byte
@@ -157,7 +157,7 @@ func join(c *types.Config, data *izar.AttestationData, committees [][]types.Vali
 // Aggregate returns the aggregate of the votes of a committee for the same data, given all committees of the slot. It is
 // nil if there are none.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/validator.md#construct-aggregate
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/electra/validator.md#construct-aggregate
 func Aggregate(c *types.Config, data *izar.AttestationData, committees [][]types.ValidatorIndex, index types.CommitteeIndex,
 	votes []*heze.SingleAttestation) (*heze.Attestation, error) {
 	byVoter := map[types.ValidatorIndex]*heze.SingleAttestation{}
@@ -308,7 +308,7 @@ func (p *BlockProcessor) pays(a *candidate) types.Gwei {
 
 // packPayloadVotes prefers what more members of the payload timeliness committee say.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/validator.md#payload-attestations
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/validator.md#payload-attestations
 func (p *BlockProcessor) packPayloadVotes(votes []*heze.PayloadAttestationMessage) ([]heze.PayloadAttestation, error) {
 	c, s := p.config, p.state
 	if s.Slot == 0 {
@@ -362,7 +362,7 @@ func (p *part) addMessages(s *heze.BeaconState, keys []types.BLSPubkey, slot typ
 
 // Contribute returns the contribution of the messages from one part of the sync committee, or nil if there are none.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/validator.md#construct-sync-committee-contribution
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/altair/validator.md#construct-sync-committee-contribution
 func Contribute(c *types.Config, s *heze.BeaconState, slot types.Slot, block types.Root, index uint64,
 	messages []*heze.SyncCommitteeMessage) (*heze.SyncCommitteeContribution, error) {
 	keys := SyncSubcommittee(c, s, slot, index)
@@ -384,7 +384,7 @@ func NoSyncAggregate(c *types.Config) heze.SyncAggregate {
 
 // packSyncAggregate takes the best contribution of each part of the committee, and adds the messages that it lacks.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/validator.md#sync-committee
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/altair/validator.md#sync-committee
 func packSyncAggregate(c *types.Config, s *heze.BeaconState, parent types.Root, operations *Operations) (heze.SyncAggregate, error) {
 	aggregate := NoSyncAggregate(c)
 	slot, size := max(s.Slot, 1)-1, c.SyncCommitteeSize/SyncCommitteeSubnetCount

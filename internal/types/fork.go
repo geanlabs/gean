@@ -67,7 +67,7 @@ func (c *Config) ComputeForkVersion(epoch Epoch) Version {
 
 // GetBlobParameters returns the blob parameters at epoch.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/beacon-chain.md#new-get_blob_parameters
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/fulu/beacon-chain.md#new-get_blob_parameters
 func (c *Config) GetBlobParameters(epoch Epoch) BlobParameters {
 	for _, entry := range slices.Backward(c.blobSchedule) {
 		if epoch >= entry.Epoch {
@@ -80,7 +80,7 @@ func (c *Config) GetBlobParameters(epoch Epoch) BlobParameters {
 // ComputeForkDataRoot returns the root that ties a signature domain or fork digest to a fork of one
 // chain.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#compute_fork_data_root
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#compute_fork_data_root
 func ComputeForkDataRoot(version Version, genesisValidatorsRoot Root) Root {
 	// The hash tree root of ForkData, whose two fields are a chunk each.
 	var chunks [64]byte
@@ -91,7 +91,7 @@ func ComputeForkDataRoot(version Version, genesisValidatorsRoot Root) Root {
 
 // ComputeForkDigest returns the 4-byte fork digest that separates networks and forks on the wire.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/beacon-chain.md#modified-compute_fork_digest
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/fulu/beacon-chain.md#modified-compute_fork_digest
 func (c *Config) ComputeForkDigest(genesisValidatorsRoot Root, epoch Epoch) ForkDigest {
 	base := ComputeForkDataRoot(c.ComputeForkVersion(epoch), genesisValidatorsRoot)
 	digest := ForkDigest(base[:4])

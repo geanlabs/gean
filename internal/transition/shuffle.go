@@ -8,7 +8,7 @@ import (
 	"github.com/geanlabs/gean/internal/types"
 )
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#get_seed
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#get_seed
 func GetSeed(c *types.Config, randaoMixes [][32]byte, epoch types.Epoch, domain [4]byte) [32]byte {
 	// Adding EPOCHS_PER_HISTORICAL_VECTOR keeps the subtraction from underflowing near genesis.
 	mix := randaoMixes[(uint64(epoch)+c.EpochsPerHistoricalVector-c.MinSeedLookahead-1)%c.EpochsPerHistoricalVector]
@@ -56,7 +56,7 @@ func NewShuffler(c *types.Config, count uint64, seed [32]byte) *Shuffler {
 // of compute_shuffled_permutation, which gives the same position but shuffles every index to find
 // it. Callers pass an index below the count, as the spec asserts.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#compute_shuffled_index
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#compute_shuffled_index
 func (s *Shuffler) ShuffledIndex(index uint64) uint64 {
 	for i := range s.rounds {
 		round := &s.rounds[i]
@@ -105,7 +105,7 @@ func (s *Shuffler) source(round *shuffleRound, bucket uint64) *[32]byte {
 	return *hash
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#compute_committee
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#compute_committee
 func ComputeCommittee(shuffle *Shuffler, indices []types.ValidatorIndex, index, count uint64) []types.ValidatorIndex {
 	n := uint64(len(indices))
 	start := n * index / count
@@ -120,7 +120,7 @@ func ComputeCommittee(shuffle *Shuffler, indices []types.ValidatorIndex, index, 
 // ComputeBalanceWeightedSelection takes what no fork but the state's own can tell: a validator's effective balance, and
 // the most that one can have.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-compute_balance_weighted_selection
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-compute_balance_weighted_selection
 func ComputeBalanceWeightedSelection(c *types.Config, effectiveBalance func(types.ValidatorIndex) types.Gwei, maxEffectiveBalance types.Gwei,
 	indices []types.ValidatorIndex, seed [32]byte, size uint64, shuffleIndices bool) ([]types.ValidatorIndex, error) {
 	const maxRandomValue = 1<<16 - 1
@@ -161,7 +161,7 @@ func ComputeBalanceWeightedSelection(c *types.Config, effectiveBalance func(type
 
 // ComputeProposerIndices takes the first slot of the epoch.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-compute_proposer_indices
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#modified-compute_proposer_indices
 func ComputeProposerIndices(c *types.Config, effectiveBalance func(types.ValidatorIndex) types.Gwei, maxEffectiveBalance types.Gwei,
 	startSlot types.Slot, seed [32]byte, indices []types.ValidatorIndex) ([]types.ValidatorIndex, error) {
 	var input [32 + 8]byte

@@ -16,7 +16,7 @@ import (
 
 // BeaconBlock checks a message of the beacon_block topic.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#modified-beacon_block
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/p2p-interface.md#modified-beacon_block
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/p2p-interface.md#modified-beacon_block
 func (c *Checker) BeaconBlock(signed *versioned.Block, nowMs uint64) (*Pending, error) {
 	block := signed.Header()
@@ -132,7 +132,7 @@ func (c *Checker) checkSignatureCounts(body *izar.BeaconBlockBody) error {
 
 // ExecutionPayloadEnvelope checks a message of the execution_payload topic.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#new-execution_payload
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/p2p-interface.md#new-execution_payload
 func (c *Checker) ExecutionPayloadEnvelope(signed *versioned.Envelope) (*Pending, error) {
 	envelope := signed.Message()
 	payload, root := &envelope.Payload, envelope.BeaconBlockRoot
@@ -176,16 +176,13 @@ func (c *Checker) ExecutionPayloadEnvelope(signed *versioned.Envelope) (*Pending
 			}
 			return nil
 		},
-		Accept: func() error {
-			c.payloads[payload.BlockHash] = knownPayload{types.Slot(payload.SlotNumber), payload.GasLimit}
-			return mark(c.envelopes, root)
-		},
+		Accept: func() error { return mark(c.envelopes, root) },
 	}, nil
 }
 
 // maxGasLimit returns the highest gas limit that the payload of a block may have.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#new-get_max_payload_gas_limit
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/p2p-interface.md#new-get_max_payload_gas_limit
 func (c *Checker) maxGasLimit(root types.Root) (uint64, error) {
 	parent, ok := c.chain.ForkChoice().PayloadParent(root)
 	if !ok {
@@ -207,7 +204,7 @@ func maxGasLimitChange(parent uint64) uint64 { return max(parent/1024, 1) - 1 }
 
 // DataColumnSidecar checks a message of a data_column_sidecar topic.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#modified-data_column_sidecar_subnet_id
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/p2p-interface.md#modified-data_column_sidecar_subnet_id
 func (c *Checker) DataColumnSidecar(sidecar *izar.DataColumnSidecar, subnet, nowMs uint64) (*Pending, error) {
 	key := blockColumn{sidecar.BeaconBlockRoot, sidecar.Index}
 	switch {
@@ -217,6 +214,8 @@ func (c *Checker) DataColumnSidecar(sidecar *izar.DataColumnSidecar, subnet, now
 		return nil, reject("column %d on subnet %d", sidecar.Index, subnet)
 	case !c.hasStarted(sidecar.Slot, nowMs):
 		return nil, fmt.Errorf("column of future slot %d", sidecar.Slot)
+	case sidecar.Slot <= transition.ComputeStartSlotAtEpoch(c.config, c.chain.ForkChoice().Finalized().Epoch):
+		return nil, fmt.Errorf("column of slot %d is finalized", sidecar.Slot)
 	}
 	s, err := c.block(sidecar.BeaconBlockRoot)
 	if err != nil {

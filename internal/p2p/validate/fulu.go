@@ -19,7 +19,7 @@ type proposalColumn struct {
 
 // checkFuluPayload checks the payload in a block of Fulu.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/p2p-interface.md#modified-beacon_block
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/fulu/p2p-interface.md#modified-beacon_block
 func (c *Checker) checkFuluPayload(signed *fulu.SignedBeaconBlock, parent *versioned.State) error {
 	block := &signed.Message
 	if want := parent.GenesisTime() + uint64(block.Slot)*c.config.SlotDurationMs/1000; block.Body.ExecutionPayload.Timestamp != want {
@@ -34,7 +34,7 @@ func (c *Checker) checkFuluPayload(signed *fulu.SignedBeaconBlock, parent *versi
 
 // FuluDataColumnSidecar checks a message of a data_column_sidecar topic of Fulu.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/p2p-interface.md#new-data_column_sidecar_subnet_id
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/fulu/p2p-interface.md#new-data_column_sidecar_subnet_id
 func (c *Checker) FuluDataColumnSidecar(sidecar *fulu.DataColumnSidecar, subnet, nowMs uint64) (*Pending, error) {
 	header, store := &sidecar.SignedBlockHeader.Message, c.chain.ForkChoice()
 	key := proposalColumn{proposal{header.Slot, header.ProposerIndex}, sidecar.Index}

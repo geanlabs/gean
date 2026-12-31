@@ -7,6 +7,7 @@ import (
 
 	"github.com/geanlabs/gean/internal/core/crypto/xmss"
 	"github.com/geanlabs/gean/internal/core/storage"
+	"github.com/geanlabs/gean/internal/execution"
 	"github.com/geanlabs/gean/internal/importer"
 	"github.com/geanlabs/gean/internal/store"
 	"github.com/geanlabs/gean/internal/transition/rules"
@@ -80,8 +81,6 @@ func TestPruneKeepsWhatStillCounts(t *testing.T) {
 	if err := c.chain.OnTick(uint64(slot) * c.config.SlotDurationMs); err != nil {
 		t.Fatal(err)
 	}
-	last := c.chain.RecentState(c.chain.ForkChoice().Finalized().Root).LatestBid().ParentBlockHash
-	c.payloads[last] = knownPayload{}
 	for _, s := range []types.Slot{slot, slot - 1, slot - 20} {
 		c.payloadAttestations[slotVote{slot: s}] = true
 		c.preferences[preferencesKey{slot: s}] = &versioned.Preferences{}
@@ -94,9 +93,9 @@ func TestPruneKeepsWhatStillCounts(t *testing.T) {
 		c.contributions[syncPart{slot: s}] = seenBits{{1}}
 	}
 	c.Prune()
-	if len(c.payloadAttestations) != 2 || len(c.preferences) != 2 || len(c.attestations) != 2 || len(c.payloads) != 1 {
-		t.Errorf("%d payload votes, %d preferences, %d attestations and %d payloads left, want 2, 2, 2 and 1",
-			len(c.payloadAttestations), len(c.preferences), len(c.attestations), len(c.payloads))
+	if len(c.payloadAttestations) != 2 || len(c.preferences) != 2 || len(c.attestations) != 2 {
+		t.Errorf("%d payload votes, %d preferences and %d attestations left, want 2 of each",
+			len(c.payloadAttestations), len(c.preferences), len(c.attestations))
 	}
 	for name, left := range map[string]int{
 		"aggregators": len(c.aggregators), "aggregates": len(c.aggregates), "sync committee messages": len(c.syncMessages),
@@ -189,6 +188,92 @@ func TestAttestationBeforeIzar(t *testing.T) {
 	vote := &izar.SingleAttestation{Data: izar.AttestationData{BeaconBlockRoot: root, Target: izar.Checkpoint{Root: root}}}
 	if _, err := c.Attestation(&versioned.SingleAttestation{Izar: vote}, 0, 0); err == nil || errors.Is(err, ErrSeen) || Rejected(err) {
 		t.Errorf("err = %v, want one that ignores the vote", err)
+	}
+}
+
+// newChain returns a chain of testchain, a checker of it, and what imports a block of it.
+func newChain(t *testing.T) (*testchain.Chain, *Checker, func(*testchain.Block)) {
+	t.Helper()
+	c := testchain.New(t)
+	chain, err := importer.New(c.Config, store.New(c.Config, storage.NewInMemoryBackend()), &versioned.Block{Izar: c.Genesis.Signed},
+		&versioned.State{Izar: c.Genesis.State}, testchain.AnySignature)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c, New(c.Config, chain, rules.Verifiers{XMSS: testchain.AnySignature}), func(b *testchain.Block) {
+		t.Helper()
+		store := chain.ForkChoice()
+		if err := chain.OnTick(store.SlotStartMs(max(b.Signed.Message.Slot, store.CurrentSlot()))); err != nil {
+			t.Fatal(err)
+		}
+		if err := chain.OnBlock(&versioned.Block{Izar: b.Signed}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Branches have other committees, and an honest vote for one that is not the head's is no reason to blame a peer.
+func TestVotesOfEveryBranch(t *testing.T) {
+	c, checker, add := newChain(t)
+	perEpoch := types.Slot(c.Config.SlotsPerEpoch)
+	extend := func(parent *testchain.Block, from, to types.Slot, graffiti byte) *testchain.Block {
+		for slot := from; slot <= to; slot++ {
+			parent = c.Build(parent, slot, testchain.Options{Empty: true, NoVotes: true, Graffiti: graffiti})
+			add(parent)
+		}
+		return parent
+	}
+	trunk := extend(c.Genesis, 1, perEpoch, 0)
+	last := 4 * perEpoch
+	// The second branch leaves out a slot, so that it has other randomness from there on.
+	tips := []*testchain.Block{extend(trunk, perEpoch+1, last, 1), extend(trunk, perEpoch+2, last, 2)}
+	nowMs := checker.chain.ForkChoice().SlotStartMs(last)
+	for n, tip := range tips {
+		votes := c.SingleVotes(tip, last)
+		if len(votes) == 0 {
+			t.Fatal("nobody votes")
+		}
+		for _, vote := range votes {
+			if _, err := checker.Attestation(&versioned.SingleAttestation{Izar: vote}, 0, nowMs); err != nil {
+				t.Errorf("branch %d, validator %d: %v", n, vote.AttesterIndex, err)
+			}
+		}
+	}
+}
+
+// A bid builds on the payload of its parent block or on the last one before it, once that is verified.
+func TestParentGasLimit(t *testing.T) {
+	c, checker, add := newChain(t)
+	full := c.Build(c.Genesis, 1, testchain.Options{})
+	add(full)
+	bid := &izar.ExecutionPayloadBid{ParentBlockRoot: full.Root, ParentBlockHash: full.Envelope.Message.Payload.BlockHash}
+	if _, err := checker.parentGasLimit(bid, &versioned.State{Izar: full.State}); err == nil {
+		t.Error("a bid may build on a payload that is not verified")
+	}
+	envelope := &versioned.Envelope{Izar: full.Envelope}
+	if _, err := checker.chain.CheckExecutionPayloadEnvelope(envelope); err != nil {
+		t.Fatal(err)
+	}
+	if err := checker.chain.OnPayloadStatus(envelope, execution.PayloadStatus{Validity: execution.Valid}); err != nil {
+		t.Fatal(err)
+	}
+	// Nobody has the payload of the next block.
+	next := c.Build(full, 2, testchain.Options{})
+	add(next)
+	for _, parent := range []*testchain.Block{full, next} {
+		bid.ParentBlockRoot = parent.Root
+		got, err := checker.parentGasLimit(bid, &versioned.State{Izar: parent.State})
+		if want := full.Envelope.Message.Payload.GasLimit; err != nil || got != want {
+			t.Errorf("on the block of slot %d: gas limit %d, %v, want %d", parent.Signed.Message.Slot, got, err, want)
+		}
+	}
+}
+
+// A column that is as old as the finalized block is late, which is not its sender's fault.
+func TestFinalizedColumn(t *testing.T) {
+	c, root := newChecker(t)
+	if _, err := c.DataColumnSidecar(&izar.DataColumnSidecar{BeaconBlockRoot: root}, 0, 0); err == nil || errors.Is(err, ErrSeen) || Rejected(err) {
+		t.Errorf("err = %v, want one that ignores the column", err)
 	}
 }
 

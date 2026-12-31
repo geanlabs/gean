@@ -22,7 +22,7 @@ func LoadSetup() error {
 
 // CheckSidecar checks a column's shape against the commitments in its block's bid.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#modified-verify_data_column_sidecar
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/p2p-interface.md#modified-verify_data_column_sidecar
 func CheckSidecar(sidecar *izar.DataColumnSidecar, commitments []types.KZGCommitment) error {
 	switch cells := len(sidecar.Column); {
 	case sidecar.Index >= NumberOfColumns:
@@ -40,7 +40,7 @@ func CheckSidecar(sidecar *izar.DataColumnSidecar, commitments []types.KZGCommit
 // VerifySidecar checks the proof of every cell of a column that CheckSidecar accepted. It takes
 // milliseconds.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#modified-verify_data_column_sidecar_kzg_proofs
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/p2p-interface.md#modified-verify_data_column_sidecar_kzg_proofs
 func VerifySidecar(sidecar *izar.DataColumnSidecar, commitments []types.KZGCommitment) error {
 	context, err := setup()
 	if err != nil {
@@ -66,7 +66,7 @@ func convert[To, From ~[48]byte](from []From) []To {
 // Sidecars returns every column of a block's blobs, given the proof of each cell, blob by blob, as
 // an execution client returns them.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/builder.md#modified-get_data_column_sidecars
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/builder.md#modified-get_data_column_sidecars
 func Sidecars(slot types.Slot, block types.Root, blobs [][]byte, proofs []types.KZGProof) ([]*izar.DataColumnSidecar, error) {
 	if len(proofs) != len(blobs)*NumberOfColumns {
 		return nil, fmt.Errorf("%d cell proofs for %d blobs", len(proofs), len(blobs))
@@ -98,7 +98,7 @@ func Sidecars(slot types.Slot, block types.Root, blobs [][]byte, proofs []types.
 // Recover returns every column of a block, given at least half of them, verified, in ascending
 // order of index. It takes a large part of a second.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/das-core.md#recover_matrix
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/fulu/das-core.md#recover_matrix
 func Recover(held []*izar.DataColumnSidecar) ([]*izar.DataColumnSidecar, error) {
 	if len(held) < NumberOfColumns/2 {
 		return nil, fmt.Errorf("%d columns are too few to recover the rest", len(held))

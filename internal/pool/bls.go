@@ -105,17 +105,21 @@ func (p *BLS) PayloadVotes() (votes []*hezetypes.PayloadAttestationMessage) {
 	return votes
 }
 
-// Operations returns all there is for a block of a slot. The caller may keep it.
-func (p *BLS) Operations(slot types.Slot) *heze.Operations {
+// Operations returns all there is for a block of a slot, of the votes those whose data fits. The caller may keep it.
+func (p *BLS) Operations(slot types.Slot, fits func(*izar.AttestationData) bool) *heze.Operations {
 	operations := &heze.Operations{
 		ProposerSlashings: slices.Clone(p.proposer), AttesterSlashings: slices.Clone(p.attester),
 		Exits: slices.Collect(maps.Values(p.exits)), CredentialChanges: slices.Collect(maps.Values(p.changes)),
 	}
-	for _, votes := range p.votes {
-		operations.Votes = slices.AppendSeq(operations.Votes, maps.Values(votes))
+	for data, votes := range p.votes {
+		if fits(&data) {
+			operations.Votes = slices.AppendSeq(operations.Votes, maps.Values(votes))
+		}
 	}
-	for _, aggregates := range p.aggregates {
-		operations.Aggregates = append(operations.Aggregates, aggregates...)
+	for data, aggregates := range p.aggregates {
+		if fits(&data) {
+			operations.Aggregates = append(operations.Aggregates, aggregates...)
+		}
 	}
 	if slot > 0 {
 		operations.PayloadVotes = slices.Clone(p.payloadVotes[slot-1])

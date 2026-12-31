@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"maps"
 
-	"github.com/geanlabs/gean/internal/forkchoice"
 	"github.com/geanlabs/gean/internal/importer"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/transition/rules"
@@ -85,12 +84,8 @@ type (
 		bidParent
 		builder types.BuilderIndex
 	}
-	knownPayload struct {
-		slot     types.Slot
-		gasLimit uint64
-	}
 	slotCommittees struct {
-		state   *versioned.State
+		target  types.Root
 		slot    types.Slot
 		members [][]types.ValidatorIndex
 	}
@@ -103,7 +98,7 @@ type (
 // Checker checks gossip against the chain, and remembers what it accepted. It is not safe for
 // concurrent use.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#modified-seen
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/p2p-interface.md#modified-seen
 type Checker struct {
 	config *types.Config
 	chain  *importer.Importer
@@ -114,7 +109,6 @@ type Checker struct {
 
 	blocks              map[proposal]types.Root
 	envelopes           map[types.Root]bool
-	payloads            map[types.Hash32]knownPayload
 	columns             map[blockColumn]bool
 	proposalColumns     map[proposalColumn]bool
 	attestations        map[epochVote]bool
@@ -145,7 +139,6 @@ func New(c *types.Config, chain *importer.Importer, verify rules.Verifiers) *Che
 		verify:              verify,
 		blocks:              map[proposal]types.Root{},
 		envelopes:           map[types.Root]bool{},
-		payloads:            map[types.Hash32]knownPayload{},
 		columns:             map[blockColumn]bool{},
 		proposalColumns:     map[proposalColumn]bool{},
 		attestations:        map[epochVote]bool{},
@@ -176,9 +169,6 @@ func (c *Checker) Prune() {
 	old := func(s types.Slot) bool { return s+2 < slot }
 	maps.DeleteFunc(c.blocks, func(k proposal, _ types.Root) bool { return k.slot <= finalized })
 	maps.DeleteFunc(c.envelopes, func(root types.Root, _ bool) bool { return !store.Contains(root) })
-	// The next bid may still build on the finalized block's payload, however old that is.
-	last, _ := store.ExecutionHash(forkchoice.Node{Root: store.Finalized().Root, Status: forkchoice.Empty})
-	maps.DeleteFunc(c.payloads, func(hash types.Hash32, p knownPayload) bool { return p.slot < finalized && hash != last })
 	maps.DeleteFunc(c.columns, func(k blockColumn, _ bool) bool { return !store.Contains(k.block) })
 	maps.DeleteFunc(c.proposalColumns, func(k proposalColumn, _ bool) bool { return k.slot <= finalized })
 	maps.DeleteFunc(c.attestations, func(k epochVote, _ bool) bool { return k.epoch+2 < epoch })
@@ -205,7 +195,7 @@ func mark[K comparable](seen map[K]bool, key K) error {
 // hasStarted reports whether slot is no future slot at a Unix time in milliseconds. This and the
 // functions below allow for the clocks of two nodes to differ.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/p2p-interface.md#is_future_slot
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/p2p-interface.md#is_future_slot
 func (c *Checker) hasStarted(slot types.Slot, nowMs uint64) bool {
 	now, genesis := nowMs+c.config.MaximumGossipClockDisparity, c.chain.ForkChoice().SlotStartMs(0)
 	// Comparing slots, not times, keeps a slot from the network from overflowing.
@@ -214,7 +204,7 @@ func (c *Checker) hasStarted(slot types.Slot, nowMs uint64) bool {
 
 // epochStarted is hasStarted for the start of an epoch.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/p2p-interface.md#is_future_epoch
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/p2p-interface.md#is_future_epoch
 func (c *Checker) epochStarted(epoch types.Epoch, nowMs uint64) bool {
 	now, genesis := nowMs+c.config.MaximumGossipClockDisparity, c.chain.ForkChoice().SlotStartMs(0)
 	return now >= genesis && uint64(epoch) <= (now-genesis)/c.config.SlotDurationMs/c.config.SlotsPerEpoch
@@ -222,7 +212,7 @@ func (c *Checker) epochStarted(epoch types.Epoch, nowMs uint64) bool {
 
 // within reports whether the time is in one of count slots from first on.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/p2p-interface.md#is_within_slot_range
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/p2p-interface.md#is_within_slot_range
 func (c *Checker) within(first types.Slot, count, nowMs uint64) bool {
 	if !c.hasStarted(first, nowMs) {
 		return false
