@@ -1,0 +1,46 @@
+name: hoodi
+
+# Has gean follow Hoodi, a public test network, with a stand-in for the execution client.
+on:
+  workflow_dispatch:
+    inputs:
+      follow:
+        description: How long to follow the chain, from 20m to 5h
+        default: 5h
+  pull_request:
+    paths:
+      - testing/hoodi/**
+      - .github/workflows/hoodi.yml
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  follow:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: $/.github/actions/lean-xmss
+      - run: make build
+      - name: Follow the chain
+        env:
+          FOLLOW: ${{ inputs.follow || '25m' }}
+          CHECKPOINT_URL: https://checkpoint-sync.hoodi.ethpandaops.io
+          MAX_MEMORY_MIB: 13000
+        run: GEAN=$PWD/bin/gean LOG=$RUNNER_TEMP/gean.log go test -tags hoodi ./testing/hoodi -count=1 -v -timeout 340m
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hoodi-log
+          path: ${{ runner.temp }}/gean.log
