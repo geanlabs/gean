@@ -5,13 +5,41 @@ import (
 	"io"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 var (
 	mu     sync.Mutex
 	output io.Writer = os.Stderr
+	debug  atomic.Bool
 )
+
+// Level is how much the log shows.
+type Level int
+
+const (
+	LevelInfo Level = iota
+	LevelDebug
+)
+
+// SetLevel sets what the log shows: info and above, or also debug.
+func SetLevel(level Level) {
+	debug.Store(level == LevelDebug)
+}
+
+// DebugEnabled reports whether debug lines are shown, so that a caller can keep
+// the work of preparing their arguments out of a quiet log.
+func DebugEnabled() bool {
+	return debug.Load()
+}
+
+func Debug(component, format string, args ...any) {
+	if !debug.Load() {
+		return
+	}
+	emit("DEBUG", component, format, args...)
+}
 
 const (
 	Node      = "node"

@@ -148,6 +148,7 @@ func (s *Service) check(ctx context.Context, id peer.ID, r *remote, outbound boo
 			if misses++; misses == maxMisses {
 				return GoodbyeFault, err
 			}
+			logger.Debug(logger.Network, "peer %s failed check %d of %d: %v", id, misses, maxMisses, err)
 		}
 		select {
 		case <-ctx.Done():
@@ -214,6 +215,7 @@ func (s *Service) told(id peer.ID, status Status) {
 		r.status = &status
 		return
 	}
+	logger.Debug(logger.Network, "peer %s sent a status of another chain: %v", id, err)
 	select {
 	case r.doubt <- struct{}{}:
 	default:

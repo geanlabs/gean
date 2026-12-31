@@ -108,7 +108,13 @@ func (s *Service) Close() {
 func (s *Service) Dial(ctx context.Context, admit func(*enode.Node) bool, connected func() int, dial func(context.Context, peer.AddrInfo) error) {
 	it := s.udp.RandomNodes()
 	if admit != nil {
-		it = enode.Filter(it, admit)
+		it = enode.Filter(it, func(node *enode.Node) bool {
+			ok := admit(node)
+			if !ok && logger.DebugEnabled() {
+				logger.Debug(logger.Network, "refused discovered peer %s", node)
+			}
+			return ok
+		})
 	}
 	defer it.Close()
 	stop := context.AfterFunc(ctx, it.Close)
@@ -125,10 +131,14 @@ func (s *Service) Dial(ctx context.Context, admit func(*enode.Node) bool, connec
 		}
 		node := it.Node()
 		if last, ok := dialed[node.ID()]; ok && time.Since(last) < redialAfter {
+			if logger.DebugEnabled() {
+				logger.Debug(logger.Network, "peer %s was dialed %s ago", node.ID(), time.Since(last).Round(time.Second))
+			}
 			continue
 		}
 		info, err := AddrInfo(node)
 		if err != nil {
+			logger.Debug(logger.Network, "discovered peer %s has no address: %v", node.ID(), err)
 			continue
 		}
 		dialed[node.ID()] = time.Now()

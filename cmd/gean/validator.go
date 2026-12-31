@@ -64,6 +64,7 @@ func parseValidator(name string, args []string, stderr io.Writer) (*validator.Co
 	flags.SetOutput(stderr)
 	flags.StringVar(&cfg.Network, "network", "", "`name` of a public network, hoodi or mainnet, or directory with the config.yaml of another (required)")
 	flags.StringVar(&cfg.DataDir, "data-dir", "", "`directory` for what the keys have signed, which has to stay with them (required)")
+	logFlags(flags)
 	beaconNodes := flags.String("beacon-nodes", "http://127.0.0.1:5052", "comma-separated `URLs` of the beacon nodes' APIs, the preferred first. The first of the fittest is used, and the next if it fails")
 	flags.StringVar(&cfg.KeysDir, "keys-dir", "", "`directory` with a keystore per key that signs from Izar on, at 0x<public key>/voting-keystore.json. Without them nothing is signed from then on")
 	flags.StringVar(&cfg.SecretsDir, "secrets-dir", "", "`directory` with the keystores' passwords, in files named 0x<public key>")
