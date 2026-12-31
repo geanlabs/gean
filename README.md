@@ -66,6 +66,8 @@ is on port 5052 and metrics are on 5054, both for the local machine only.
   you run any**: keys that sign in two places, or without their history, can be slashed.
 - [Lean Ethereum](docs/lean.md)
 - [Spec deviations](docs/spec_deviations.md)
+- [Code tour](docs/architecture.md): how gean works, for those who want to change it
+- [Roadmap](docs/roadmap.md): what comes next, what was decided and why, and known problems
 
 ## Branches
 
@@ -73,8 +75,9 @@ is on port 5052 and metrics are on 5054, both for the local machine only.
 
 ## Contributing
 
-Contributors are welcome. `make help` lists what there is to run, and [AGENTS.md](AGENTS.md) explains the layout of
-the code and its rules. Run `make lint` and `make test` before you open a pull request against `main`.
+Contributors are welcome, also those who are new to Ethereum's consensus layer. [CONTRIBUTING.md](CONTRIBUTING.md) goes
+from setting up to a merged pull request, and the
+[good first issues](https://github.com/geanlabs/gean/labels/good%20first%20issue) are a place to start.
 
 ## Contact
 
