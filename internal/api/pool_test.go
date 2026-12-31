@@ -17,6 +17,7 @@ import (
 )
 
 func TestPool(t *testing.T) {
+	t.Parallel()
 	f := newBLSFixture(t, 1000)
 	list := func(path string) []any {
 		t.Helper()
@@ -95,6 +96,7 @@ func TestPool(t *testing.T) {
 }
 
 func TestProposerPreferences(t *testing.T) {
+	t.Parallel()
 	f := newBLSFixture(t, 1000)
 	f.propose(1)
 	const path = "/eth/v1/beacon/proposer_preferences"
@@ -144,6 +146,7 @@ func TestProposerPreferences(t *testing.T) {
 }
 
 func TestVersions(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	want := execution.ClientVersion{Code: "GE", Name: "go-ethereum", Version: "1", Commit: "0x01020304"}
 	var failure error

@@ -74,6 +74,7 @@ func newWatcher(t *testing.T, node *liveNode) *client {
 
 // Validator 7 is found in epoch 2, so it is watched from epoch 3 on. An epoch has 8 slots.
 func TestDoppelganger(t *testing.T) {
+	t.Parallel()
 	always := func(types.Epoch) bool { return true }
 	for _, tt := range []struct {
 		name string
@@ -135,6 +136,7 @@ func TestDoppelganger(t *testing.T) {
 
 // Slots in which nobody looked are not ones without another client.
 func TestDoppelgangerAfterSuspension(t *testing.T) {
+	t.Parallel()
 	node := &liveNode{}
 	c := newWatcher(t, node)
 	c.watchNew(7, 2)
@@ -153,6 +155,7 @@ func TestDoppelgangerAfterSuspension(t *testing.T) {
 
 // Without a vote to send, a client that runs may be silent.
 func TestOnlyVotesTell(t *testing.T) {
+	t.Parallel()
 	d := &epochDuties{proposers: map[types.Slot]types.ValidatorIndex{1: 7}, payload: map[types.Slot][]types.ValidatorIndex{1: {7}}}
 	if d.votes(7) {
 		t.Error("a proposal or payload vote counts as one")
@@ -163,6 +166,7 @@ func TestOnlyVotesTell(t *testing.T) {
 }
 
 func TestWatchedDuties(t *testing.T) {
+	t.Parallel()
 	c := newWatcher(t, &liveNode{})
 	d := &epochDuties{
 		proposers: map[types.Slot]types.ValidatorIndex{1: 7, 2: 8}, attesters: map[types.Slot][]duty{1: {{Validator: 7}}, 2: {{Validator: 8}, {Validator: 7}}},
@@ -192,6 +196,7 @@ func TestWatchedDuties(t *testing.T) {
 
 // The client stops once it sees another with its validators.
 func TestDoppelgangerStopsTheClient(t *testing.T) {
+	t.Parallel()
 	c := newWatcher(t, &liveNode{seen: map[types.Epoch][]string{2: {"7"}}})
 	c.changed = make(chan struct{})
 	c.genesisMs = clock.UnixMilli(c.Clock) - 16*c.config.SlotDurationMs - c.config.SlotDurationMs*95/100

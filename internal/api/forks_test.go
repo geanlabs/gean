@@ -438,6 +438,7 @@ func (f *blsFixture) views(block *versioned.Block) {
 
 // Validators take a chain from Gloas to Izar, over nothing but the API.
 func TestDutiesAcrossForks(t *testing.T) {
+	t.Parallel()
 	f := newBLSFixture(t, 5)
 	perEpoch := types.Slot(f.config.SlotsPerEpoch)
 	voters := testchain.Validators / int(perEpoch)
@@ -504,6 +505,7 @@ func TestDutiesAcrossForks(t *testing.T) {
 
 // Validators take a chain from Fulu to Gloas, over nothing but the API.
 func TestDutiesFromFulu(t *testing.T) {
+	t.Parallel()
 	const gloasEpoch = 2
 	f := newFuluFixture(t, gloasEpoch)
 	perEpoch := types.Slot(f.config.SlotsPerEpoch)
@@ -603,6 +605,7 @@ func (f *blsFixture) refusals(slot types.Slot) {
 
 // The state has the sync committees of two periods.
 func TestSyncDutiesAhead(t *testing.T) {
+	t.Parallel()
 	f := newBLSFixture(t, 1000)
 	period := f.config.EpochsPerSyncCommitteePeriod
 	for _, tt := range []struct {
@@ -622,6 +625,7 @@ func TestSyncDutiesAhead(t *testing.T) {
 }
 
 func TestSubscribe(t *testing.T) {
+	t.Parallel()
 	f := newBLSFixture(t, 5)
 	if err := f.gossip.Update(0, nil); err != nil {
 		t.Fatal(err)
@@ -649,6 +653,7 @@ func TestSubscribe(t *testing.T) {
 
 // A body may be of the fork that its header names, and not of today's.
 func TestVersionHeader(t *testing.T) {
+	t.Parallel()
 	f := newBLSFixture(t, 5)
 	for version, want := range map[string]string{"electra": "is not a fork", "fulu": "body: ", "x": "is not a fork", "HEZE": "body: "} {
 		response := f.doAs(version, "/eth/v2/beacon/blocks", `{"message":{}}`)

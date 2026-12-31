@@ -15,6 +15,7 @@ import (
 )
 
 func TestEvents(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	server := httptest.NewServer(f.handler)
 	defer server.Close()
@@ -99,6 +100,7 @@ func TestEvents(t *testing.T) {
 }
 
 func TestConfirmedEvent(t *testing.T) {
+	t.Parallel()
 	got, err := new(api).eventMessages(chain.ConfirmedEvent{Slot: 7, Root: types.Root{1}, CurrentSlot: 8})
 	want := map[string]any{"fast_confirmation": map[string]any{
 		"block": "0x01" + strings.Repeat("00", 31), "slot": "7", "current_slot": "8",

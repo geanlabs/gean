@@ -34,6 +34,7 @@ func hexRoot(root types.Root) string { return fmt.Sprintf("0x%x", root) }
 
 // The head is of slot 42 in epoch 5, and it is slot 43.
 func TestDuties(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	head := f.blocks[40]
 	var all []string
@@ -113,6 +114,7 @@ func TestDuties(t *testing.T) {
 }
 
 func TestDutiesWhileSyncing(t *testing.T) {
+	t.Parallel()
 	a := &api{Options: Options{Behind: func() bool { return true }}}
 	response := httptest.NewRecorder()
 	respond(a.synced(a.attestationData)).ServeHTTP(response, httptest.NewRequest("GET", "/?slot=1", nil))
@@ -122,6 +124,7 @@ func TestDutiesWhileSyncing(t *testing.T) {
 }
 
 func TestAttestationData(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	head := f.blocks[40]
 	for _, tt := range []struct {
@@ -167,6 +170,7 @@ func TestAttestationData(t *testing.T) {
 }
 
 func TestPayloadAttestationData(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	path := "/eth/v1/validator/payload_attestation_data?slot=43"
 	if code, _ := f.get("GET", path, ""); code != 204 {
@@ -193,6 +197,7 @@ func TestPayloadAttestationData(t *testing.T) {
 
 // A payload that comes after its deadline is imported, but is not voted for.
 func TestLatePayloadIsNotPresent(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	block := f.chain.Extend(f.blocks[40], 1)[0]
 	if err := f.node.ImportBlock(t.Context(), &versioned.Block{Izar: block.Signed}); err != nil {
@@ -240,6 +245,7 @@ func (f *fixture) serve(request *http.Request) *httptest.ResponseRecorder {
 }
 
 func TestProduceBlock(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	if code, got := f.get("POST", "/eth/v1/validator/prepare_beacon_proposer", `[{"validator_index":"x","fee_recipient":"0x"}]`); code != 400 {
 		t.Errorf("a bad preference: status %d, %v", code, got)
@@ -293,6 +299,7 @@ func TestProduceBlock(t *testing.T) {
 }
 
 func TestProduceBlockWithBid(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	reveal := "0x"
 	for _, part := range f.chain.Reveal(43) {
@@ -361,6 +368,7 @@ func TestProduceBlockWithBid(t *testing.T) {
 
 // Block contents have an SSZ form too.
 func TestBlockContentsSSZ(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	block := f.blocks[0]
 	contents := &izar.BlockContents{
@@ -379,6 +387,7 @@ func TestBlockContentsSSZ(t *testing.T) {
 
 // A validator that votes in an epoch is live in it.
 func TestLiveness(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	vote := f.chain.SingleVotes(f.blocks[40], 42)[0]
 	if code, got := f.get("POST", "/eth/v2/beacon/pool/attestations", "["+toJSON(t, vote)+"]"); code != 200 {
