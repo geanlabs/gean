@@ -50,7 +50,7 @@ testing/sim/           multi-node tests in one process on core/p2p/memnet
 testing/leannet/       lean networks of gean and another client in Docker; CI runs them on changes to lean
 testing/kurtosis/      a network with other clients in Docker; CI runs it every night
 testing/replay/        imports the blocks of real networks from era files; CI does it every night
-testing/hoodi/         follows a public network without a real execution client; CI does it on demand
+testing/hoodi/         follows a public network without a real execution client; CI does it every night
 testing/rulesfuzz/     fuzzes the chain rules
 ```
 

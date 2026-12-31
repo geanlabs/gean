@@ -2,6 +2,8 @@ name: hoodi
 
 # Has gean follow Hoodi, a public test network, with a stand-in for the execution client.
 on:
+  schedule:
+    - cron: "0 7 * * *"
   workflow_dispatch:
     inputs:
       follow:
@@ -35,7 +37,7 @@ jobs:
       - run: make build
       - name: Follow the chain
         env:
-          FOLLOW: ${{ inputs.follow || '25m' }}
+          FOLLOW: ${{ inputs.follow || (github.event_name == 'schedule' && '3h') || '25m' }}
           CHECKPOINT_URL: https://checkpoint-sync.hoodi.ethpandaops.io
           MAX_MEMORY_MIB: 13000
         run: GEAN=$PWD/bin/gean LOG=$RUNNER_TEMP/gean.log go test -tags hoodi ./testing/hoodi -count=1 -v -timeout 340m
