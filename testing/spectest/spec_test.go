@@ -238,8 +238,16 @@ var supported = registry{
 		"izar ssz_static/DepositMessage":                 "nobody signs one in Izar",
 		"fulu fork":                                      "gean has no fork before Fulu",
 		"fulu transition":                                "gean has no fork before Fulu",
+		"fulu networking/gossip_beacon_block/gossip_beacon_block__reject_finalized_checkpoint_not_ancestor":               prunedBranch,
+		"gloas networking/gossip_beacon_block/gossip_beacon_block__reject_finalized_checkpoint_not_ancestor":              prunedBranch,
+		"heze networking/gossip_beacon_block/gossip_beacon_block__reject_finalized_checkpoint_not_ancestor":               prunedBranch,
+		"fulu networking/gossip_data_column_sidecar/gossip_data_column_sidecar__reject_non_ancestor_finalized_checkpoint": prunedBranch,
+		"izar networking/gossip_execution_payload_bid/gossip_execution_payload_bid__ignore_parent_block_hash_unknown":     "gean has the later rule, which wants the payload verified",
 	},
 }
+
+// prunedBranch is why gean does not reject what builds on a branch that finality ruled out.
+const prunedBranch = "gean drops such a branch, so its blocks are unknown and what builds on them is ignored"
 
 func init() {
 	for fork := types.Fulu; fork <= types.Izar; fork++ {

@@ -66,7 +66,7 @@ const (
 type handlers map[string]func(*testing.T, Case)
 
 // registry is what gean runs: the handlers of each fork it implements, and why gean leaves out the
-// cases of a runner/handler or runner: in every fork, or in the one whose name comes before it.
+// cases of a runner/handler or runner, or one runner/handler/case: in every fork, or in the one whose name comes before it.
 type registry struct {
 	forks    map[string]handlers
 	excluded map[string]string
@@ -75,7 +75,7 @@ type registry struct {
 // lookup returns the code that runs c, or the reason and detail it skips with. A runner/handler
 // entry wins over the runner's.
 func (r registry) lookup(c Case) (run func(*testing.T, Case), reason, detail string) {
-	for _, key := range []string{c.Runner + "/" + c.Handler, c.Runner} {
+	for _, key := range []string{c.Runner + "/" + c.Handler + "/" + c.Name, c.Runner + "/" + c.Handler, c.Runner} {
 		why, ok := r.excluded[key]
 		if !ok {
 			why, ok = r.excluded[c.Fork+" "+key]
@@ -101,10 +101,9 @@ func (r registry) check(cases []Case) []string {
 		missing[fork] = true
 	}
 	for _, c := range cases {
-		keys[c.Runner] = true
-		keys[c.Runner+"/"+c.Handler] = true
-		keys[c.Fork+" "+c.Runner] = true
-		keys[c.Fork+" "+c.Runner+"/"+c.Handler] = true
+		for _, key := range []string{c.Runner, c.Runner + "/" + c.Handler, c.Runner + "/" + c.Handler + "/" + c.Name} {
+			keys[key], keys[c.Fork+" "+key] = true, true
+		}
 		delete(missing, c.Fork)
 		if r.forks[c.Fork] == nil {
 			unknownForks[c.Fork] = true

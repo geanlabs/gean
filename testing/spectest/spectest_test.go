@@ -102,13 +102,13 @@ func TestRun(t *testing.T) {
 			"ssz_static":        func(t *testing.T, _ Case) { t.Skip("type not modelled") },
 			"sanity":            func(t *testing.T, _ Case) { t.Error("sanity ran though excluded") },
 		}},
-		excluded: map[string]string{"sanity/blocks": "not yet"},
+		excluded: map[string]string{"sanity/blocks": "not yet", "izar operations/randao/invalid": "not this one"},
 	}
 	var out strings.Builder
 	t.Run("registry", func(t *testing.T) { r.run(t, root, &out) })
 	for _, want := range []string{
-		"spec tests: 3 passed, 0 failed, 2 skipped\n",
-		"  minimal/izar/operations/randao: 2 passed, 0 failed, 0 skipped\n",
+		"spec tests: 2 passed, 0 failed, 3 skipped\n",
+		"  minimal/izar/operations/randao: 1 passed, 0 failed, 1 skipped (excluded: 1)\n",
 		"  minimal/izar/sanity/blocks: 0 passed, 0 failed, 1 skipped (excluded: 1)\n",
 		"  minimal/izar/ssz_static/Checkpoint: 0 passed, 0 failed, 1 skipped " +
 			"(skipped by handler: 1)\n",

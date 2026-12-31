@@ -22,6 +22,15 @@ why, and what would remove the entry.
 
 These would go if the spec bounded the work and the blocks itself.
 
+## Blocks on a branch that finality ruled out
+
+[`beacon_block`](https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/p2p-interface.md#beacon_block)
+and [`data_column_sidecar_{subnet_id}`](https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/fulu/p2p-interface.md#new-data_column_sidecar_subnet_id)
+
+The spec keeps every block, and rejects a block or column whose parent is not on the finalized
+chain. gean drops such branches, so the parent is unknown to it, and it ignores the message. It is not
+passed on either way, but the peer that sent it is not blamed.
+
 ## Bids on a payload from before finality
 
 [`execution_payload_bid`](https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/p2p-interface.md#new-execution_payload_bid)
