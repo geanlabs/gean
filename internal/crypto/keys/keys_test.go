@@ -47,7 +47,10 @@ const (
 
 func TestOpenKeystore(t *testing.T) {
 	password, _ := hex.DecodeString("7465737470617373776f7264f09f9491")
-	for name, vector := range map[string]string{"scrypt": vectorScrypt, "pbkdf2": vectorPBKDF2} {
+	// ERC-8519 had this checksum when it did not cover the public key.
+	old := strings.Replace(vectorPBKDF2, "3f25c8415d8756af1a0ee87d01b0b3adfb1b5df854dbc3b0115bc31e9024db7b",
+		"a205b2c54f55e442302f1b9757abdb17e218c19ec0c507c15bcaea08022c0168", 1)
+	for name, vector := range map[string]string{"scrypt": vectorScrypt, "pbkdf2": vectorPBKDF2, "old checksum": old} {
 		publicKey, seed, err := openKeystore([]byte(vector), password)
 		if err != nil || hex.EncodeToString(seed[:]) != vectorSeed || hex.EncodeToString(publicKey[:]) != vectorPubkey {
 			t.Errorf("%s: seed %x of %x, %v", name, seed, publicKey, err)
