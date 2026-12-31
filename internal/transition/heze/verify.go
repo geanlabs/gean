@@ -44,7 +44,7 @@ func ProposerAt(c *types.Config, s *heze.BeaconState, slot types.Slot) (types.Va
 
 // OfSlot returns get_beacon_committee for each committee of a slot of the epoch, in order. They must not be changed.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#get_beacon_committee
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#get_beacon_committee
 func (cs *Committees) OfSlot(slot types.Slot) [][]types.ValidatorIndex {
 	all := make([][]types.ValidatorIndex, cs.perSlot)
 	for i := range all {
@@ -55,7 +55,7 @@ func (cs *Committees) OfSlot(slot types.Slot) [][]types.ValidatorIndex {
 
 // VerifyIndexedAttestation is is_valid_indexed_attestation.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#is_valid_indexed_attestation
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#is_valid_indexed_attestation
 func VerifyIndexedAttestation(c *types.Config, s *heze.BeaconState, attestation *heze.IndexedAttestation, verify SignatureVerifier) error {
 	if err := checkAttestingIndices(s, attestation.AttestingIndices); err != nil {
 		return err
@@ -67,7 +67,7 @@ func VerifyIndexedAttestation(c *types.Config, s *heze.BeaconState, attestation 
 // PTC returns the payload timeliness committee of a slot in the epoch of the state, the one before or the next, or false
 // for another slot. The selection draws with replacement, so a validator may be in it more than once.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-get_ptc
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-get_ptc
 func PTC(c *types.Config, s *heze.BeaconState, slot types.Slot) ([]types.ValidatorIndex, bool) {
 	epoch, current := computeEpochAtSlot(c, slot), getCurrentEpoch(c, s)
 	if c.ForkAt(epoch) < types.Gloas || epoch+1 < current || epoch > current+1 {
@@ -78,7 +78,7 @@ func PTC(c *types.Config, s *heze.BeaconState, slot types.Slot) ([]types.Validat
 
 // VerifyPayloadAttestationMessage verifies the signature of a payload vote.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#new-on_payload_attestation_message
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/fork-choice.md#new-on_payload_attestation_message
 func VerifyPayloadAttestationMessage(c *types.Config, s *heze.BeaconState, message *heze.PayloadAttestationMessage, verify SignatureVerifier) error {
 	return reader(c, s, verify).verifyAll([]types.ValidatorIndex{message.ValidatorIndex}, &message.Data, domainPTCAttester,
 		computeEpochAtSlot(c, message.Data.Slot), message.Signature)
@@ -88,7 +88,7 @@ func VerifyPayloadAttestationMessage(c *types.Config, s *heze.BeaconState, messa
 // the execution engine. It takes the roots of the envelope and of its requests, as those of Gloas are not what Heze sees.
 // It verifies no signature if verify is nil.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#new-verify_execution_payload_envelope
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/fork-choice.md#new-verify_execution_payload_envelope
 func VerifyExecutionPayloadEnvelope(c *types.Config, s *heze.BeaconState, envelope *izar.ExecutionPayloadEnvelope, root, requestsRoot types.Root,
 	signature types.BLSSignature, verify SignatureVerifier) error {
 	if err := transition.CheckEnvelope(c, envelope, requestsRoot, transition.EnvelopeState{
@@ -115,7 +115,7 @@ func VerifyExecutionPayloadEnvelope(c *types.Config, s *heze.BeaconState, envelo
 // VerifyBackfilledEnvelope verifies the signature of the envelope of a block from before the node's first state, given its
 // root, if a later state has the signer's key.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#executionpayloadenvelopesbyrange-v1
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/p2p-interface.md#executionpayloadenvelopesbyrange-v1
 func VerifyBackfilledEnvelope(c *types.Config, s *heze.BeaconState, slot types.Slot, proposer types.ValidatorIndex, builder types.BuilderIndex,
 	root types.Root, signature types.BLSSignature, verify SignatureVerifier) error {
 	epoch := computeEpochAtSlot(c, slot)

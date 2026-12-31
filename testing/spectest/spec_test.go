@@ -39,7 +39,7 @@ var supported = registry{
 			"epoch_processing/rewards_and_penalties":          fuluProcessing(heze.ProcessRewardsAndPenalties),
 			"epoch_processing/registry_updates":               fuluProcessing(heze.ProcessRegistryUpdates),
 			"epoch_processing/slashings":                      fuluProcessing(heze.ProcessSlashings),
-			"epoch_processing/pending_deposits":               fuluProcessing(heze.ProcessPendingDepositsOfGloas),
+			"epoch_processing/pending_deposits":               fuluProcessing(heze.ProcessPendingDeposits),
 			"epoch_processing/pending_consolidations":         fuluProcessing(heze.ProcessPendingConsolidations),
 			"epoch_processing/effective_balance_updates":      fuluProcessing(heze.ProcessEffectiveBalanceUpdates),
 			"epoch_processing/slashings_reset":                fuluProcessing(heze.ProcessSlashingsReset),
@@ -88,8 +88,8 @@ var supported = registry{
 			"epoch_processing/rewards_and_penalties":          gloasProcessing(heze.ProcessRewardsAndPenalties),
 			"epoch_processing/registry_updates":               gloasProcessing(heze.ProcessRegistryUpdates),
 			"epoch_processing/slashings":                      gloasProcessing(heze.ProcessSlashings),
-			"epoch_processing/pending_deposits":               gloasProcessing(heze.ProcessPendingDepositsOfGloas),
-			"epoch_processing/pending_deposits_churn":         gloasProcessing(heze.ProcessPendingDepositsOfGloas),
+			"epoch_processing/pending_deposits":               gloasProcessing(heze.ProcessPendingDeposits),
+			"epoch_processing/pending_deposits_churn":         gloasProcessing(heze.ProcessPendingDeposits),
 			"epoch_processing/pending_consolidations":         gloasProcessing(heze.ProcessPendingConsolidations),
 			"epoch_processing/builder_pending_payments":       gloasProcessing(heze.ProcessBuilderPendingPayments),
 			"epoch_processing/effective_balance_updates":      gloasProcessing(heze.ProcessEffectiveBalanceUpdates),
@@ -238,8 +238,16 @@ var supported = registry{
 		"izar ssz_static/DepositMessage":                 "nobody signs one in Izar",
 		"fulu fork":                                      "gean has no fork before Fulu",
 		"fulu transition":                                "gean has no fork before Fulu",
+		"fulu networking/gossip_beacon_block/gossip_beacon_block__reject_finalized_checkpoint_not_ancestor":               prunedBranch,
+		"gloas networking/gossip_beacon_block/gossip_beacon_block__reject_finalized_checkpoint_not_ancestor":              prunedBranch,
+		"heze networking/gossip_beacon_block/gossip_beacon_block__reject_finalized_checkpoint_not_ancestor":               prunedBranch,
+		"fulu networking/gossip_data_column_sidecar/gossip_data_column_sidecar__reject_non_ancestor_finalized_checkpoint": prunedBranch,
+		"izar networking/gossip_execution_payload_bid/gossip_execution_payload_bid__ignore_parent_block_hash_unknown":     "gean has the later rule, which wants the payload verified",
 	},
 }
+
+// prunedBranch is why gean does not reject what builds on a branch that finality ruled out.
+const prunedBranch = "gean drops such a branch, so its blocks are unknown and what builds on them is ignored"
 
 func init() {
 	for fork := types.Fulu; fork <= types.Izar; fork++ {
@@ -248,20 +256,25 @@ func init() {
 	maps.Copy(supported.forks["fulu"], lightClient)
 	supported.forks["fulu"]["merkle_proof/single_merkle_proof"] = commitmentsProof
 	maps.Copy(supported.forks["gloas"], lightClient)
-	supported.forks["heze"]["light_client/single_merkle_proof"] = merkleProof
+	maps.Copy(supported.forks["heze"], lightClient)
 }
 
 // TestSpec runs the reference tests in spectests/, which make spec-tests downloads and stamps with the
-// pinned commit, or in GEAN_SPEC_TESTS_DIR, which is taken as it is.
+// pinned commits, or in GEAN_SPEC_TESTS_DIR, which is taken as it is.
 func TestSpec(t *testing.T) {
 	root := os.Getenv("GEAN_SPEC_TESTS_DIR")
 	stamp := ""
 	if root == "" {
-		commit, err := pin(filepath.Join("..", "..", "pins.env"), "CONSENSUS_SPECS_COMMIT")
+		pins := filepath.Join("..", "..", "pins.env")
+		commit, err := pin(pins, "CONSENSUS_SPECS_COMMIT")
 		if err != nil {
 			t.Fatal(err)
 		}
-		root, stamp = filepath.Join("..", "..", "spectests"), commit
+		izar, err := pin(pins, "IZAR_SPECS_COMMIT")
+		if err != nil {
+			t.Fatal(err)
+		}
+		root, stamp = filepath.Join("..", "..", "spectests"), commit+"-"+izar
 	}
 	if abs, err := filepath.Abs(root); err == nil {
 		root = abs

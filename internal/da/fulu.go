@@ -15,7 +15,7 @@ import (
 // FromFulu returns what a column of Fulu has in common with those of later forks, after a check of its shape. The rest of
 // it can be made from its block. VerifyFulu checks that rest, and the proofs.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/p2p-interface.md#new-verify_data_column_sidecar
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/fulu/p2p-interface.md#new-verify_data_column_sidecar
 func FromFulu(c *types.Config, sidecar *fulu.DataColumnSidecar) (*izar.DataColumnSidecar, error) {
 	header := &sidecar.SignedBlockHeader.Message
 	root, err := c.SSZ().HashTreeRoot(header)
@@ -34,7 +34,7 @@ func FromFulu(c *types.Config, sidecar *fulu.DataColumnSidecar) (*izar.DataColum
 // VerifyFulu checks that the commitments of a column of Fulu are those of the block that its header is of, and that its
 // cells are of them. It does not check the header's signature.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/p2p-interface.md#new-verify_data_column_sidecar_inclusion_proof
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/fulu/p2p-interface.md#new-verify_data_column_sidecar_inclusion_proof
 func VerifyFulu(c *types.Config, sidecar *fulu.DataColumnSidecar) error {
 	// The root of a container with one field is that of the field.
 	root, err := c.SSZ().HashTreeRoot(&struct {
@@ -60,7 +60,7 @@ func VerifyFulu(c *types.Config, sidecar *fulu.DataColumnSidecar) error {
 
 // ToFulu returns what makes the columns of a block of Fulu ones that peers of that fork want.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/validator.md#get_data_column_sidecars_from_block
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/fulu/validator.md#get_data_column_sidecars_from_block
 func ToFulu(c *types.Config, block *fulu.SignedBeaconBlock) (func(*izar.DataColumnSidecar) *fulu.DataColumnSidecar, error) {
 	m := &block.Message
 	tree, err := c.SSZ().GetTree(&m.Body)

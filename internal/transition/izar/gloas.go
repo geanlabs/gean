@@ -10,7 +10,7 @@ import (
 	"github.com/geanlabs/gean/internal/types/izar"
 )
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-get_exit_churn_limit
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-get_exit_churn_limit
 func getExitChurnLimit(c *types.Config, s *izar.BeaconState) (types.Gwei, error) {
 	total, err := getTotalActiveBalance(c, s)
 	if err != nil {
@@ -20,7 +20,7 @@ func getExitChurnLimit(c *types.Config, s *izar.BeaconState) (types.Gwei, error)
 	return churn - churn%c.EffectiveBalanceIncrement, nil
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-compute_exit_epoch_and_update_churn
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#modified-compute_exit_epoch_and_update_churn
 func computeExitEpochAndUpdateChurn(c *types.Config, s *izar.BeaconState, exitBalance types.Gwei) (types.Epoch, error) {
 	earliestExitEpoch := max(s.EarliestExitEpoch, computeActivationExitEpoch(c, getCurrentEpoch(c, s)))
 	perEpochChurn, err := getExitChurnLimit(c, s)
@@ -37,7 +37,7 @@ func computeExitEpochAndUpdateChurn(c *types.Config, s *izar.BeaconState, exitBa
 	return s.EarliestExitEpoch, err
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-get_builder_payment_quorum_threshold
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-get_builder_payment_quorum_threshold
 func getBuilderPaymentQuorumThreshold(c *types.Config, s *izar.BeaconState) (types.Gwei, error) {
 	total, err := getTotalActiveBalance(c, s)
 	if err != nil {
@@ -46,7 +46,7 @@ func getBuilderPaymentQuorumThreshold(c *types.Config, s *izar.BeaconState) (typ
 	return transition.BuilderPaymentQuorum(c, total), nil
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-process_builder_pending_payments
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-process_builder_pending_payments
 func ProcessBuilderPendingPayments(c *types.Config, s *izar.BeaconState) error {
 	quorum, err := getBuilderPaymentQuorumThreshold(c, s)
 	if err != nil {
@@ -66,17 +66,17 @@ func ProcessBuilderPendingPayments(c *types.Config, s *izar.BeaconState) error {
 // builder.
 const builderIndexFlag = 1 << 40
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-is_builder_index
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-is_builder_index
 func isBuilderIndex(index types.ValidatorIndex) bool {
 	return index&builderIndexFlag != 0
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-convert_builder_index_to_validator_index
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-convert_builder_index_to_validator_index
 func convertBuilderIndexToValidatorIndex(index types.BuilderIndex) types.ValidatorIndex {
 	return types.ValidatorIndex(index | builderIndexFlag)
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-convert_validator_index_to_builder_index
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-convert_validator_index_to_builder_index
 func convertValidatorIndexToBuilderIndex(index types.ValidatorIndex) types.BuilderIndex {
 	return types.BuilderIndex(index &^ builderIndexFlag)
 }
@@ -84,7 +84,7 @@ func convertValidatorIndexToBuilderIndex(index types.ValidatorIndex) types.Build
 // getBuilderWithdrawals returns withdrawals with the builders' pending withdrawals appended, and
 // how many it took.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-get_builder_withdrawals
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-get_builder_withdrawals
 func getBuilderWithdrawals(c *types.Config, s *izar.BeaconState, withdrawals []izar.Withdrawal) ([]izar.Withdrawal, uint64) {
 	var processed uint64
 	for _, pending := range s.BuilderPendingWithdrawals {
@@ -102,7 +102,7 @@ func getBuilderWithdrawals(c *types.Config, s *izar.BeaconState, withdrawals []i
 	return withdrawals, processed
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-get_builder_balance_after_withdrawals
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-get_builder_balance_after_withdrawals
 func getBuilderBalanceAfterWithdrawals(
 	s *izar.BeaconState, index types.BuilderIndex, withdrawals []izar.Withdrawal,
 ) (types.Gwei, error) {
@@ -123,7 +123,7 @@ func getBuilderBalanceAfterWithdrawals(
 // getBuildersSweepWithdrawals returns withdrawals with the builder sweep's appended, and how many
 // builders it swept.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-get_builders_sweep_withdrawals
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-get_builders_sweep_withdrawals
 func getBuildersSweepWithdrawals(
 	c *types.Config, s *izar.BeaconState, withdrawals []izar.Withdrawal,
 ) ([]izar.Withdrawal, uint64, error) {
@@ -160,7 +160,7 @@ func getBuildersSweepWithdrawals(
 // expectedWithdrawals is the spec's ExpectedWithdrawals without the validator sweep's count,
 // which nothing reads.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#expectedwithdrawals
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#expectedwithdrawals
 type expectedWithdrawals struct {
 	withdrawals                 []izar.Withdrawal
 	processedBuilderWithdrawals uint64
@@ -171,7 +171,7 @@ type expectedWithdrawals struct {
 // Each step before the validator sweep stops once there are MAX_WITHDRAWALS_PER_PAYLOAD - 1
 // withdrawals, so the spec's asserts on prior_withdrawals always hold and are left out.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-get_expected_withdrawals
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#modified-get_expected_withdrawals
 func getExpectedWithdrawals(c *types.Config, s *izar.BeaconState) (expectedWithdrawals, error) {
 	withdrawals := make([]izar.Withdrawal, 0, c.MaxWithdrawalsPerPayload)
 	withdrawals, builderWithdrawals := getBuilderWithdrawals(c, s, withdrawals)
@@ -205,7 +205,7 @@ func withdrawalIndex(s *izar.BeaconState, withdrawals []izar.Withdrawal) types.W
 	return s.NextWithdrawalIndex + types.WithdrawalIndex(len(withdrawals))
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-apply_withdrawals
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#modified-apply_withdrawals
 func applyWithdrawals(s *izar.BeaconState, withdrawals []izar.Withdrawal) error {
 	for _, w := range withdrawals {
 		if !isBuilderIndex(w.ValidatorIndex) {
@@ -222,17 +222,17 @@ func applyWithdrawals(s *izar.BeaconState, withdrawals []izar.Withdrawal) error 
 	return nil
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-update_payload_expected_withdrawals
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-update_payload_expected_withdrawals
 func updatePayloadExpectedWithdrawals(s *izar.BeaconState, withdrawals []izar.Withdrawal) {
 	s.PayloadExpectedWithdrawals = withdrawals
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-update_builder_pending_withdrawals
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-update_builder_pending_withdrawals
 func updateBuilderPendingWithdrawals(s *izar.BeaconState, processed uint64) {
 	s.BuilderPendingWithdrawals = s.BuilderPendingWithdrawals[processed:]
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-update_next_withdrawal_builder_index
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-update_next_withdrawal_builder_index
 func updateNextWithdrawalBuilderIndex(s *izar.BeaconState, processed uint64) error {
 	if len(s.Builders) == 0 {
 		return nil
@@ -245,7 +245,7 @@ func updateNextWithdrawalBuilderIndex(s *izar.BeaconState, processed uint64) err
 	return nil
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-process_withdrawals
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#modified-process_withdrawals
 func ProcessWithdrawals(c *types.Config, s *izar.BeaconState) error {
 	// The parent block's payload was not revealed.
 	if s.LatestBlockHash != s.LatestExecutionPayloadBid.BlockHash {
@@ -270,7 +270,7 @@ func ProcessWithdrawals(c *types.Config, s *izar.BeaconState) error {
 
 var domainPTCAttester = [4]byte{0x0c, 0x00, 0x00, 0x00}
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-is_attestation_same_slot
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-is_attestation_same_slot
 func isAttestationSameSlot(c *types.Config, s *izar.BeaconState, data *izar.AttestationData) (bool, error) {
 	if data.Slot == 0 {
 		return true, nil
@@ -289,7 +289,7 @@ func isAttestationSameSlot(c *types.Config, s *izar.BeaconState, data *izar.Atte
 // getAttestationParticipationFlagIndices returns the flags as one mask, not the spec's list of
 // indices, so a caller sets them on a validator with one OR.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-get_attestation_participation_flag_indices
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#modified-get_attestation_participation_flag_indices
 func getAttestationParticipationFlagIndices(c *types.Config, s *izar.BeaconState, data *izar.AttestationData,
 	inclusionDelay uint64, parentSlot types.Slot) (types.ParticipationFlags, error) {
 	justified := s.PreviousJustifiedCheckpoint
@@ -342,7 +342,7 @@ func getAttestationParticipationFlagIndices(c *types.Config, s *izar.BeaconState
 	return flags, nil
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-process_ptc_window
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-process_ptc_window
 func ProcessPTCWindow(c *types.Config, s *izar.BeaconState) error {
 	lastEpoch := s.PTCWindow[copy(s.PTCWindow, s.PTCWindow[c.SlotsPerEpoch:]):]
 	startSlot := ComputeStartSlotAtEpoch(c, getCurrentEpoch(c, s)+types.Epoch(c.MinSeedLookahead)+1)
@@ -356,14 +356,14 @@ func ProcessPTCWindow(c *types.Config, s *izar.BeaconState) error {
 	return nil
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-get_activation_churn_limit
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-get_activation_churn_limit
 func getActivationChurnLimit(c *types.Config, s *izar.BeaconState) (types.Gwei, error) {
 	// Below its cap the activation churn is the exit churn.
 	churn, err := getExitChurnLimit(c, s)
 	return min(c.MaxPerEpochActivationChurnLimitGloas, churn), err
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-get_consolidation_churn_limit
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#modified-get_consolidation_churn_limit
 func getConsolidationChurnLimit(c *types.Config, s *izar.BeaconState) (types.Gwei, error) {
 	total, err := getTotalActiveBalance(c, s)
 	if err != nil {
@@ -375,7 +375,7 @@ func getConsolidationChurnLimit(c *types.Config, s *izar.BeaconState) (types.Gwe
 
 // slashValidator rewards the proposer as the whistleblower too, as every caller in the spec does. It returns the reward.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-slash_validator
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#modified-slash_validator
 func slashValidator(c *types.Config, s *izar.BeaconState, slashed types.ValidatorIndex) (types.Gwei, error) {
 	epoch := getCurrentEpoch(c, s)
 	if err := initiateValidatorExit(c, s, slashed); err != nil {
@@ -403,7 +403,7 @@ func slashValidator(c *types.Config, s *izar.BeaconState, slashed types.Validato
 	return reward, nil
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-process_slot
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#modified-process_slot
 func processSlot(c *types.Config, h *state.Hasher, s *izar.BeaconState) error {
 	index := uint64(s.Slot) % c.SlotsPerHistoricalRoot
 	stateRoot, err := h.Root(s)
@@ -428,13 +428,13 @@ const (
 
 var domainBeaconBuilder = [4]byte{0x0b, 0x00, 0x00, 0x00}
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-is_active_builder
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-is_active_builder
 func isActiveBuilder(s *izar.BeaconState, index types.BuilderIndex) bool {
 	builder := &s.Builders[index]
 	return builder.DepositEpoch < s.FinalizedCheckpoint.Epoch && builder.WithdrawableEpoch == types.FarFutureEpoch
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-get_pending_balance_to_withdraw_for_builder
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-get_pending_balance_to_withdraw_for_builder
 func getPendingBalanceToWithdrawForBuilder(s *izar.BeaconState, index types.BuilderIndex) (types.Gwei, error) {
 	var balance types.Gwei
 	add := func(w *izar.BuilderPendingWithdrawal) (err error) {
@@ -456,7 +456,7 @@ func getPendingBalanceToWithdrawForBuilder(s *izar.BeaconState, index types.Buil
 	return balance, nil
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-can_builder_cover_bid
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-can_builder_cover_bid
 func CanBuilderCoverBid(c *types.Config, s *izar.BeaconState, index types.BuilderIndex, amount types.Gwei) (bool, error) {
 	pending, err := getPendingBalanceToWithdrawForBuilder(s, index)
 	if err != nil {
@@ -472,7 +472,7 @@ func CanBuilderCoverBid(c *types.Config, s *izar.BeaconState, index types.Builde
 
 // BuilderBidLimit returns the number of bids that a builder may submit for each slot and parent.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#new-get_builder_bid_limit
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/p2p-interface.md#new-get_builder_bid_limit
 func BuilderBidLimit(s *izar.BeaconState, index types.BuilderIndex) (uint64, error) {
 	pending, err := getPendingBalanceToWithdrawForBuilder(s, index)
 	if err != nil {
@@ -500,7 +500,7 @@ func VerifyProposerPreferencesSignature(c *types.Config, s *izar.BeaconState, si
 	return verify(s.Validators[signed.Message.ValidatorIndex].Pubkey, computeSigningRoot(root, domain), signed.Signature)
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-get_index_for_new_builder
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-get_index_for_new_builder
 func getIndexForNewBuilder(c *types.Config, s *izar.BeaconState) int {
 	epoch := getCurrentEpoch(c, s)
 	for i := range s.Builders {
@@ -511,12 +511,12 @@ func getIndexForNewBuilder(c *types.Config, s *izar.BeaconState) int {
 	return len(s.Builders)
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-initiate_builder_exit
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-initiate_builder_exit
 func initiateBuilderExit(c *types.Config, s *izar.BeaconState, builder *izar.Builder) {
 	builder.WithdrawableEpoch = getCurrentEpoch(c, s) + types.Epoch(c.MinBuilderWithdrawabilityDelay)
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-settle_builder_payment
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-settle_builder_payment
 func settleBuilderPayment(s *izar.BeaconState, index uint64) {
 	payment := &s.BuilderPendingPayments[index]
 	if payment.Withdrawal.Amount > 0 {

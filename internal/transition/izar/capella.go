@@ -13,7 +13,7 @@ type historicalRoots = dynssz.TypeWrapper[struct {
 	Data []types.Root `ssz-size:"8192" dynssz-size:"SLOTS_PER_HISTORICAL_ROOT"`
 }, []types.Root]
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/capella/beacon-chain.md#historical-summaries-updates
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/capella/beacon-chain.md#historical-summaries-updates
 func ProcessHistoricalSummariesUpdate(c *types.Config, s *izar.BeaconState) error {
 	nextEpoch := uint64(getCurrentEpoch(c, s)) + 1
 	if nextEpoch%(c.SlotsPerHistoricalRoot/c.SlotsPerEpoch) != 0 {
@@ -35,7 +35,7 @@ func ProcessHistoricalSummariesUpdate(c *types.Config, s *izar.BeaconState) erro
 // Each withdrawal here for the validator was sized from what this returned when it was added, so
 // the subtraction cannot underflow.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/capella/beacon-chain.md#new-get_balance_after_withdrawals
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/capella/beacon-chain.md#new-get_balance_after_withdrawals
 func getBalanceAfterWithdrawals(s *izar.BeaconState, index types.ValidatorIndex, withdrawals []izar.Withdrawal) types.Gwei {
 	balance := s.Balances[index]
 	for _, w := range withdrawals {
@@ -46,14 +46,14 @@ func getBalanceAfterWithdrawals(s *izar.BeaconState, index types.ValidatorIndex,
 	return balance
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/capella/beacon-chain.md#new-update_next_withdrawal_index
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/capella/beacon-chain.md#new-update_next_withdrawal_index
 func updateNextWithdrawalIndex(s *izar.BeaconState, withdrawals []izar.Withdrawal) {
 	if len(withdrawals) != 0 {
 		s.NextWithdrawalIndex = withdrawals[len(withdrawals)-1].Index + 1
 	}
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/capella/beacon-chain.md#new-update_next_withdrawal_validator_index
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/capella/beacon-chain.md#new-update_next_withdrawal_validator_index
 func updateNextWithdrawalValidatorIndex(c *types.Config, s *izar.BeaconState, withdrawals []izar.Withdrawal) error {
 	count := types.ValidatorIndex(len(s.Validators))
 	if uint64(len(withdrawals)) == c.MaxWithdrawalsPerPayload {

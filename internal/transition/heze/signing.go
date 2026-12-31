@@ -65,7 +65,7 @@ func (k *Keys) parse(compressed types.BLSPubkey) (*bls.PublicKey, error) {
 
 // VerifySyncAggregate accepts the signature of a sync committee of which nobody took part.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/bls.md#eth_fast_aggregate_verify
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/altair/bls.md#eth_fast_aggregate_verify
 func VerifySyncAggregate(verify SignatureVerifier, keys []types.BLSPubkey, message types.Root, signature types.BLSSignature) error {
 	if len(keys) == 0 && signature == infinitySignature {
 		return nil
@@ -101,7 +101,7 @@ func (p *BlockProcessor) verifyAll(indices []types.ValidatorIndex, object any, d
 	return p.verify(keys, message, signature)
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#get_domain
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#get_domain
 func getDomain(s *heze.BeaconState, domainType [4]byte, epoch types.Epoch) types.Domain {
 	version := s.Fork.CurrentVersion
 	if epoch < s.Fork.Epoch {
@@ -112,7 +112,7 @@ func getDomain(s *heze.BeaconState, domainType [4]byte, epoch types.Epoch) types
 
 // computeSigningRoot takes a pointer to the object.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#compute_signing_root
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#compute_signing_root
 func computeSigningRoot(c *types.Config, object any, domain types.Domain) (types.Root, error) {
 	root, err := c.SSZ().HashTreeRoot(object)
 	return signingRoot(root, domain), err

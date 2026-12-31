@@ -8,7 +8,7 @@ import (
 
 // The generalized indices that the branches of light client data are of.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/light-client/sync-protocol.md#new-constants
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/electra/light-client/sync-protocol.md#new-constants
 const (
 	FinalizedRootGindex        = 169
 	CurrentSyncCommitteeGindex = 86

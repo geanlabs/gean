@@ -18,7 +18,7 @@ const (
 
 // AttestationSubnets returns the attestation subnets that a node is in at an epoch, whatever its validators do.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/p2p-interface.md#attestation-subnet-subscription
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/p2p-interface.md#attestation-subnet-subscription
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/p2p-interface.md#modified-compute_subscribed_subnets
 func AttestationSubnets(c *types.Config, nodeID [32]byte, epoch types.Epoch) []uint64 {
 	count, each := uint64(validate.AttestationSubnetCount), uint64(subnetsPerNode)

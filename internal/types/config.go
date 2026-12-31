@@ -437,7 +437,7 @@ func (c *Config) ForkEpoch(fork Fork) Epoch {
 
 // MinEpochsForBlockRequests returns how many epochs back a node must serve blocks and payloads.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#modified-compute_min_epochs_for_block_requests
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/p2p-interface.md#modified-compute_min_epochs_for_block_requests
 func (c *Config) MinEpochsForBlockRequests() Epoch {
 	numerator := 3 * c.ChurnLimitQuotientGloas * c.ConsolidationChurnLimitQuotient
 	denominator := 2*c.ConsolidationChurnLimitQuotient + 3*c.ChurnLimitQuotientGloas

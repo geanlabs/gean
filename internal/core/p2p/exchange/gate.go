@@ -11,7 +11,7 @@ import (
 // maxConcurrentRequests is how many requests of one protocol may run at once between two nodes, each
 // way.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/p2p-interface.md#configs
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/p2p-interface.md#configs
 const maxConcurrentRequests = 2
 
 var errBusy = errors.New("too many requests are waiting")

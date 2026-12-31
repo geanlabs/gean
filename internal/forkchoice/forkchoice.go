@@ -35,7 +35,7 @@ var (
 
 // PayloadStatus is the spec's PayloadStatus.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#new-payloadstatus
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/fork-choice.md#new-payloadstatus
 type PayloadStatus uint8
 
 const (
@@ -55,7 +55,7 @@ const (
 
 // Node is a block together with what its chain makes of its payload.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-forkchoicenode
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/fork-choice.md#modified-forkchoicenode
 type Node struct {
 	Root   types.Root
 	Status PayloadStatus
@@ -101,7 +101,7 @@ type prunedBlock struct {
 
 // message is a validator's latest message. A zero message is none.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-latestmessage
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/fork-choice.md#modified-latestmessage
 type message struct {
 	voted          bool
 	equivocating   bool // the validator cast slashable votes, so none of its votes count
@@ -146,7 +146,7 @@ type Voter struct {
 
 // Store is fork choice's view of the chain. It is not safe for concurrent use.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-store
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/fork-choice.md#modified-store
 type Store struct {
 	config *types.Config
 	// votersAt returns the voters of the state at a checkpoint, sorted by index. Fork choice asks
@@ -307,7 +307,7 @@ func (s *Store) Slot(root types.Root) (types.Slot, bool) {
 
 // PayloadVerified reports whether the block's payload is verified.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#new-is_payload_verified
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/fork-choice.md#new-is_payload_verified
 func (s *Store) PayloadVerified(root types.Root) bool {
 	i, ok := s.indices[root]
 	return ok && s.hasFull(i)
@@ -328,7 +328,7 @@ func (s *Store) slotStartMs(slot types.Slot) uint64 {
 
 // CurrentSlot returns the slot of the last tick.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fork-choice.md#get_current_slot
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/fork-choice.md#get_current_slot
 func (s *Store) CurrentSlot() types.Slot {
 	return types.Slot((s.timeMs - s.genesisTimeMs) / s.config.SlotDurationMs)
 }
@@ -343,7 +343,7 @@ func (s *Store) inIzar() bool { return s.currentEpoch() >= s.config.ForkEpoch(ty
 // OnTick moves the store's time forward, through the start of every slot it passes. A time before
 // the last tick's changes nothing.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fork-choice.md#on_tick
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/fork-choice.md#on_tick
 func (s *Store) OnTick(timeMs uint64) error {
 	for timeMs > s.timeMs {
 		next := s.CurrentSlot() + 1
@@ -372,7 +372,7 @@ func (s *Store) OnTick(timeMs uint64) error {
 
 // updateCheckpoints is called in epoch, or for its start.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fork-choice.md#update_checkpoints
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/fork-choice.md#update_checkpoints
 func (s *Store) updateCheckpoints(justified, finalized izar.Checkpoint, epoch types.Epoch) error {
 	if justified.Epoch > s.justified.Epoch {
 		if err := s.loadVoters(justified, epoch); err != nil {
@@ -389,7 +389,7 @@ func (s *Store) updateCheckpoints(justified, finalized izar.Checkpoint, epoch ty
 // ancestor returns the node that block i's chain has at slot: the block itself if it is no later,
 // with the status given for it.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-get_ancestor
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/fork-choice.md#modified-get_ancestor
 func (s *Store) ancestor(i int, status PayloadStatus, slot types.Slot) (int, PayloadStatus) {
 	for s.blocks[i].slot > slot && s.blocks[i].parent >= 0 {
 		i, status = s.blocks[i].parent, s.blocks[i].parentStatus
@@ -405,7 +405,7 @@ func (s *Store) descends(i, of int) bool {
 
 // checkpointBlock returns the block of i's chain at the start of epoch.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-get_checkpoint_block
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/fork-choice.md#modified-get_checkpoint_block
 func (s *Store) checkpointBlock(i int, epoch types.Epoch) types.Root {
 	at, _ := s.ancestor(i, Pending, transition.ComputeStartSlotAtEpoch(s.config, epoch))
 	return s.blocks[at].root
@@ -445,7 +445,7 @@ func (s *Store) CouldBeCheckpoint(checkpoint izar.Checkpoint) bool {
 // parentStatus returns whether b builds on its parent's payload. The spec does not say what that is for the first block of
 // Gloas. Its parent has the payload in it, so there is no other choice.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#new-get_parent_payload_status
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/fork-choice.md#new-get_parent_payload_status
 func parentStatus(parent *block, b *Block) PayloadStatus {
 	if parent.hasPayload || b.ParentHash == parent.blockHash {
 		return Full
@@ -523,7 +523,7 @@ func (s *Store) AddBlock(root types.Root, b *Block, post *PostState) error {
 // pullUp takes the checkpoints a block would justify and finalize if its epoch ended with it: at
 // once for a block of an earlier epoch, and for others when the epoch ends.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fork-choice.md#compute_pulled_up_tip
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/fork-choice.md#compute_pulled_up_tip
 func (s *Store) pullUp(slot types.Slot, post *PostState) error {
 	justified, finalized := post.UnrealizedJustified, post.UnrealizedFinalized
 	if justified.Epoch > s.unrealizedJustified.Epoch {
@@ -540,7 +540,7 @@ func (s *Store) pullUp(slot types.Slot, post *PostState) error {
 
 // dueMs returns a deadline given in basis points of a slot, in milliseconds from the slot's start.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fork-choice.md#get_slot_component_duration_ms
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/fork-choice.md#get_slot_component_duration_ms
 func (s *Store) dueMs(basisPoints uint64) uint64 {
 	const all = 10_000
 	return (basisPoints*s.config.SlotDurationMs + all/2) / all
@@ -556,7 +556,7 @@ func (s *Store) AttestationDueMs(slot types.Slot) uint64 {
 
 func (s *Store) timeIntoSlotMs() uint64 { return s.timeMs - s.slotStartMs(s.CurrentSlot()) }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-record_block_timeliness
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/fork-choice.md#modified-record_block_timeliness
 func (s *Store) blockTimeliness(slot types.Slot) (attestation, ptc bool) {
 	into, current := s.timeIntoSlotMs(), s.CurrentSlot() == slot
 	if s.beforeGloas(slot) {
@@ -568,7 +568,7 @@ func (s *Store) blockTimeliness(slot types.Slot) (attestation, ptc bool) {
 		current && into < s.dueMs(s.config.PayloadAttestationDueBPS)
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-update_proposer_boost_root
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/fork-choice.md#modified-update_proposer_boost_root
 func (s *Store) updateProposerBoost(head, index int) {
 	if s.proposerBoost != (types.Root{}) || !s.blocks[index].attestTimely {
 		return
@@ -585,7 +585,7 @@ func (s *Store) updateProposerBoost(head, index int) {
 // OnPayload records that the block's payload is verified and its data available. A payload that is
 // not validated is one the execution client could not judge yet.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#new-on_execution_payload_envelope
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/fork-choice.md#new-on_execution_payload_envelope
 func (s *Store) OnPayload(root types.Root, validated bool) error {
 	i, ok := s.indices[root]
 	if !ok {
@@ -649,7 +649,7 @@ func (s *Store) validate(hash types.Hash32) {
 
 // ValidatePayload records that the execution client has judged an imported payload valid.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/optimistic-sync.md#how-to-optimistically-import-payloads
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/optimistic-sync.md#how-to-optimistically-import-payloads
 func (s *Store) ValidatePayload(hash types.Hash32) {
 	if s.payloads[hash] == optimistic {
 		s.validate(hash)
@@ -672,7 +672,7 @@ func (s *Store) OnInvalidPayload(root types.Root, latestValid types.Hash32) erro
 // Whatever builds on an invalid payload can no longer become the head. It returns an error if the
 // client judged one of those payloads valid before, which then stays so.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/optimistic-sync.md#how-to-apply-latestvalidhash-when-payload-status-is-invalid
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/optimistic-sync.md#how-to-apply-latestvalidhash-when-payload-status-is-invalid
 func (s *Store) InvalidatePayload(hash types.Hash32, latestValid *types.Hash32) error {
 	bad := []types.Hash32{hash}
 	if latestValid != nil {
@@ -737,7 +737,7 @@ func (s *Store) invalidate(bad []types.Hash32) error {
 // Optimistic reports whether the node rests on a payload that the execution client has not judged
 // valid. If invalid payloads leave no node that could become the head, this holds for the head.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/optimistic-sync.md#modified-is_optimistic
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/optimistic-sync.md#modified-is_optimistic
 func (s *Store) Optimistic(n Node) bool {
 	i, ok := s.indices[n.Root]
 	if !ok {
@@ -858,7 +858,7 @@ func (s *Store) CheckAttestation(data *izar.AttestationData, fromBlock bool) err
 // OnAttestation counts the votes of an attestation that CheckAttestation accepted and whose
 // signatures are verified. In Fulu a validator's first vote of an epoch counts, and later its last one.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-update_latest_messages
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/fork-choice.md#modified-update_latest_messages
 func (s *Store) OnAttestation(data *izar.AttestationData, attesters []types.ValidatorIndex) error {
 	i, ok := s.indices[data.BeaconBlockRoot]
 	if !ok {
@@ -933,7 +933,7 @@ func (s *Store) attestationScores(voters []Voter) weights {
 // supportedStatus returns which of its block's nodes a vote is for. A vote of the block's own slot
 // came before the payload could be judged.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-get_supported_node
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/fork-choice.md#modified-get_supported_node
 func (s *Store) supportedStatus(m *message) PayloadStatus {
 	switch {
 	case s.blocks[m.block].slot >= m.slot:
@@ -947,7 +947,7 @@ func (s *Store) supportedStatus(m *message) PayloadStatus {
 
 // addProposerBoost adds the proposer's score to the boosted block and every node it builds on.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-get_weight
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/fork-choice.md#modified-get_weight
 func (s *Store) addProposerBoost(w weights) {
 	i, ok := s.indices[s.proposerBoost]
 	if !ok || s.dead(i) || !s.shouldApplyProposerBoost(w, i) {
@@ -966,7 +966,7 @@ func (s *Store) addProposerBoost(w weights) {
 	}
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#new-should_apply_proposer_boost
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/fork-choice.md#new-should_apply_proposer_boost
 func (s *Store) shouldApplyProposerBoost(w weights, boosted int) bool {
 	b := &s.blocks[boosted]
 	if b.parent < 0 || b.hasPayload {
@@ -1028,7 +1028,7 @@ func findVoter(voters []Voter, index types.ValidatorIndex) (Voter, bool) {
 // viable returns, by index and status, the nodes that lead to a leaf whose checkpoints agree with
 // the store's.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fork-choice.md#filter_node_tree
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/fork-choice.md#filter_node_tree
 func (s *Store) viable() [][3]bool {
 	v := make([][3]bool, len(s.blocks))
 	hasChild := make([][2]bool, len(s.blocks))
@@ -1070,7 +1070,7 @@ func (s *Store) onFinalized() []bool {
 
 // currentVotingSource reports whether the block's votes have a source recent enough to count.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fork-choice.md#filter_node_tree
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/fork-choice.md#filter_node_tree
 func (s *Store) currentVotingSource(i int) bool {
 	source, epoch := s.votingSource(i), s.currentEpoch()
 	return s.justified.Epoch == 0 || source.Epoch == s.justified.Epoch || source.Epoch+2 >= epoch
@@ -1078,7 +1078,7 @@ func (s *Store) currentVotingSource(i int) bool {
 
 // votingSource returns what votes for block i have as their source.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fork-choice.md#get_voting_source
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/fork-choice.md#get_voting_source
 func (s *Store) votingSource(i int) izar.Checkpoint {
 	if b := &s.blocks[i]; s.currentEpoch() <= transition.ComputeEpochAtSlot(s.config, b.slot) {
 		return b.justified
@@ -1088,7 +1088,7 @@ func (s *Store) votingSource(i int) izar.Checkpoint {
 
 // Head returns the head of the chain.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-get_head
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/fork-choice.md#modified-get_head
 func (s *Store) Head() Node {
 	if s.head == nil {
 		head := s.computeHead()
@@ -1143,7 +1143,7 @@ func (s *Store) heavier(w weights, a, b int) bool {
 
 // payloadStatus chooses between a block's empty and full nodes, at least one of which is viable.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#new-get_payload_status_tiebreaker
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/fork-choice.md#new-get_payload_status_tiebreaker
 func (s *Store) payloadStatus(w weights, viable [3]bool, i int) PayloadStatus {
 	switch {
 	case !viable[Full]:
@@ -1187,7 +1187,7 @@ func (s *Store) hasMargin(votes []PayloadVote) bool {
 
 // majority reports whether more than half of the committee, silent members included, voted so.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#new-payload_timeliness
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/fork-choice.md#new-payload_timeliness
 func majority(votes []PayloadVote, vote PayloadVote) bool {
 	return count(votes, vote) > len(votes)/2
 }
@@ -1204,7 +1204,7 @@ func count(votes []PayloadVote, vote PayloadVote) int {
 
 // ShouldBuildOnFull reports whether a proposer of slot builds on the payload of the head.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#new-should_build_on_full
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/fork-choice.md#new-should_build_on_full
 func (s *Store) ShouldBuildOnFull(head Node, slot types.Slot) bool {
 	i, ok := s.indices[head.Root]
 	if !ok || head.Status != Full {
@@ -1217,7 +1217,7 @@ func (s *Store) ShouldBuildOnFull(head Node, slot types.Slot) bool {
 // ProposerHead returns the node a proposer of slot builds on: the head, or its parent when the head
 // came late and drew few votes.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-get_proposer_head
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/fork-choice.md#modified-get_proposer_head
 func (s *Store) ProposerHead(head Node, slot types.Slot) Node {
 	i, ok := s.indices[head.Root]
 	if !ok || s.blocks[i].parent < 0 || s.proposerBoost == head.Root {
@@ -1244,7 +1244,7 @@ func (s *Store) ProposerHead(head Node, slot types.Slot) Node {
 	return head
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fork-choice.md#is_proposer_equivocation
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/fork-choice.md#is_proposer_equivocation
 func (s *Store) isProposerEquivocation(i int) bool {
 	for j := range s.blocks {
 		if j != i && s.blocks[j].slot == s.blocks[i].slot && s.blocks[j].proposer == s.blocks[i].proposer {
@@ -1316,7 +1316,7 @@ type TreeNode struct {
 // Tree returns every node, each after the one it builds on: a block's pending node, its empty one unless its payload is in
 // it, and its full one once its payload is here.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-get_node_children
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/fork-choice.md#modified-get_node_children
 func (s *Store) Tree() []TreeNode {
 	w := s.attestationScores(s.voters)
 	s.addProposerBoost(w)

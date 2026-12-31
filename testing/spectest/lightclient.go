@@ -20,6 +20,7 @@ import (
 	"github.com/geanlabs/gean/internal/types"
 	"github.com/geanlabs/gean/internal/types/fulu"
 	"github.com/geanlabs/gean/internal/types/gloas"
+	"github.com/geanlabs/gean/internal/types/heze"
 	"github.com/geanlabs/gean/internal/types/izar"
 	"github.com/geanlabs/gean/internal/types/versioned"
 )
@@ -216,17 +217,24 @@ func lightClientData(t *testing.T, c Case) {
 	var genesis *versioned.Block
 	var stateRoot *[32]byte
 	bits, initial := make([]byte, config.SyncCommitteeSize/8), filepath.Join(c.Dir, "initial_state.ssz_snappy")
-	if caseFork(t, c) == types.Fulu {
+	switch caseFork(t, c) {
+	case types.Fulu:
 		s = &versioned.State{Fulu: readState[fulu.BeaconState](t, config, initial)}
 		genesis = &versioned.Block{Fulu: new(fulu.SignedBeaconBlock)}
 		genesis.Fulu.Message.Body.SyncAggregate.SyncCommitteeBits = bits
 		stateRoot = (*[32]byte)(&genesis.Fulu.Message.StateRoot)
-	} else {
+	case types.Gloas:
 		s = &versioned.State{Gloas: readState[gloas.BeaconState](t, config, initial)}
 		genesis = &versioned.Block{Gloas: new(gloas.SignedBeaconBlock)}
 		genesis.Gloas.Message.Body.SignedExecutionPayloadBid.Message = s.Gloas.LatestExecutionPayloadBid
 		genesis.Gloas.Message.Body.SyncAggregate.SyncCommitteeBits = bits
 		stateRoot = (*[32]byte)(&genesis.Gloas.Message.StateRoot)
+	default:
+		s = &versioned.State{Heze: readState[heze.BeaconState](t, config, initial)}
+		genesis = &versioned.Block{Heze: new(heze.SignedBeaconBlock)}
+		genesis.Heze.Message.Body.SignedExecutionPayloadBid.Message = s.Heze.LatestExecutionPayloadBid
+		genesis.Heze.Message.Body.SyncAggregate.SyncCommitteeBits = bits
+		stateRoot = (*[32]byte)(&genesis.Heze.Message.StateRoot)
 	}
 	first, err := k.rules.Root(s)
 	if err != nil {

@@ -23,7 +23,7 @@ type EnvelopeState struct {
 // execution engine. The caller finds the state by the envelope's block root, so this does not hash the state to compare
 // the two.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#new-verify_execution_payload_envelope
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/fork-choice.md#new-verify_execution_payload_envelope
 func CheckEnvelope(c *types.Config, envelope *izar.ExecutionPayloadEnvelope, requestsRoot types.Root, s EnvelopeState) error {
 	if err := CheckEnvelopeMatchesBlock(envelope, requestsRoot, s.Slot, s.ParentRoot, s.ParentHash, s.Bid); err != nil {
 		return err
@@ -40,7 +40,7 @@ func CheckEnvelope(c *types.Config, envelope *izar.ExecutionPayloadEnvelope, req
 // CheckEnvelopeMatchesBlock checks an envelope against what its block commits to. The caller finds the
 // block by the envelope's root. The root of the requests differs between Gloas and the later forks.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#new-execution_payload_envelope_matches_block
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/fork-choice.md#new-execution_payload_envelope_matches_block
 func CheckEnvelopeMatchesBlock(envelope *izar.ExecutionPayloadEnvelope, requestsRoot types.Root, slot types.Slot,
 	parentRoot types.Root, parentHash types.Hash32, bid *izar.ExecutionPayloadBid) error {
 	payload := &envelope.Payload

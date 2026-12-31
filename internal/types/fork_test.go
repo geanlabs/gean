@@ -49,7 +49,7 @@ func testConfig(t *testing.T, values map[string]string) *Config {
 }
 
 // The consensus-specs vectors for compute_fork_digest, with Fulu from genesis.
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/tests/core/pyspec/eth_consensus_specs/test/fulu/validator/test_compute_fork_digest.py
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/tests/core/pyspec/eth_consensus_specs/test/fulu/validator/test_compute_fork_digest.py
 func TestComputeForkDigest(t *testing.T) {
 	const schedule = `[{EPOCH: 9, MAX_BLOBS_PER_BLOCK: 9}, {EPOCH: 100, MAX_BLOBS_PER_BLOCK: 100},
   {EPOCH: 150, MAX_BLOBS_PER_BLOCK: 175}, {EPOCH: 200, MAX_BLOBS_PER_BLOCK: 200},

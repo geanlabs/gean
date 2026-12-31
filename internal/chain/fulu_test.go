@@ -271,7 +271,7 @@ func TestFuluVotesCount(t *testing.T) {
 			t.Errorf("votes of %v, want %v", got, voters)
 		}
 		n.Receive("", slashing)
-		if got := n.blsPool.Operations(2); len(got.AttesterSlashings) != 1 {
+		if got := n.blsPool.Operations(2, func(*izar.AttestationData) bool { return true }); len(got.AttesterSlashings) != 1 {
 			t.Errorf("%d slashings for a block", len(got.AttesterSlashings))
 		}
 	}); err != nil {

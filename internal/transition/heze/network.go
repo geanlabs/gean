@@ -45,14 +45,14 @@ func selects(proof types.BLSSignature, modulo uint64) bool {
 
 // IsAggregator reports whether the proof selects a member of a committee of size to aggregate.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/validator.md#aggregation-selection
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/validator.md#aggregation-selection
 func IsAggregator(size uint64, proof types.BLSSignature) bool {
 	return selects(proof, size/targetAggregatorsPerCommittee)
 }
 
 // IsSyncCommitteeAggregator reports whether the proof selects a member of a part of the sync committee to aggregate.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/validator.md#aggregation-selection
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/altair/validator.md#aggregation-selection
 func IsSyncCommitteeAggregator(c *types.Config, proof types.BLSSignature) bool {
 	return selects(proof, c.SyncCommitteeSize/SyncCommitteeSubnetCount/targetAggregatorsPerSyncSubcommittee)
 }
@@ -60,7 +60,7 @@ func IsSyncCommitteeAggregator(c *types.Config, proof types.BLSSignature) bool {
 // VerifyAggregator verifies the signatures of an aggregator that the state has: of the proof that it was selected, and
 // of what it sends, which is object in the containers of its fork. The aggregate's own is left.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#modified-beacon_aggregate_and_proof
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/p2p-interface.md#modified-beacon_aggregate_and_proof
 func VerifyAggregator(c *types.Config, s *heze.BeaconState, signed *heze.SignedAggregateAndProof, object any, verify SignatureVerifier) error {
 	message := &signed.Message
 	key, data, p := s.Validators[message.AggregatorIndex].Pubkey, &message.Aggregate.Data, reader(c, s, verify)
@@ -72,7 +72,7 @@ func VerifyAggregator(c *types.Config, s *heze.BeaconState, signed *heze.SignedA
 
 // SyncSubcommittee returns the keys of a part of the committee that signs for slot, which is the one of the slot after.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/p2p-interface.md#new-get_sync_subcommittee_pubkeys
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/altair/p2p-interface.md#new-get_sync_subcommittee_pubkeys
 func SyncSubcommittee(c *types.Config, s *heze.BeaconState, slot types.Slot, index uint64) []types.BLSPubkey {
 	committee := s.CurrentSyncCommittee.Pubkeys
 	if computeEpochAtSlot(c, slot+1)/types.Epoch(c.EpochsPerSyncCommitteePeriod) != getCurrentEpoch(c, s)/types.Epoch(c.EpochsPerSyncCommitteePeriod) {
@@ -84,7 +84,7 @@ func SyncSubcommittee(c *types.Config, s *heze.BeaconState, slot types.Slot, ind
 
 // VerifySyncCommitteeMessage verifies the signature of a validator that the state has.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/p2p-interface.md#new-sync_committee_subnet_id
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/altair/p2p-interface.md#new-sync_committee_subnet_id
 func VerifySyncCommitteeMessage(c *types.Config, s *heze.BeaconState, message *heze.SyncCommitteeMessage, verify SignatureVerifier) error {
 	domain := domainAt(c, s, domainSyncCommittee, computeEpochAtSlot(c, message.Slot))
 	return verify([]types.BLSPubkey{s.Validators[message.ValidatorIndex].Pubkey}, signingRoot(message.BeaconBlockRoot, domain), message.Signature)
@@ -92,7 +92,7 @@ func VerifySyncCommitteeMessage(c *types.Config, s *heze.BeaconState, message *h
 
 // VerifyContributionAndProof verifies the signatures of an aggregator that the state has, and that of its contribution.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/p2p-interface.md#new-sync_committee_contribution_and_proof
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/altair/p2p-interface.md#new-sync_committee_contribution_and_proof
 func VerifyContributionAndProof(c *types.Config, s *heze.BeaconState, signed *heze.SignedContributionAndProof, verify SignatureVerifier) error {
 	message := &signed.Message
 	contribution, epoch := &message.Contribution, computeEpochAtSlot(c, message.Contribution.Slot)
@@ -115,7 +115,7 @@ func VerifyContributionAndProof(c *types.Config, s *heze.BeaconState, signed *he
 
 // VerifyProposerPreferencesSignature verifies the signature of the preferences of a validator that the state has.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#new-proposer_preferences
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/p2p-interface.md#new-proposer_preferences
 func VerifyProposerPreferencesSignature(c *types.Config, s *heze.BeaconState, signed *heze.SignedProposerPreferences, verify SignatureVerifier) error {
 	domain := domainAt(c, s, domainProposerPreferences, computeEpochAtSlot(c, signed.Message.ProposalSlot))
 	return reader(c, s, verify).verifyOne(s.Validators[signed.Message.ValidatorIndex].Pubkey, &signed.Message, domain, signed.Signature)

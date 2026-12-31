@@ -48,14 +48,16 @@ func (p *Pool) AddAttesterSlashing(slashing *izar.AttesterSlashing) {
 	p.attester = p.attester[max(0, len(p.attester)-maxSlashings):]
 }
 
-// Operations returns all there is. The caller may keep it.
-func (p *Pool) Operations() *transition.Operations {
+// Operations returns all there is, of the votes those whose data fits. The caller may keep it.
+func (p *Pool) Operations(fits func(*izar.AttestationData) bool) *transition.Operations {
 	operations := &transition.Operations{
 		ProposerSlashings: slices.Clone(p.proposer), AttesterSlashings: slices.Clone(p.attester),
 		Attestations: map[izar.AttestationData][]*izar.SingleAttestation{},
 	}
 	for data, votes := range p.attestations {
-		operations.Attestations[data] = slices.Collect(maps.Values(votes))
+		if fits(&data) {
+			operations.Attestations[data] = slices.Collect(maps.Values(votes))
+		}
 	}
 	return operations
 }

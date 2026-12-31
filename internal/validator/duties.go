@@ -277,7 +277,7 @@ type signedPreference struct {
 // sendPreferences tells builders what the coming proposers want of payloads. Each message is signed once,
 // and sent to each node until that takes it.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/validator.md#broadcasting-signedproposerpreferences
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/validator.md#broadcasting-signedproposerpreferences
 func (c *client) sendPreferences(ctx context.Context, slot types.Slot) error {
 	epoch := c.epoch(slot)
 	due := map[preference]*signedPreference{}

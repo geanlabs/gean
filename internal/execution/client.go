@@ -246,7 +246,7 @@ type ForkchoiceState struct {
 
 // PayloadAttributes describes a payload to build on the head.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-payloadattributes
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/fork-choice.md#modified-payloadattributes
 type PayloadAttributes struct {
 	Timestamp             uint64
 	PrevRandao            [32]byte
@@ -490,7 +490,7 @@ const cellsPerBlob = 128
 
 // VersionedHash returns the hash by which the execution chain names a blob commitment.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/deneb/beacon-chain.md#kzg_commitment_to_versioned_hash
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/deneb/beacon-chain.md#kzg_commitment_to_versioned_hash
 func VersionedHash(commitment types.KZGCommitment) types.VersionedHash {
 	const versionedHashVersionKZG = 0x01
 	h := sha256.Sum256(commitment[:])

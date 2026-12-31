@@ -124,6 +124,49 @@ func TestProduceTakesVotes(t *testing.T) {
 	}
 }
 
+// Votes of a branch with other committees come from gossip too, but no block on the head can have them.
+func TestVotesOfAnotherBranchWait(t *testing.T) {
+	blocks := testchain.New(t)
+	perEpoch := types.Slot(blocks.Config.SlotsPerEpoch)
+	last := 4 * perEpoch
+	n := newNode(t, blocks, last)
+	extend := func(parent *testchain.Block, from, to types.Slot, graffiti byte) *testchain.Block {
+		for slot := from; slot <= to; slot++ {
+			parent = blocks.Build(parent, slot, testchain.Options{Empty: true, NoVotes: true, Graffiti: graffiti})
+			if err := n.ImportBlock(t.Context(), &versioned.Block{Izar: parent.Signed}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return parent
+	}
+	trunk := extend(blocks.Genesis, 1, perEpoch, 0)
+	// The second branch leaves out a slot, so that it has other randomness from there on.
+	tips := []*testchain.Block{extend(trunk, perEpoch+1, last, 1), extend(trunk, perEpoch+2, last, 2)}
+	for _, tip := range tips {
+		for _, vote := range blocks.SingleVotes(tip, last) {
+			if err := n.gossip(vote); err != nil && !errors.Is(err, validate.ErrSeen) {
+				t.Fatal(err)
+			}
+		}
+	}
+	head := n.Status().HeadRoot
+	_, operations, err := n.Pool(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(operations.Attestations) != 1 {
+		t.Errorf("votes for %d blocks, want those for the head only", len(operations.Attestations))
+	}
+	for data := range operations.Attestations {
+		if data.BeaconBlockRoot != head {
+			t.Errorf("votes for %x, want those for the head %x", data.BeaconBlockRoot, head)
+		}
+	}
+	if count := len(n.pool.Operations(func(*izar.AttestationData) bool { return true }).Attestations); count != 2 {
+		t.Errorf("votes for %d blocks are kept, want both branches'", count)
+	}
+}
+
 // A vote may not count in the block's state though it did when it came, as its attester may have another key there.
 func TestProduceWithoutBadVotes(t *testing.T) {
 	blocks := testchain.New(t)

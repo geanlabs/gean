@@ -14,7 +14,7 @@ import (
 // ProcessSlots advances the state to slot, running epoch processing at each epoch's last slot. An error leaves the state
 // partly changed. The caller must not go beyond Heze's first slot.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#beacon-chain-state-transition-function
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#beacon-chain-state-transition-function
 func ProcessSlots(c *types.Config, h *state.GloasHasher, cache *heze.CommitteeCache, s *gloas.BeaconState, slot types.Slot) error {
 	if s.Slot >= slot {
 		return fmt.Errorf("state at slot %d cannot advance to slot %d", s.Slot, slot)
@@ -28,7 +28,7 @@ func ProcessSlots(c *types.Config, h *state.GloasHasher, cache *heze.CommitteeCa
 			ProcessEth1DataReset(c, s.Slot, &s.Eth1DataVotes)
 		}
 		shared := s.Heze()
-		if err := heze.ProcessSlot(c, cache, shared, root, heze.ProcessPendingDepositsOfGloas); err != nil {
+		if err := heze.ProcessSlot(c, cache, shared, root); err != nil {
 			return err
 		}
 		s.SetHeze(shared)
@@ -38,7 +38,7 @@ func ProcessSlots(c *types.Config, h *state.GloasHasher, cache *heze.CommitteeCa
 
 // ProcessEth1DataReset starts a new voting period with the epoch after slot's. No other rule of an epoch reads the votes.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#eth1-data-votes-updates
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#eth1-data-votes-updates
 func ProcessEth1DataReset(c *types.Config, slot types.Slot, votes *[]gloas.Eth1Data) {
 	if (uint64(slot)/c.SlotsPerEpoch+1)%c.EpochsPerEth1VotingPeriod == 0 {
 		*votes = nil
@@ -48,7 +48,7 @@ func ProcessEth1DataReset(c *types.Config, slot types.Slot, votes *[]gloas.Eth1D
 // ApplyBlock applies a block to its parent's post state advanced to the block's slot, and checks the block's signature and
 // state root. An error leaves the state partly changed.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#beacon-chain-state-transition-function
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#beacon-chain-state-transition-function
 func ApplyBlock(c *types.Config, h *state.GloasHasher, cache *heze.CommitteeCache, s *gloas.BeaconState,
 	signed *gloas.SignedBeaconBlock, verify heze.SignatureVerifier) error {
 	block := &signed.Message
@@ -108,7 +108,7 @@ func Seal(c *types.Config, h *state.GloasHasher, cache *heze.CommitteeCache, s *
 // ProcessEth1Data runs after the rest of the block, as nothing else in a block reads what it changes: a state's Eth1 data
 // and the votes for it.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#eth1-data
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#eth1-data
 func ProcessEth1Data(c *types.Config, data *gloas.Eth1Data, votes *[]gloas.Eth1Data, vote gloas.Eth1Data) {
 	*votes = append(*votes, vote)
 	count := uint64(0)

@@ -36,7 +36,7 @@ type (
 
 // covers reports whether one of the aggregates seen has all the voters of another.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/p2p-interface.md#is_non_strict_superset
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/p2p-interface.md#is_non_strict_superset
 func (seen seenBits) covers(voters []byte) bool {
 	return slices.ContainsFunc(seen, func(prior []byte) bool {
 		if len(prior) != len(voters) {
@@ -65,7 +65,7 @@ func markAggregate[A, V comparable](aggregators map[A]bool, by A, aggregates map
 
 // AggregateAndProof checks a message of the beacon_aggregate_and_proof topic.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#modified-beacon_aggregate_and_proof
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/p2p-interface.md#modified-beacon_aggregate_and_proof
 func (c *Checker) AggregateAndProof(signed *hezetypes.SignedAggregateAndProof, nowMs uint64) (*Pending, error) {
 	return c.aggregateAndProof(signed, &signed.Message, nowMs)
 }
@@ -107,7 +107,7 @@ func (c *Checker) aggregateAndProof(signed *hezetypes.SignedAggregateAndProof, m
 	if !heze.IsAggregator(uint64(len(committees[index])), signed.Message.SelectionProof) {
 		return nil, reject("validator %d is not selected to aggregate", aggregator)
 	}
-	if err := c.checkVotedBlock(data); err != nil {
+	if err := c.checkAttestedPayload(data); err != nil {
 		return nil, err
 	}
 	return &Pending{
@@ -126,7 +126,7 @@ func (c *Checker) aggregateAndProof(signed *hezetypes.SignedAggregateAndProof, m
 
 // VoluntaryExit checks a message of the voluntary_exit topic.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/p2p-interface.md#modified-voluntary_exit
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/electra/p2p-interface.md#modified-voluntary_exit
 func (c *Checker) VoluntaryExit(signed *hezetypes.SignedVoluntaryExit, nowMs uint64) (*Pending, error) {
 	index, epoch := signed.Message.ValidatorIndex, signed.Message.Epoch
 	if c.exits[index] {
@@ -165,7 +165,7 @@ func (c *Checker) VoluntaryExit(signed *hezetypes.SignedVoluntaryExit, nowMs uin
 
 // BLSToExecutionChange checks a message of the bls_to_execution_change topic.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/capella/p2p-interface.md#new-bls_to_execution_change
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/capella/p2p-interface.md#new-bls_to_execution_change
 func (c *Checker) BLSToExecutionChange(signed *hezetypes.SignedBLSToExecutionChange) (*Pending, error) {
 	index := signed.Message.ValidatorIndex
 	if c.credentialChanges[index] {
@@ -199,7 +199,7 @@ func (c *Checker) syncState(slot types.Slot, nowMs uint64) (*hezetypes.BeaconSta
 
 // SyncCommitteeMessage checks a message of a sync_committee topic.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/p2p-interface.md#new-sync_committee_subnet_id
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/altair/p2p-interface.md#new-sync_committee_subnet_id
 func (c *Checker) SyncCommitteeMessage(message *hezetypes.SyncCommitteeMessage, subnet, nowMs uint64) (*Pending, error) {
 	index := message.ValidatorIndex
 	key := syncVote{message.Slot, index, subnet}
@@ -224,7 +224,7 @@ func (c *Checker) SyncCommitteeMessage(message *hezetypes.SyncCommitteeMessage, 
 
 // syncSubnets returns the subnets of the parts of the sync committee that a message's validator is in.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/validator.md#broadcast-sync-committee-message
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/altair/validator.md#broadcast-sync-committee-message
 func (c *Checker) syncSubnets(message *hezetypes.SyncCommitteeMessage, nowMs uint64) ([]uint64, error) {
 	s, err := c.syncState(message.Slot, nowMs)
 	if err != nil {
@@ -248,7 +248,7 @@ func (c *Checker) syncSubnets(message *hezetypes.SyncCommitteeMessage, nowMs uin
 
 // ContributionAndProof checks a message of the sync_committee_contribution_and_proof topic.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/p2p-interface.md#new-sync_committee_contribution_and_proof
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/altair/p2p-interface.md#new-sync_committee_contribution_and_proof
 func (c *Checker) ContributionAndProof(signed *hezetypes.SignedContributionAndProof, nowMs uint64) (*Pending, error) {
 	aggregator, contribution := signed.Message.AggregatorIndex, &signed.Message.Contribution
 	part := contribution.SubcommitteeIndex

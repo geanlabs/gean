@@ -18,7 +18,7 @@ const NumberOfColumns = 128
 // CustodyGroups returns the groups, in ascending order, that the node with this discovery ID holds
 // when it advertises count of them.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/das-core.md#get_custody_groups
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/fulu/das-core.md#get_custody_groups
 func CustodyGroups(c *types.Config, nodeID [32]byte, count uint64) ([]uint64, error) {
 	if count > c.NumberOfCustodyGroups {
 		return nil, fmt.Errorf("%d custody groups of %d", count, c.NumberOfCustodyGroups)
@@ -50,7 +50,7 @@ func CustodyGroups(c *types.Config, nodeID [32]byte, count uint64) ([]uint64, er
 
 // ColumnsForCustodyGroup returns the columns of a group.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/das-core.md#compute_columns_for_custody_group
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/fulu/das-core.md#compute_columns_for_custody_group
 func ColumnsForCustodyGroup(c *types.Config, group uint64) ([]types.ColumnIndex, error) {
 	if group >= c.NumberOfCustodyGroups {
 		return nil, fmt.Errorf("custody group %d of %d", group, c.NumberOfCustodyGroups)
@@ -65,7 +65,7 @@ func ColumnsForCustodyGroup(c *types.Config, group uint64) ([]types.ColumnIndex,
 // SampledColumns returns the columns, in ascending order, that a node must have before it takes a
 // block's data as available.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/das-core.md#custody-sampling
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/fulu/das-core.md#custody-sampling
 func SampledColumns(c *types.Config, nodeID [32]byte, custodyGroupCount uint64) ([]types.ColumnIndex, error) {
 	groups, err := CustodyGroups(c, nodeID, max(c.SamplesPerSlot, custodyGroupCount))
 	if err != nil {
@@ -86,7 +86,7 @@ func SampledColumns(c *types.Config, nodeID [32]byte, custodyGroupCount uint64) 
 // ValidatorsCustodyRequirement returns how many groups a node must hold for the validators attached
 // to it. The state is the latest finalized one.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/validator.md#validator-custody
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/fulu/validator.md#validator-custody
 func ValidatorsCustodyRequirement(c *types.Config, s *versioned.State, indices []types.ValidatorIndex) uint64 {
 	total := types.Gwei(0)
 	for _, index := range indices {
@@ -97,7 +97,7 @@ func ValidatorsCustodyRequirement(c *types.Config, s *versioned.State, indices [
 
 // SubnetForColumn returns the gossip subnet a column is sent on.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/p2p-interface.md#new-compute_subnet_for_data_column_sidecar
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/fulu/p2p-interface.md#new-compute_subnet_for_data_column_sidecar
 func SubnetForColumn(c *types.Config, column types.ColumnIndex) uint64 {
 	return uint64(column) % c.DataColumnSidecarSubnetCount
 }

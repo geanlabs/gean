@@ -42,7 +42,7 @@ func (t *Tracker) Add(sidecar *izar.DataColumnSidecar) bool {
 // Missing returns which of the sampled columns a block with blobs still lacks. Its data is available
 // once there are none.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-is_data_available
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/fork-choice.md#modified-is_data_available
 func (t *Tracker) Missing(block types.Root, sampled []types.ColumnIndex) []types.ColumnIndex {
 	b := t.blocks[block]
 	if b == nil {

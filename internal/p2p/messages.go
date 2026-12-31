@@ -10,7 +10,7 @@ import (
 
 // Status is where a node is on the chain.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/p2p-interface.md#status-v2
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/fulu/p2p-interface.md#status-v2
 type Status struct {
 	ForkDigest            types.ForkDigest
 	FinalizedRoot         types.Root
@@ -31,7 +31,7 @@ type MetaData struct {
 
 // metaDataV3 is MetaData as it was before Izar.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/p2p-interface.md#metadata
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/fulu/p2p-interface.md#metadata
 type metaDataV3 struct {
 	SeqNumber         uint64
 	Attnets           [8]byte `ssz-type:"bitvector" ssz-bitsize:"64"`
@@ -41,7 +41,7 @@ type metaDataV3 struct {
 
 // GoodbyeReason is why a node disconnects.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/p2p-interface.md#goodbye-v1
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/p2p-interface.md#goodbye-v1
 type GoodbyeReason uint64
 
 const (

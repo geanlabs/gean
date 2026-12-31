@@ -16,11 +16,20 @@ import (
 	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
-// Pool returns the operations that wait for a block, those from before Izar and those from then on. The payload votes
+// fits reports of votes whether they are of the committees that a block's chain has. Another chain's committees may have the
+// voters in other places, which would make the bits of an aggregate those of validators that did not vote.
+func (c *Chain) fits(block types.Root) func(*izar.AttestationData) bool {
+	return func(data *izar.AttestationData) bool {
+		return c.Importer.SameCommittees(block, data.BeaconBlockRoot, data.Target.Epoch)
+	}
+}
+
+// Pool returns the operations that wait for a block on the head, those from before Izar and those from then on. The payload votes
 // are of all slots.
 func (c *Chain) Pool(ctx context.Context) (bls *heze.Operations, pq *transition.Operations, err error) {
 	err = c.Do(ctx, func(*validate.Checker) {
-		bls, pq = c.blsPool.Operations(0), c.pool.Operations()
+		fits := c.fits(c.Importer.ForkChoice().Head().Root)
+		bls, pq = c.blsPool.Operations(0, fits), c.pool.Operations(fits)
 		bls.PayloadVotes = c.blsPool.PayloadVotes()
 	})
 	return bls, pq, err

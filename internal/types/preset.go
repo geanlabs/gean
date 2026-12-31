@@ -13,7 +13,7 @@ import (
 )
 
 // presets holds the preset files of the forks Izar builds on, as make presets copies them from the
-// pinned consensus-specs commit.
+// pinned consensus-specs commits.
 //
 //go:embed presets
 var presets embed.FS

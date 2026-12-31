@@ -11,7 +11,7 @@ const BlobKZGCommitmentsGindex = 27
 
 // DataColumnSidecar has what proves that a column is of a block, as it can come before that.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/das-core.md#datacolumnsidecar
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/fulu/das-core.md#datacolumnsidecar
 type DataColumnSidecar struct {
 	Index                        types.ColumnIndex
 	Column                       []izar.Cell           `ssz-max:"4096" dynssz-max:"MAX_BLOB_COMMITMENTS_PER_BLOCK"`

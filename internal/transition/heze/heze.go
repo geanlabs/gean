@@ -38,37 +38,37 @@ var (
 	domainBuilderDeposit       = [4]byte{0x0e, 0x00, 0x00, 0x00}
 )
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#compute_epoch_at_slot
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#compute_epoch_at_slot
 func computeEpochAtSlot(c *types.Config, slot types.Slot) types.Epoch {
 	return types.Epoch(uint64(slot) / c.SlotsPerEpoch)
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#compute_start_slot_at_epoch
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#compute_start_slot_at_epoch
 func computeStartSlotAtEpoch(c *types.Config, epoch types.Epoch) types.Slot {
 	return types.Slot(uint64(epoch) * c.SlotsPerEpoch)
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#compute_activation_exit_epoch
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#compute_activation_exit_epoch
 func computeActivationExitEpoch(c *types.Config, epoch types.Epoch) types.Epoch {
 	return epoch + 1 + types.Epoch(c.MaxSeedLookahead)
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#get_current_epoch
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#get_current_epoch
 func getCurrentEpoch(c *types.Config, s *heze.BeaconState) types.Epoch {
 	return computeEpochAtSlot(c, s.Slot)
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#get_previous_epoch
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#get_previous_epoch
 func getPreviousEpoch(c *types.Config, s *heze.BeaconState) types.Epoch {
 	return max(getCurrentEpoch(c, s), 1) - 1
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#get_block_root
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#get_block_root
 func getBlockRoot(c *types.Config, s *heze.BeaconState, epoch types.Epoch) (types.Root, error) {
 	return getBlockRootAtSlot(c, s, computeStartSlotAtEpoch(c, epoch))
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#get_block_root_at_slot
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#get_block_root_at_slot
 func getBlockRootAtSlot(c *types.Config, s *heze.BeaconState, slot types.Slot) (types.Root, error) {
 	if slot >= s.Slot || uint64(s.Slot) > uint64(slot)+c.SlotsPerHistoricalRoot {
 		return types.Root{}, fmt.Errorf("no block root for slot %d at slot %d", slot, s.Slot)
@@ -76,12 +76,12 @@ func getBlockRootAtSlot(c *types.Config, s *heze.BeaconState, slot types.Slot) (
 	return s.BlockRoots[uint64(slot)%c.SlotsPerHistoricalRoot], nil
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#is_active_validator
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#is_active_validator
 func isActiveValidator(v *heze.Validator, epoch types.Epoch) bool {
 	return v.ActivationEpoch <= epoch && epoch < v.ExitEpoch
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#get_active_validator_indices
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#get_active_validator_indices
 func getActiveValidatorIndices(s *heze.BeaconState, epoch types.Epoch) []types.ValidatorIndex {
 	var mu sync.Mutex
 	parts := map[int][]types.ValidatorIndex{}
@@ -108,7 +108,7 @@ func getActiveValidatorIndices(s *heze.BeaconState, epoch types.Epoch) []types.V
 
 // getTotalBalance is get_total_balance of the validators that in reports.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#get_total_balance
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#get_total_balance
 func getTotalBalance(c *types.Config, s *heze.BeaconState, in func(int) bool) (types.Gwei, error) {
 	var mu sync.Mutex
 	var total types.Gwei
@@ -131,13 +131,13 @@ func getTotalBalance(c *types.Config, s *heze.BeaconState, in func(int) bool) (t
 	return max(c.EffectiveBalanceIncrement, total), failed
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#get_total_active_balance
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#get_total_active_balance
 func getTotalActiveBalance(c *types.Config, s *heze.BeaconState) (types.Gwei, error) {
 	epoch := getCurrentEpoch(c, s)
 	return getTotalBalance(c, s, func(i int) bool { return isActiveValidator(&s.Validators[i], epoch) })
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#increase_balance
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#increase_balance
 func increaseBalance(s *heze.BeaconState, index types.ValidatorIndex, delta types.Gwei) error {
 	balance, err := transition.CheckedAdd(s.Balances[index], delta, "validator balance")
 	if err == nil {
@@ -146,12 +146,12 @@ func increaseBalance(s *heze.BeaconState, index types.ValidatorIndex, delta type
 	return err
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#decrease_balance
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#decrease_balance
 func decreaseBalance(s *heze.BeaconState, index types.ValidatorIndex, delta types.Gwei) {
 	s.Balances[index] -= min(delta, s.Balances[index])
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#new-get_max_effective_balance
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/electra/beacon-chain.md#new-get_max_effective_balance
 func getMaxEffectiveBalance(c *types.Config, v *heze.Validator) types.Gwei {
 	if v.WithdrawalCredentials[0] == compoundingWithdrawalPrefix {
 		return c.MaxEffectiveBalanceElectra
@@ -171,7 +171,7 @@ type Committees struct {
 	perSlot  uint64                 // get_committee_count_per_slot
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#get_committee_count_per_slot
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#get_committee_count_per_slot
 func newCommittees(c *types.Config, active []types.ValidatorIndex, seed [32]byte) *Committees {
 	count, shuffled := uint64(len(active)), slices.Clone(active)
 	transition.NewShuffler(c, count, seed).Shuffle(shuffled)
@@ -243,7 +243,7 @@ func (cc *CommitteeCache) Get(c *types.Config, s *heze.BeaconState, epoch types.
 
 // get returns a committee, whose index has to be below perSlot.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#get_beacon_committee
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#get_beacon_committee
 func (cs *Committees) get(slot types.Slot, index uint64) []types.ValidatorIndex {
 	slots, active := cs.config.SlotsPerEpoch, uint64(len(cs.shuffled))
 	index += uint64(slot) % slots * cs.perSlot
@@ -252,7 +252,7 @@ func (cs *Committees) get(slot types.Slot, index uint64) []types.ValidatorIndex 
 
 // computePTC takes the committees of the slot's epoch.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-compute_ptc
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-compute_ptc
 func computePTC(c *types.Config, s *heze.BeaconState, cs *Committees, slot types.Slot) ([]types.ValidatorIndex, error) {
 	seed := transition.GetSeed(c, s.RandaoMixes, computeEpochAtSlot(c, slot), domainPTCAttester)
 	var indices []types.ValidatorIndex
@@ -265,7 +265,7 @@ func computePTC(c *types.Config, s *heze.BeaconState, cs *Committees, slot types
 
 // getBeaconProposerIndices leaves out slashed validators, but not in Fulu.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-get_beacon_proposer_indices
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#modified-get_beacon_proposer_indices
 func getBeaconProposerIndices(c *types.Config, s *heze.BeaconState, epoch types.Epoch) ([]types.ValidatorIndex, error) {
 	slashed := beforeGloas(c, s)
 	var indices []types.ValidatorIndex
@@ -285,7 +285,7 @@ func beforeGloas(c *types.Config, s *heze.BeaconState) bool {
 
 // balanceChurnLimit takes the total active balance, and what part of it may change in an epoch.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#new-get_balance_churn_limit
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/electra/beacon-chain.md#new-get_balance_churn_limit
 func balanceChurnLimit(c *types.Config, active types.Gwei, quotient uint64) types.Gwei {
 	churn := max(c.MinPerEpochChurnLimitElectra, active/types.Gwei(quotient))
 	return churn - churn%c.EffectiveBalanceIncrement
@@ -293,7 +293,7 @@ func balanceChurnLimit(c *types.Config, active types.Gwei, quotient uint64) type
 
 // getExitChurnLimit takes the total active balance. In Fulu it is get_activation_exit_churn_limit.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-get_exit_churn_limit
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-get_exit_churn_limit
 func getExitChurnLimit(c *types.Config, s *heze.BeaconState, active types.Gwei) types.Gwei {
 	if beforeGloas(c, s) {
 		return min(c.MaxPerEpochActivationExitChurnLimit, balanceChurnLimit(c, active, c.ChurnLimitQuotient))
@@ -303,7 +303,7 @@ func getExitChurnLimit(c *types.Config, s *heze.BeaconState, active types.Gwei) 
 
 // getActivationChurnLimit takes the total active balance.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-get_activation_churn_limit
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-get_activation_churn_limit
 func getActivationChurnLimit(c *types.Config, s *heze.BeaconState, active types.Gwei) types.Gwei {
 	churn := getExitChurnLimit(c, s, active)
 	if beforeGloas(c, s) {
@@ -312,7 +312,7 @@ func getActivationChurnLimit(c *types.Config, s *heze.BeaconState, active types.
 	return min(c.MaxPerEpochActivationChurnLimitGloas, churn)
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-compute_exit_epoch_and_update_churn
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#modified-compute_exit_epoch_and_update_churn
 func computeExitEpochAndUpdateChurn(c *types.Config, s *heze.BeaconState, active, exitBalance types.Gwei) (types.Epoch, error) {
 	earliest := max(s.EarliestExitEpoch, computeActivationExitEpoch(c, getCurrentEpoch(c, s)))
 	perEpoch, toConsume := getExitChurnLimit(c, s, active), s.ExitBalanceToConsume
@@ -327,7 +327,7 @@ func computeExitEpochAndUpdateChurn(c *types.Config, s *heze.BeaconState, active
 
 // initiateValidatorExit takes the total active balance, which an exit does not change in its own epoch.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#modified-initiate_validator_exit
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/electra/beacon-chain.md#modified-initiate_validator_exit
 func initiateValidatorExit(c *types.Config, s *heze.BeaconState, active types.Gwei, index types.ValidatorIndex) error {
 	v := &s.Validators[index]
 	if v.ExitEpoch != types.FarFutureEpoch {
@@ -347,7 +347,7 @@ func initiateValidatorExit(c *types.Config, s *heze.BeaconState, active types.Gw
 
 // ProcessSlots advances the state to slot, running epoch processing at each epoch's last slot.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#beacon-chain-state-transition-function
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#beacon-chain-state-transition-function
 func ProcessSlots(c *types.Config, h *state.HezeHasher, cache *CommitteeCache, s *heze.BeaconState, slot types.Slot) error {
 	if s.Slot >= slot {
 		return fmt.Errorf("state at slot %d cannot advance to slot %d", s.Slot, slot)
@@ -357,7 +357,7 @@ func ProcessSlots(c *types.Config, h *state.HezeHasher, cache *CommitteeCache, s
 		if err != nil {
 			return err
 		}
-		if err := ProcessSlot(c, cache, s, root, ProcessPendingDeposits); err != nil {
+		if err := ProcessSlot(c, cache, s, root); err != nil {
 			return err
 		}
 	}
@@ -365,10 +365,10 @@ func ProcessSlots(c *types.Config, h *state.HezeHasher, cache *CommitteeCache, s
 }
 
 // ProcessSlot is one step of process_slots, with the epoch processing if it is an epoch's last. It takes the state's root,
-// and how the fork processes pending deposits, as those are what differs in Gloas.
+// which differs by fork.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-process_slot
-func ProcessSlot(c *types.Config, cache *CommitteeCache, s *heze.BeaconState, root types.Root, pendingDeposits EpochStep) error {
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#modified-process_slot
+func ProcessSlot(c *types.Config, cache *CommitteeCache, s *heze.BeaconState, root types.Root) error {
 	index := uint64(s.Slot) % c.SlotsPerHistoricalRoot
 	s.StateRoots[index] = root
 	if s.LatestBlockHeader.StateRoot == (types.Root{}) {
@@ -382,7 +382,7 @@ func ProcessSlot(c *types.Config, cache *CommitteeCache, s *heze.BeaconState, ro
 		transition.SetBit(s.ExecutionPayloadAvailability, (uint64(s.Slot)+1)%c.SlotsPerHistoricalRoot, false)
 	}
 	if (uint64(s.Slot)+1)%c.SlotsPerEpoch == 0 {
-		if err := processEpoch(c, cache, s, pendingDeposits); err != nil {
+		if err := processEpoch(c, cache, s); err != nil {
 			return err
 		}
 	}

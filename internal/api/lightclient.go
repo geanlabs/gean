@@ -15,7 +15,7 @@ import (
 
 // maxLightClientUpdates is MAX_REQUEST_LIGHT_CLIENT_UPDATES.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/light-client/p2p-interface.md#configs
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/altair/light-client/p2p-interface.md#configs
 const maxLightClientUpdates = 128
 
 // lightClientData answers with data in the containers of the fork of its slot.
@@ -129,7 +129,7 @@ func (a *api) versioned(value any, slot types.Slot) map[string]any {
 
 // lightClientNews tells a client that streams events of new updates.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/light-client/full-node.md#create_light_client_finality_update
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/altair/light-client/full-node.md#create_light_client_finality_update
 type lightClientNews struct {
 	*api
 	ctx                  context.Context

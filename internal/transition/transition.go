@@ -7,7 +7,7 @@ import (
 	"github.com/geanlabs/gean/internal/types"
 )
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#integer_squareroot
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#integer_squareroot
 func IntegerSquareroot(n uint64) uint64 {
 	if n == math.MaxUint64 {
 		return math.MaxUint32
@@ -21,7 +21,7 @@ func IntegerSquareroot(n uint64) uint64 {
 	return x
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/beacon-chain.md#compute_domain
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/beacon-chain.md#compute_domain
 func ComputeDomain(domainType [4]byte, version types.Version, genesisValidatorsRoot types.Root) types.Domain {
 	root := types.ComputeForkDataRoot(version, genesisValidatorsRoot)
 	var domain types.Domain
@@ -56,7 +56,7 @@ const (
 
 // BuilderPaymentQuorum is get_builder_payment_quorum_threshold for a total active balance.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-get_builder_payment_quorum_threshold
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-get_builder_payment_quorum_threshold
 func BuilderPaymentQuorum(c *types.Config, totalActiveBalance types.Gwei) types.Gwei {
 	perSlotBalance := totalActiveBalance / types.Gwei(c.SlotsPerEpoch)
 	return perSlotBalance * builderPaymentThresholdNumerator / builderPaymentThresholdDenominator

@@ -54,11 +54,11 @@ test: $(LEAN_XMSS_LIB) ## Run unit tests
 spectest: $(LEAN_XMSS_LIB) ## Run the reference tests (make spec-tests, or GEAN_SPEC_TESTS_DIR and GEAN_LEAN_SPEC_TESTS)
 	go test -tags spectests ./testing/spectest/ ./testing/spectest/lean -count=1 -v
 
-# The reference tests of the consensus-specs release pins.env names, one tarball per preset and one
+# The reference tests of the consensus-specs releases pins.env names, one tarball per preset and one
 # for what no preset changes, each checked against its pinned digest. A tarball holds every fork's
 # tests; only those that gean runs are unpacked.
-SPEC_TESTS_STAMP := spectests/.commit-$(CONSENSUS_SPECS_COMMIT)
-SPEC_TESTS_URL := https://github.com/ethereum/consensus-specs/releases/download/$(CONSENSUS_SPECS_VERSION)
+SPEC_TESTS_STAMP := spectests/.commit-$(CONSENSUS_SPECS_COMMIT)-$(IZAR_SPECS_COMMIT)
+SPEC_TESTS_URL := https://github.com/ethereum/consensus-specs/releases/download
 
 # Those of lean, which its spec publishes under a tag that moves.
 LEAN_SPEC_TESTS_STAMP := spectests-lean/.sha256-$(LEAN_SPEC_TESTS_SHA256)
@@ -70,16 +70,20 @@ $(SPEC_TESTS_STAMP):
 	@rm -rf spectests.download
 	@mkdir spectests.download
 	curl --parallel --fail --silent --show-error --location --retry 3 \
-		$(foreach preset,general minimal mainnet,--output spectests.download/$(preset).tar.gz $(SPEC_TESTS_URL)/$(preset).tar.gz)
+		$(foreach preset,general minimal mainnet,--output spectests.download/$(preset).tar.gz $(SPEC_TESTS_URL)/$(CONSENSUS_SPECS_VERSION)/$(preset).tar.gz) \
+		$(foreach preset,minimal mainnet,--output spectests.download/$(preset)-izar.tar.gz $(SPEC_TESTS_URL)/$(IZAR_SPECS_VERSION)/$(preset).tar.gz)
 	@cd spectests.download && printf '%s  %s\n' \
 		$(CONSENSUS_SPECS_GENERAL_SHA256) general.tar.gz \
 		$(CONSENSUS_SPECS_MINIMAL_SHA256) minimal.tar.gz \
-		$(CONSENSUS_SPECS_MAINNET_SHA256) mainnet.tar.gz | sha256sum --check --quiet
+		$(CONSENSUS_SPECS_MAINNET_SHA256) mainnet.tar.gz \
+		$(IZAR_SPECS_MINIMAL_SHA256) minimal-izar.tar.gz \
+		$(IZAR_SPECS_MAINNET_SHA256) mainnet-izar.tar.gz | sha256sum --check --quiet
 	@tar -xzf spectests.download/general.tar.gz -C spectests.download tests/general/altair/bls
 	@rm spectests.download/general.tar.gz
 	@for preset in minimal mainnet; do \
-		tar -xzf spectests.download/$$preset.tar.gz -C spectests.download tests/$$preset/fulu tests/$$preset/gloas tests/$$preset/heze tests/$$preset/izar || exit 1; \
-		rm spectests.download/$$preset.tar.gz; \
+		tar -xzf spectests.download/$$preset.tar.gz -C spectests.download tests/$$preset/fulu tests/$$preset/gloas tests/$$preset/heze || exit 1; \
+		tar -xzf spectests.download/$$preset-izar.tar.gz -C spectests.download tests/$$preset/izar || exit 1; \
+		rm spectests.download/$$preset.tar.gz spectests.download/$$preset-izar.tar.gz; \
 	done
 	rm -rf spectests
 	mv spectests.download/tests spectests
@@ -98,32 +102,32 @@ $(LEAN_SPEC_TESTS_STAMP):
 	touch $@
 
 SPECS_DIR := specs/consensus-specs-$(CONSENSUS_SPECS_COMMIT)
+IZAR_SPECS_DIR := specs/consensus-specs-$(IZAR_SPECS_COMMIT)
 
-$(SPECS_DIR)/.done:
+specs/consensus-specs-%/.done:
 	@mkdir -p specs
 	curl --fail --silent --show-error --location --retry 3 --retry-max-time 120 --max-time 120 \
-		--output specs/$(CONSENSUS_SPECS_COMMIT).tar.gz \
-		https://github.com/ethereum/consensus-specs/archive/$(CONSENSUS_SPECS_COMMIT).tar.gz
-	tar -xzf specs/$(CONSENSUS_SPECS_COMMIT).tar.gz -C specs
+		--output specs/$*.tar.gz https://github.com/ethereum/consensus-specs/archive/$*.tar.gz
+	tar -xzf specs/$*.tar.gz -C specs
 	@touch $@
 
-spec-links: $(SPECS_DIR)/.done ## Check that links into the consensus specs lead somewhere
-	GEAN_SPECS_DIR=$(CURDIR)/$(SPECS_DIR) CONSENSUS_SPECS_COMMIT=$(CONSENSUS_SPECS_COMMIT) \
+spec-links: $(SPECS_DIR)/.done $(IZAR_SPECS_DIR)/.done ## Check that links into the consensus specs lead somewhere
+	GEAN_SPECS_DIR=$(CURDIR)/specs CONSENSUS_SPECS_COMMIT=$(CONSENSUS_SPECS_COMMIT) IZAR_SPECS_COMMIT=$(IZAR_SPECS_COMMIT) \
 		go test ./testing/speclinks -count=1 -v
 
 ##@ Code
 
-# The presets of the forks Izar builds on, copied from the pinned commit so the types' sizes follow
-# the pin.
-PRESET_FORKS := phase0 altair bellatrix capella deneb electra fulu gloas heze izar
+# The presets of the forks Izar builds on, copied from the pinned commits so the types' sizes follow
+# the pins.
+PRESET_FORKS := phase0 altair bellatrix capella deneb electra fulu gloas heze
 
-# A reference test without its own config.yaml runs with its preset's default config.
-presets: $(SPECS_DIR)/.done ## Copy the pinned consensus-specs presets and default configs into the repo
+# A reference test without its own config.yaml runs with its preset's default config, which has values of Izar.
+presets: $(SPECS_DIR)/.done $(IZAR_SPECS_DIR)/.done ## Copy the pinned consensus-specs presets and default configs into the repo
 	@rm -rf internal/types/presets testing/spectest/configs
 	@mkdir -p internal/types/presets/minimal internal/types/presets/mainnet testing/spectest/configs
-	@cp $(PRESET_FORKS:%=$(SPECS_DIR)/presets/minimal/%.yaml) internal/types/presets/minimal
-	@cp $(PRESET_FORKS:%=$(SPECS_DIR)/presets/mainnet/%.yaml) internal/types/presets/mainnet
-	@cp $(SPECS_DIR)/configs/minimal.yaml $(SPECS_DIR)/configs/mainnet.yaml testing/spectest/configs
+	@cp $(PRESET_FORKS:%=$(SPECS_DIR)/presets/minimal/%.yaml) $(IZAR_SPECS_DIR)/presets/minimal/izar.yaml internal/types/presets/minimal
+	@cp $(PRESET_FORKS:%=$(SPECS_DIR)/presets/mainnet/%.yaml) $(IZAR_SPECS_DIR)/presets/mainnet/izar.yaml internal/types/presets/mainnet
+	@cp $(IZAR_SPECS_DIR)/configs/minimal.yaml $(IZAR_SPECS_DIR)/configs/mainnet.yaml testing/spectest/configs
 
 generate: ## Regenerate the SSZ code from the containers
 	go generate ./internal/types/... ./internal/lean/types

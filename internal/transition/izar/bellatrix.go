@@ -9,7 +9,7 @@ import (
 // GetInactivityPenaltyDeltas returns each validator's penalty for missing the previous epoch's
 // target; it gives no rewards.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/bellatrix/beacon-chain.md#modified-get_inactivity_penalty_deltas
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/bellatrix/beacon-chain.md#modified-get_inactivity_penalty_deltas
 func GetInactivityPenaltyDeltas(c *types.Config, s *izar.BeaconState) (rewards, penalties []types.Gwei, err error) {
 	rewards = make([]types.Gwei, len(s.Validators))
 	penalties = make([]types.Gwei, len(s.Validators))

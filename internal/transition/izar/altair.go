@@ -15,7 +15,7 @@ const (
 	weightDenominator     = 64
 )
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/beacon-chain.md#has_flag
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/altair/beacon-chain.md#has_flag
 func hasFlag(flags types.ParticipationFlags, flagIndex int) bool {
 	flag := types.ParticipationFlags(1) << flagIndex
 	return flags&flag == flag
@@ -23,7 +23,7 @@ func hasFlag(flags types.ParticipationFlags, flagIndex int) bool {
 
 // Callers pass the previous or current epoch, as the spec asserts.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/beacon-chain.md#get_unslashed_participating_indices
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/altair/beacon-chain.md#get_unslashed_participating_indices
 func getUnslashedParticipatingIndices(c *types.Config, s *izar.BeaconState, flagIndex int,
 	epoch types.Epoch) ([]types.ValidatorIndex, error) {
 	participation := s.PreviousEpochParticipation
@@ -55,13 +55,13 @@ func members(s *izar.BeaconState, indices []types.ValidatorIndex) []bool {
 // getBaseReward takes get_base_reward_per_increment from the caller, which computes it once
 // rather than once per validator.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/beacon-chain.md#get_base_reward
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/altair/beacon-chain.md#get_base_reward
 func getBaseReward(c *types.Config, s *izar.BeaconState, index types.ValidatorIndex,
 	perIncrement types.Gwei) types.Gwei {
 	return s.Validators[index].EffectiveBalance / c.EffectiveBalanceIncrement * perIncrement
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/beacon-chain.md#inactivity-scores
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/altair/beacon-chain.md#inactivity-scores
 func ProcessInactivityUpdates(c *types.Config, s *izar.BeaconState) error {
 	// The scores follow the previous epoch's participation, which genesis does not have.
 	if getCurrentEpoch(c, s) == genesisEpoch {
@@ -94,7 +94,7 @@ func ProcessInactivityUpdates(c *types.Config, s *izar.BeaconState) error {
 	return nil
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/beacon-chain.md#rewards-and-penalties-1
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/altair/beacon-chain.md#rewards-and-penalties-1
 func ProcessRewardsAndPenalties(c *types.Config, s *izar.BeaconState) error {
 	// Rewards are for the previous epoch's work, which genesis does not have.
 	if getCurrentEpoch(c, s) == genesisEpoch {
@@ -124,7 +124,7 @@ func applyDeltas(s *izar.BeaconState, rewards, penalties []types.Gwei) {
 	}
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/beacon-chain.md#participation-flags-updates
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/altair/beacon-chain.md#participation-flags-updates
 func ProcessParticipationFlagUpdates(_ *types.Config, s *izar.BeaconState) error {
 	s.PreviousEpochParticipation = s.CurrentEpochParticipation
 	s.CurrentEpochParticipation = make([]types.ParticipationFlags, len(s.Validators))

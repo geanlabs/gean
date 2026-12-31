@@ -21,10 +21,11 @@ the pin of the last report or of `pins.env`.
 
 ## 2. Compare with gean's pin
 
-`CONSENSUS_SPECS_COMMIT` in `pins.env` is gean's pin, and `CONSENSUS_SPECS_VERSION` the release
+`IZAR_SPECS_COMMIT` in `pins.env` is gean's pin for Izar, and `IZAR_SPECS_VERSION` the release
 whose reference tests `make spec-tests` downloads. If the devnet's commit equals the pin, report
 that and stop. If the devnet pins a commit that is no release, the report says gean has no
-reference tests for it.
+reference tests for it. gean's rules of the forks before Izar are of `CONSENSUS_SPECS_COMMIT`, so what
+changed there up to that commit has no impact.
 
 If the commits differ, in a consensus-specs clone make sure both commits are present:
 `git cat-file -e <commit>^{commit}`, and `git fetch origin <commit>` only for one that is
@@ -85,7 +86,7 @@ Lineage:    <old chain> -> <new chain>
 - spec_deviations.md: <entries to revisit, or none>
 
 ### To re-pin
-- pins.env: CONSENSUS_SPECS_VERSION, CONSENSUS_SPECS_COMMIT and the sha256 of each preset's tarball
+- pins.env: IZAR_SPECS_VERSION, IZAR_SPECS_COMMIT and the sha256 of each preset's tarball
 - testing/spectest: the forks in `supported`
 - then `make spec-tests` and `make spectest`
 ```

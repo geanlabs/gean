@@ -236,7 +236,7 @@ func (i *Importer) PayloadJudged(block types.Root) bool { return i.invalid[block
 
 // checkpointState returns the state of a checkpoint's block advanced to its epoch, and so of that epoch's fork.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fork-choice.md#store_target_checkpoint_state
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/fork-choice.md#store_target_checkpoint_state
 func (i *Importer) checkpointState(checkpoint izar.Checkpoint) (*versioned.State, error) {
 	advanced := i.checkpointStates[checkpoint]
 	if advanced == nil {
@@ -564,7 +564,7 @@ func (i *Importer) AddBlock(p *PendingBlock, err error) error {
 
 // refusePayload refuses a block of Fulu with an invalid payload.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/bellatrix/optimistic-sync.md#how-to-apply-latestvalidhash-when-payload-status-is-invalid
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/bellatrix/optimistic-sync.md#how-to-apply-latestvalidhash-when-payload-status-is-invalid
 func (i *Importer) refusePayload(p *PendingBlock) error {
 	i.invalid[p.Root] = refused{p.Signed.Slot(), true}
 	err := fmt.Errorf("%w: %s", forkchoice.ErrInvalidPayload, p.Payload.Reason)
@@ -578,7 +578,7 @@ func (i *Importer) refusePayload(p *PendingBlock) error {
 // onBlockAttestation counts the votes of an attestation in an imported block. The transition has
 // verified its signatures against the block's own chain, which settles them if the target is on it.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fork-choice.md#on_attestation
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/fork-choice.md#on_attestation
 func (i *Importer) onBlockAttestation(block types.Root, attestation *versioned.Attestation) error {
 	target := attestation.Data().Target
 	own, err := i.forkChoice.CheckpointRoot(block, target.Epoch)
@@ -590,7 +590,7 @@ func (i *Importer) onBlockAttestation(block types.Root, attestation *versioned.A
 
 // OnAttestation counts the votes of an attestation from the network.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fork-choice.md#on_attestation
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/fork-choice.md#on_attestation
 func (i *Importer) OnAttestation(attestation *versioned.Attestation) error {
 	return i.onAttestation(attestation, false, false)
 }
@@ -598,12 +598,12 @@ func (i *Importer) OnAttestation(attestation *versioned.Attestation) error {
 // OnVotes counts votes for data whose signatures are verified. Only those of validators in the slot's
 // committees on the chain of the target count.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fork-choice.md#on_attestation
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/fork-choice.md#on_attestation
 func (i *Importer) OnVotes(data *izar.AttestationData, voters []types.ValidatorIndex) error {
 	if err := i.forkChoice.CheckAttestation(data, false); err != nil {
 		return err
 	}
-	s, err := i.committeeState(data)
+	s, err := i.CommitteeState(data)
 	if err != nil {
 		return err
 	}
@@ -623,19 +623,19 @@ func (i *Importer) OnVotes(data *izar.AttestationData, voters []types.ValidatorI
 
 // Attesters returns who attests in an attestation whose signature is verified.
 func (i *Importer) Attesters(attestation *versioned.Attestation) ([]types.ValidatorIndex, error) {
-	s, err := i.committeeState(attestation.Data())
+	s, err := i.CommitteeState(attestation.Data())
 	if err != nil {
 		return nil, err
 	}
 	return i.rules.CheckAttestation(s, attestation, nil)
 }
 
-// committeeState returns a state that has the committees of an attestation's target epoch, which are
+// CommitteeState returns a state that has the committees of an attestation's target epoch, which are
 // settled when the epoch before it starts. The attested block's own state serves unless the block is
 // older than that, or of another fork, which signs differently and may have other committees. So an attestation, whose
 // signatures are yet to be checked, rarely has a state advanced for it, and never for a block that no chain has as its
 // checkpoint, or had until the first block of the epoch.
-func (i *Importer) committeeState(data *izar.AttestationData) (*versioned.State, error) {
+func (i *Importer) CommitteeState(data *izar.AttestationData) (*versioned.State, error) {
 	slot, _ := i.forkChoice.Slot(data.BeaconBlockRoot)
 	epoch := transition.ComputeEpochAtSlot(i.config, slot)
 	if epoch+1 >= data.Target.Epoch && i.config.ForkAt(epoch) == i.config.ForkAt(data.Target.Epoch) {
@@ -650,6 +650,17 @@ func (i *Importer) committeeState(data *izar.AttestationData) (*versioned.State,
 	return i.checkpointState(data.Target)
 }
 
+// SameCommittees reports whether the chains of two blocks are the same up to where the committees of an epoch are settled.
+func (i *Importer) SameCommittees(a, b types.Root, epoch types.Epoch) bool {
+	if i.config.ForkAt(max(epoch, 1)-1) != i.config.ForkAt(epoch) {
+		// The first state of a fork settles its own anew, an epoch later than usual.
+		epoch++
+	}
+	x, knownA := i.forkChoice.DependentRoot(a, epoch)
+	y, knownB := i.forkChoice.DependentRoot(b, epoch)
+	return knownA && knownB && x == y
+}
+
 // withCommittees returns a state that is held and has the committees of an attestation's target epoch, or nil. That is the
 // attested block's, or else one of the target epoch or a neighbor of it whose chain is the same up to where the
 // committees are settled. The transition checks the votes of blocks by such states too.
@@ -658,21 +669,12 @@ func (i *Importer) withCommittees(data *izar.AttestationData) *versioned.State {
 		return s
 	}
 	target := data.Target.Epoch
-	before := max(target, 1) - 1
-	if i.config.ForkAt(before) != i.config.ForkAt(target) {
-		// The first state of a fork settles its own anew.
-		before = target
-	}
-	settled, err := i.forkChoice.CheckpointRoot(data.BeaconBlockRoot, before)
-	if err != nil {
-		return nil
-	}
 	for root, s := range i.states.whole {
 		epoch := transition.ComputeEpochAtSlot(i.config, s.Slot())
 		if epoch+1 < target || epoch > target+1 || i.config.ForkAt(epoch) != i.config.ForkAt(target) {
 			continue
 		}
-		if own, err := i.forkChoice.CheckpointRoot(root, before); err == nil && own == settled {
+		if i.SameCommittees(root, data.BeaconBlockRoot, target) {
 			return s
 		}
 	}
@@ -685,7 +687,7 @@ func (i *Importer) onAttestation(attestation *versioned.Attestation, fromBlock, 
 	if err := i.forkChoice.CheckAttestation(data, fromBlock); err != nil {
 		return err
 	}
-	s, err := i.committeeState(data)
+	s, err := i.CommitteeState(data)
 	if err != nil {
 		return err
 	}
@@ -706,7 +708,7 @@ func (i *Importer) onAttestation(attestation *versioned.Attestation, fromBlock, 
 
 // OnAttesterSlashing stops counting the votes of the validators a slashing shows to have equivocated.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fork-choice.md#on_attester_slashing
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/fork-choice.md#on_attester_slashing
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/fork-choice.md#modified-on_attester_slashing
 func (i *Importer) OnAttesterSlashing(slashing *versioned.AttesterSlashing) error {
 	var justified *versioned.State
@@ -732,7 +734,7 @@ func (i *Importer) OnAttesterSlashing(slashing *versioned.AttesterSlashing) erro
 // what the execution client is to judge, or nil if the payload is already imported. Its answer goes
 // to OnPayloadStatus: waiting for it here would hold up everything else.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#new-on_execution_payload_envelope
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/fork-choice.md#new-on_execution_payload_envelope
 func (i *Importer) CheckExecutionPayloadEnvelope(signed *versioned.Envelope) (*izar.NewPayloadRequest, error) {
 	envelope := signed.Message()
 	root := envelope.BeaconBlockRoot
@@ -764,7 +766,7 @@ func (i *Importer) CheckExecutionPayloadEnvelope(signed *versioned.Envelope) (*i
 // OnPayloadStatus imports a payload that passed CheckExecutionPayloadEnvelope and whose blob data is
 // available, unless the execution client judged it invalid.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/optimistic-sync.md#how-to-optimistically-import-payloads
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/optimistic-sync.md#how-to-optimistically-import-payloads
 func (i *Importer) OnPayloadStatus(signed *versioned.Envelope, status execution.PayloadStatus) error {
 	root := signed.Message().BeaconBlockRoot
 	if status.Validity != execution.Invalid {
@@ -828,7 +830,7 @@ func (i *Importer) onPayloadVote(message *versioned.PayloadAttestationMessage, v
 // onBlockPayloadAttestation counts the votes on its parent's payload that a block has. The transition has verified their
 // signature.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#new-notify_ptc_messages
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/fork-choice.md#new-notify_ptc_messages
 func (i *Importer) onBlockPayloadAttestation(attestation *hezetypes.PayloadAttestation) error {
 	data := &attestation.Data
 	if slot, ok := i.forkChoice.Slot(data.BeaconBlockRoot); !ok || slot != data.Slot {

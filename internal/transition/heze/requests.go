@@ -21,7 +21,7 @@ const (
 // ProcessParentExecutionPayload applies the parent's payload if block builds on it, and otherwise checks that block
 // has no requests.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/heze/beacon-chain.md#modified-process_parent_execution_payload
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/heze/beacon-chain.md#modified-process_parent_execution_payload
 func (p *BlockProcessor) ProcessParentExecutionPayload(block *heze.BeaconBlock) error {
 	c, requests, parent := p.config, &block.Body.ParentExecutionRequests, &p.state.LatestExecutionPayloadBid
 	registrations := len(requests.ValidatorPQRegistrations) + len(requests.BuilderPQRegistrations)
@@ -53,7 +53,7 @@ func (p *BlockProcessor) ProcessParentExecutionPayload(block *heze.BeaconBlock) 
 // the parent's payload, which has the given requests. It returns the withdrawals that the new payload
 // has to have.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/validator.md#executionpayload
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/validator.md#executionpayload
 func ApplyParentPayload(c *types.Config, cache *CommitteeCache, s *heze.BeaconState, requests *izar.ExecutionRequests, verify SignatureVerifier) ([]izar.Withdrawal, error) {
 	p, err := NewBlockProcessor(c, cache, s, verify)
 	if err != nil {
@@ -69,7 +69,7 @@ func ApplyParentPayload(c *types.Config, cache *CommitteeCache, s *heze.BeaconSt
 	return w.withdrawals, nil
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/heze/beacon-chain.md#modified-apply_parent_execution_payload
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/heze/beacon-chain.md#modified-apply_parent_execution_payload
 func (p *BlockProcessor) applyParentExecutionPayload(requests *izar.ExecutionRequests) error {
 	c, s := p.config, p.state
 	bid, parentSlot := &s.LatestExecutionPayloadBid, s.LatestBlockHeader.Slot
@@ -115,7 +115,7 @@ func (p *BlockProcessor) ProcessExecutionRequests(requests *izar.ExecutionReques
 	return nil
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-settle_builder_payment
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-settle_builder_payment
 func settleBuilderPayment(s *heze.BeaconState, index uint64) {
 	payment := &s.BuilderPendingPayments[index]
 	if payment.Withdrawal.Amount > 0 {
@@ -179,7 +179,7 @@ func canExit(c *types.Config, v *heze.Validator, epoch types.Epoch) bool {
 		uint64(epoch-v.ActivationEpoch) >= c.ShardCommitteePeriod
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#new-get_pending_balance_to_withdraw
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/electra/beacon-chain.md#new-get_pending_balance_to_withdraw
 func GetPendingBalanceToWithdraw(s *heze.BeaconState, index types.ValidatorIndex) (types.Gwei, error) {
 	var balance types.Gwei
 	for i := range s.PendingPartialWithdrawals {
@@ -193,7 +193,7 @@ func GetPendingBalanceToWithdraw(s *heze.BeaconState, index types.ValidatorIndex
 	return balance, nil
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/beacon-chain.md#modified-process_deposit_request
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/fulu/beacon-chain.md#modified-process_deposit_request
 func (p *BlockProcessor) ProcessDepositRequest(request *izar.DepositRequest) error {
 	p.state.PendingDeposits = append(p.state.PendingDeposits, izar.PendingDeposit{
 		Pubkey: request.Pubkey, WithdrawalCredentials: request.WithdrawalCredentials, Amount: request.Amount,
@@ -202,7 +202,7 @@ func (p *BlockProcessor) ProcessDepositRequest(request *izar.DepositRequest) err
 	return nil
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#new-process_withdrawal_request
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/electra/beacon-chain.md#new-process_withdrawal_request
 func (p *BlockProcessor) ProcessWithdrawalRequest(request *izar.WithdrawalRequest) error {
 	c, s := p.config, p.state
 	fullExit := request.Amount == fullExitRequestAmount
@@ -251,7 +251,7 @@ func (p *BlockProcessor) ProcessWithdrawalRequest(request *izar.WithdrawalReques
 
 // ProcessConsolidationRequest takes a request to consolidate a validator into itself as one to switch it to compounding.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#new-process_consolidation_request
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/electra/beacon-chain.md#new-process_consolidation_request
 func (p *BlockProcessor) ProcessConsolidationRequest(request *izar.ConsolidationRequest) error {
 	c, s, epoch := p.config, p.state, getCurrentEpoch(p.config, p.state)
 	sourceIndex, ok := p.findValidator(request.SourcePubkey)
@@ -292,7 +292,7 @@ func (p *BlockProcessor) ProcessConsolidationRequest(request *izar.Consolidation
 // switchToCompoundingValidator also queues what the validator has above the minimum as a deposit, so that it passes the
 // activation churn before it counts.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#new-switch_to_compounding_validator
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/electra/beacon-chain.md#new-switch_to_compounding_validator
 func switchToCompoundingValidator(c *types.Config, s *heze.BeaconState, index types.ValidatorIndex) {
 	v := &s.Validators[index]
 	v.WithdrawalCredentials[0] = compoundingWithdrawalPrefix
@@ -309,7 +309,7 @@ func switchToCompoundingValidator(c *types.Config, s *heze.BeaconState, index ty
 
 // getConsolidationChurnLimit takes the total active balance.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#modified-get_consolidation_churn_limit
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#modified-get_consolidation_churn_limit
 func getConsolidationChurnLimit(c *types.Config, s *heze.BeaconState, active types.Gwei) types.Gwei {
 	if beforeGloas(c, s) {
 		return balanceChurnLimit(c, active, c.ChurnLimitQuotient) - getExitChurnLimit(c, s, active)
@@ -320,7 +320,7 @@ func getConsolidationChurnLimit(c *types.Config, s *heze.BeaconState, active typ
 
 // initiateValidatorConsolidation takes the consolidation churn limit.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#new-initiate_validator_consolidation
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/electra/beacon-chain.md#new-initiate_validator_consolidation
 func initiateValidatorConsolidation(c *types.Config, s *heze.BeaconState, churn types.Gwei, source, target types.ValidatorIndex) error {
 	// This is the spec's compute_consolidation_epoch_and_update_churn.
 	earliest := max(s.EarliestConsolidationEpoch, computeActivationExitEpoch(c, getCurrentEpoch(c, s)))
@@ -342,12 +342,12 @@ func initiateValidatorConsolidation(c *types.Config, s *heze.BeaconState, churn 
 	return nil
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-is_active_builder
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-is_active_builder
 func isActiveBuilder(s *heze.BeaconState, builder *heze.Builder) bool {
 	return builder.DepositEpoch < s.FinalizedCheckpoint.Epoch && builder.WithdrawableEpoch == types.FarFutureEpoch
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-get_pending_balance_to_withdraw_for_builder
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-get_pending_balance_to_withdraw_for_builder
 func getPendingBalanceToWithdrawForBuilder(s *heze.BeaconState, index types.BuilderIndex) (types.Gwei, error) {
 	var balance types.Gwei
 	var err error
@@ -374,7 +374,7 @@ func findBuilder(s *heze.BeaconState, pubkey types.BLSPubkey) int {
 	return -1
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-process_builder_deposit_request
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-process_builder_deposit_request
 func (p *BlockProcessor) ProcessBuilderDepositRequest(request *izar.BuilderDepositRequest) error {
 	c, s := p.config, p.state
 	if request.WithdrawalCredentials[0] != builderWithdrawalPrefix {
@@ -410,7 +410,7 @@ func (p *BlockProcessor) ProcessBuilderDepositRequest(request *izar.BuilderDepos
 	return nil
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-process_builder_exit_request
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-process_builder_exit_request
 func (p *BlockProcessor) ProcessBuilderExitRequest(request *izar.BuilderExitRequest) error {
 	c, s := p.config, p.state
 	index := findBuilder(s, request.Pubkey)
@@ -472,7 +472,7 @@ func consolidationTarget(request *izar.ValidatorPQRegistrationRequest) (types.BL
 	return types.BLSPubkey(request.PQData[32:]), [32]byte(request.PQData[:32]) == [32]byte{}
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/heze/beacon-chain.md#new-process_validator_pq_registration_request
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/heze/beacon-chain.md#new-process_validator_pq_registration_request
 func (p *BlockProcessor) ProcessValidatorPQRegistrationRequest(request *izar.ValidatorPQRegistrationRequest) error {
 	s := p.state
 	index, ok := p.findValidator(request.ValidatorPubkey)
@@ -535,7 +535,7 @@ func (p *BlockProcessor) countKey(key pqKey, change int) {
 	}
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/heze/beacon-chain.md#new-process_builder_pq_registration_request
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/heze/beacon-chain.md#new-process_builder_pq_registration_request
 func (p *BlockProcessor) ProcessBuilderPQRegistrationRequest(request *izar.BuilderPQRegistrationRequest) error {
 	s := p.state
 	index := findBuilder(s, request.BuilderPubkey)

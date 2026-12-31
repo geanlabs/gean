@@ -10,7 +10,7 @@ import (
 
 // enrForkID is the eth2 entry of a node's discovery record.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/p2p-interface.md#eth2-field
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/fulu/p2p-interface.md#eth2-field
 type enrForkID struct {
 	ForkDigest      types.ForkDigest
 	NextForkVersion types.Version

@@ -81,7 +81,7 @@ func (c *converter) done(data any) (any, error) {
 	return data, nil
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/capella/light-client/full-node.md#modified-block_to_light_client_header
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/capella/light-client/full-node.md#modified-block_to_light_client_header
 func (c *converter) header(h *gloas.LightClientHeader) (short fulu.LightClientHeader) {
 	// There is no finalized header before the first.
 	if c.gone || c.err != nil || h.Beacon == (izar.BeaconBlockHeader{}) {

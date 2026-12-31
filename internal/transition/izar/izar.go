@@ -1464,7 +1464,7 @@ func ProcessParentExecutionPayload(c *types.Config, s *izar.BeaconState, block *
 // the next, or false for another slot. The selection draws with replacement, so a validator may be in it
 // more than once.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/beacon-chain.md#new-get_ptc
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/beacon-chain.md#new-get_ptc
 func PTC(c *types.Config, s *izar.BeaconState, slot types.Slot) ([]types.ValidatorIndex, bool) {
 	epoch, current := ComputeEpochAtSlot(c, slot), getCurrentEpoch(c, s)
 	if epoch+1 < current || epoch > current+1 {
@@ -1506,7 +1506,7 @@ func VerifyPayloadAttestationMessage(c *types.Config, s *izar.BeaconState, messa
 // the payload itself to the execution engine. The caller finds the state by the envelope's block
 // root, so this does not hash the state to compare the two.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#new-verify_execution_payload_envelope
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/fork-choice.md#new-verify_execution_payload_envelope
 func VerifyExecutionPayloadEnvelope(c *types.Config, s *izar.BeaconState, signed *izar.SignedExecutionPayloadEnvelope,
 	verify SignatureVerifier) error {
 	if err := CheckExecutionPayloadEnvelope(c, s, &signed.Message); err != nil {
@@ -1531,7 +1531,7 @@ func CheckExecutionPayloadEnvelope(c *types.Config, s *izar.BeaconState, envelop
 // CheckBackfilledEnvelope checks the envelope of a block from before the node's first state, except for
 // the payload's hash.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#executionpayloadenvelopesbyrange-v1
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/p2p-interface.md#executionpayloadenvelopesbyrange-v1
 func CheckBackfilledEnvelope(c *types.Config, block *izar.BeaconBlock, envelope *izar.ExecutionPayloadEnvelope) error {
 	bid := &block.Body.SignedExecutionPayloadBid.Message
 	requestsRoot, err := c.SSZ().HashTreeRoot(&envelope.ExecutionRequests)
@@ -1544,7 +1544,7 @@ func CheckBackfilledEnvelope(c *types.Config, block *izar.BeaconBlock, envelope 
 // VerifyBackfilledEnvelopeSignature verifies the signature of such an envelope if a later state has the
 // key of its signer. An index of a builder may have gone to another since.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#executionpayloadenvelopesbyrange-v1
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/p2p-interface.md#executionpayloadenvelopesbyrange-v1
 func VerifyBackfilledEnvelopeSignature(c *types.Config, s *izar.BeaconState, block *izar.BeaconBlock,
 	signed *izar.SignedExecutionPayloadEnvelope, verify SignatureVerifier) error {
 	epoch := ComputeEpochAtSlot(c, block.Slot)

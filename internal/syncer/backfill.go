@@ -18,7 +18,7 @@ import (
 // backfill fetches the blocks that nodes have to serve and that come before the oldest one here. It
 // waits while the node is catching up.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/p2p-interface.md#beaconblocksbyrange-v1
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/p2p-interface.md#beaconblocksbyrange-v1
 func (s *Syncer) backfill() {
 	for s.ctx.Err() == nil && !s.behind.Load() {
 		oldest, err := s.chain.Store.Oldest()

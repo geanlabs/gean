@@ -49,7 +49,7 @@ func (c *Chain) DutyState(ctx context.Context, epoch types.Epoch) (types.Root, *
 
 // AttestationData returns what the attesters of a slot sign.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/validator.md#attestation
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/validator.md#attestation
 func (c *Chain) AttestationData(ctx context.Context, slot types.Slot) (*izar.AttestationData, error) {
 	epoch := transition.ComputeEpochAtSlot(c.Config, slot)
 	data := &izar.AttestationData{Slot: slot, Target: izar.Checkpoint{Epoch: epoch}}
@@ -124,14 +124,19 @@ func (c *Chain) PayloadAttestationData(ctx context.Context, slot types.Slot) (*i
 }
 
 // Aggregate returns the aggregate of the votes that a committee of a slot sent for the data with a root, or nil if
-// there are none. It is of a slot from before Izar.
+// there are none, or they are of a chain with other committees than the head's. It is of a slot from before Izar.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/validator.md#construct-aggregate
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/electra/validator.md#construct-aggregate
 func (c *Chain) Aggregate(ctx context.Context, slot types.Slot, root types.Root, index types.CommitteeIndex) (*hezetypes.Attestation, error) {
 	var data *izar.AttestationData
 	var votes []*hezetypes.SingleAttestation
 	var poolErr error
-	if err := c.Do(ctx, func(*validate.Checker) { data, votes, poolErr = c.blsPool.VotesFor(slot, root) }); err != nil {
+	if err := c.Do(ctx, func(*validate.Checker) {
+		data, votes, poolErr = c.blsPool.VotesFor(slot, root)
+		if data != nil && !c.fits(c.Importer.ForkChoice().Head().Root)(data) {
+			data = nil
+		}
+	}); err != nil {
 		return nil, err
 	}
 	if poolErr != nil || data == nil {
@@ -174,7 +179,7 @@ func (c *Chain) SyncState(ctx context.Context, epoch types.Epoch) (*hezetypes.Be
 // Contribution returns the aggregate of the messages for a block that a part of the sync committee sent in a slot, or
 // nil if there are none.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/validator.md#construct-sync-committee-contribution
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/altair/validator.md#construct-sync-committee-contribution
 func (c *Chain) Contribution(ctx context.Context, slot types.Slot, part uint64, block types.Root) (*hezetypes.SyncCommitteeContribution, error) {
 	var messages []*hezetypes.SyncCommitteeMessage
 	if err := c.Do(ctx, func(*validate.Checker) { messages = c.blsPool.SyncMessages(slot) }); err != nil {

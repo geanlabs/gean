@@ -21,7 +21,7 @@ const (
 
 // encodeRequests writes each kind of request that has any as its type and its SSZ list.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/heze/beacon-chain.md#modified-get_execution_requests_list
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/heze/beacon-chain.md#modified-get_execution_requests_list
 func encodeRequests(c *types.Config, r *izar.ExecutionRequests) ([]data, error) {
 	out := []data{}
 	err := errors.Join(
@@ -56,7 +56,7 @@ func encodeList[T any](c *types.Config, out *[]data, requestType byte, requests 
 
 // decodeRequests reads what encodeRequests writes, with the types in strictly ascending order.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/heze/validator.md#execution-requests
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/heze/validator.md#execution-requests
 func decodeRequests(c *types.Config, list []data) (*izar.ExecutionRequests, error) {
 	r := &izar.ExecutionRequests{}
 	previous := -1

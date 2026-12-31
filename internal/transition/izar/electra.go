@@ -9,13 +9,13 @@ import (
 	"github.com/geanlabs/gean/internal/types/izar"
 )
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#modified-is_eligible_for_activation_queue
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/electra/beacon-chain.md#modified-is_eligible_for_activation_queue
 func isEligibleForActivationQueue(c *types.Config, v *izar.Validator) bool {
 	return v.ActivationEligibilityEpoch == types.FarFutureEpoch &&
 		v.EffectiveBalance >= c.MinActivationBalance
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#modified-process_registry_updates
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/electra/beacon-chain.md#modified-process_registry_updates
 func ProcessRegistryUpdates(c *types.Config, s *izar.BeaconState) error {
 	currentEpoch := getCurrentEpoch(c, s)
 	activationEpoch := computeActivationExitEpoch(c, currentEpoch)
@@ -35,7 +35,7 @@ func ProcessRegistryUpdates(c *types.Config, s *izar.BeaconState) error {
 	return nil
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#modified-process_slashings
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/electra/beacon-chain.md#modified-process_slashings
 func ProcessSlashings(c *types.Config, s *izar.BeaconState) error {
 	epoch := getCurrentEpoch(c, s)
 	totalBalance, err := getTotalActiveBalance(c, s)
@@ -70,7 +70,7 @@ func ProcessSlashings(c *types.Config, s *izar.BeaconState) error {
 	return nil
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#new-process_pending_consolidations
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/electra/beacon-chain.md#new-process_pending_consolidations
 func ProcessPendingConsolidations(c *types.Config, s *izar.BeaconState) error {
 	nextEpoch := getCurrentEpoch(c, s) + 1
 	next := 0
@@ -93,19 +93,19 @@ func ProcessPendingConsolidations(c *types.Config, s *izar.BeaconState) error {
 	return nil
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#new-is_eligible_for_partial_withdrawals
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/electra/beacon-chain.md#new-is_eligible_for_partial_withdrawals
 func isEligibleForPartialWithdrawals(c *types.Config, v *izar.Validator, balance types.Gwei) bool {
 	return v.ExitEpoch == types.FarFutureEpoch &&
 		v.EffectiveBalance >= c.MinActivationBalance &&
 		balance > c.MinActivationBalance
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#new-update_pending_partial_withdrawals
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/electra/beacon-chain.md#new-update_pending_partial_withdrawals
 func updatePendingPartialWithdrawals(s *izar.BeaconState, processed uint64) {
 	s.PendingPartialWithdrawals = s.PendingPartialWithdrawals[processed:]
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#new-get_committee_indices
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/electra/beacon-chain.md#new-get_committee_indices
 func getCommitteeIndices(committeeBits []byte) []types.CommitteeIndex {
 	var indices []types.CommitteeIndex
 	for i := range uint64(len(committeeBits)) * 8 {
@@ -116,7 +116,7 @@ func getCommitteeIndices(committeeBits []byte) []types.CommitteeIndex {
 	return indices
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#modified-initiate_validator_exit
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/electra/beacon-chain.md#modified-initiate_validator_exit
 func initiateValidatorExit(c *types.Config, s *izar.BeaconState, index types.ValidatorIndex) error {
 	v := &s.Validators[index]
 	if v.ExitEpoch != types.FarFutureEpoch {
@@ -140,7 +140,7 @@ func initiateValidatorExit(c *types.Config, s *izar.BeaconState, index types.Val
 // checks on the committees and the length of the aggregation bits, so each committee is computed
 // once. A slot's committees are disjoint, so no validator appears twice.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#modified-get_attesting_indices
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/electra/beacon-chain.md#modified-get_attesting_indices
 func GetAttestingIndices(c *types.Config, s *izar.BeaconState, attestation *izar.Attestation) ([]types.ValidatorIndex, error) {
 	committees, err := GetBeaconCommittees(c, s, attestation.Data.Slot)
 	if err != nil {
@@ -175,7 +175,7 @@ func GetAttestingIndices(c *types.Config, s *izar.BeaconState, attestation *izar
 	return attesters, nil
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#new-get_pending_balance_to_withdraw
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/electra/beacon-chain.md#new-get_pending_balance_to_withdraw
 func getPendingBalanceToWithdraw(s *izar.BeaconState, index types.ValidatorIndex) (types.Gwei, error) {
 	var balance types.Gwei
 	for _, withdrawal := range s.PendingPartialWithdrawals {
@@ -189,7 +189,7 @@ func getPendingBalanceToWithdraw(s *izar.BeaconState, index types.ValidatorIndex
 	return balance, nil
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#new-compute_consolidation_epoch_and_update_churn
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/electra/beacon-chain.md#new-compute_consolidation_epoch_and_update_churn
 func computeConsolidationEpochAndUpdateChurn(c *types.Config, s *izar.BeaconState, balance types.Gwei) (types.Epoch, error) {
 	earliest := max(s.EarliestConsolidationEpoch, computeActivationExitEpoch(c, getCurrentEpoch(c, s)))
 	perEpochChurn, err := getConsolidationChurnLimit(c, s)
@@ -205,7 +205,7 @@ func computeConsolidationEpochAndUpdateChurn(c *types.Config, s *izar.BeaconStat
 	return s.EarliestConsolidationEpoch, err
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/electra/beacon-chain.md#new-initiate_validator_consolidation
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/electra/beacon-chain.md#new-initiate_validator_consolidation
 func initiateValidatorConsolidation(c *types.Config, s *izar.BeaconState, source, target types.ValidatorIndex) error {
 	v := &s.Validators[source]
 	exitEpoch, err := computeConsolidationEpochAndUpdateChurn(c, s, v.EffectiveBalance)

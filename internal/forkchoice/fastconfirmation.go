@@ -13,7 +13,7 @@ import (
 // FastConfirmation finds the latest block that stays in the chain as long as votes arrive within their slot and no more
 // than CONFIRMATION_BYZANTINE_THRESHOLD percent of the stake is dishonest. It is not safe for concurrent use, like its Store.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fast-confirmation.md#fastconfirmationstore
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/fast-confirmation.md#fastconfirmationstore
 type FastConfirmation struct {
 	store *Store
 	// committeeAt returns every attester of a slot, by the state of the last block of the chain that is no later.
@@ -45,7 +45,7 @@ func NewFastConfirmation(s *Store, committeeAt func(types.Root, types.Slot) ([]t
 	return f
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fast-confirmation.md#get_fast_confirmation_store
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/fast-confirmation.md#get_fast_confirmation_store
 func (f *FastConfirmation) reset() {
 	at := f.store.finalized
 	f.Confirmation = Confirmation{
@@ -72,7 +72,7 @@ func (f *FastConfirmation) RanIn(slot types.Slot) bool { return f.ran && f.slot 
 // the slot's attestations are due. A second call in a slot does nothing. After a slot without a run, and after an error,
 // it starts over from the finalized block, as votes may not have come in time.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fast-confirmation.md#on_fast_confirmation
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/fast-confirmation.md#on_fast_confirmation
 func (f *FastConfirmation) Run() error {
 	slot := f.store.CurrentSlot()
 	if f.RanIn(slot) {
@@ -99,7 +99,7 @@ func (f *FastConfirmation) begin(slot types.Slot) *confirming {
 	return r
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fast-confirmation.md#update_fast_confirmation_variables
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/fast-confirmation.md#update_fast_confirmation_variables
 func (f *FastConfirmation) update(slot types.Slot) {
 	f.PreviousHead, f.CurrentHead = f.CurrentHead, f.store.Head().Root
 	if uint64(slot+1)%f.store.config.SlotsPerEpoch == 0 {
@@ -203,7 +203,7 @@ func (r *confirming) source(observed izar.Checkpoint) *balances {
 
 // headState returns the balances of the head's state, advanced to the current epoch.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fast-confirmation.md#get_pulled_up_head_state
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/fast-confirmation.md#get_pulled_up_head_state
 func (r *confirming) headState() *balances {
 	if r.pulledUp == nil {
 		voters, err := r.votersAt(izar.Checkpoint{Epoch: r.epoch, Root: r.blocks[r.head].root})
@@ -314,7 +314,7 @@ func (r *confirming) weigh(b *balances, start, end types.Slot) committeeWeight {
 	return w
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fast-confirmation.md#compute_adversarial_weight
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/fast-confirmation.md#compute_adversarial_weight
 func (r *confirming) adversarial(b *balances, start, end types.Slot) types.Gwei {
 	w := r.weigh(b, start, end)
 	return saturatingSub(w.all/100*r.threshold(), w.equivocating)
@@ -323,7 +323,7 @@ func (r *confirming) adversarial(b *balances, start, end types.Slot) types.Gwei 
 // emptySlotDiscount returns the weight of the votes for the parent that were cast in the empty slots before block i, less
 // what of it may be dishonest.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fast-confirmation.md#modified-compute_empty_slot_support_discount
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/gloas/fast-confirmation.md#modified-compute_empty_slot_support_discount
 func (r *confirming) emptySlotDiscount(b *balances, i int) types.Gwei {
 	block := &r.blocks[i]
 	start := r.blocks[block.parent].slot + 1
@@ -350,7 +350,7 @@ func (r *confirming) emptySlotDiscount(b *balances, i int) types.Gwei {
 
 // oneConfirmed reports whether block i outweighs any that conflicts with it, whatever the votes still to come.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fast-confirmation.md#is_one_confirmed
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/fast-confirmation.md#is_one_confirmed
 func (r *confirming) oneConfirmed(b *balances, i int) bool {
 	block := &r.blocks[i]
 	if b == nil || r.Optimistic(Node{Root: block.root, Status: Empty}) {
@@ -368,7 +368,7 @@ func (r *confirming) oneConfirmed(b *balances, i int) bool {
 // chain returns the blocks after one up to block i, oldest first, or none if i does not descend from it. If after is -1,
 // it starts with the child of the oldest block.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fast-confirmation.md#get_ancestor_roots
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/fast-confirmation.md#get_ancestor_roots
 func (r *confirming) chain(i, after int) []int {
 	var blocks []int
 	for ; i > max(after, 0) && r.blocks[i].parent >= 0; i = r.blocks[i].parent {
@@ -383,7 +383,7 @@ func (r *confirming) chain(i, after int) []int {
 
 // chainSafe reports whether the confirmed chain, from the observed justified block on, still holds as an epoch starts.
 //
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fast-confirmation.md#is_confirmed_chain_safe
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/fast-confirmation.md#is_confirmed_chain_safe
 func (r *confirming) chainSafe(confirmed int) bool {
 	observed := r.CurrentObserved
 	if r.checkpointBlock(confirmed, observed.Epoch) != observed.Root {
@@ -454,7 +454,7 @@ func (r *confirming) targetJustified() bool { return 3*r.honestSupport() >= 2*r.
 // recentSource reports whether votes for block i have a source that will not be filtered out in this epoch or the next.
 func (r *confirming) recentSource(i int) bool { return r.votingSource(i).Epoch+2 >= r.epoch }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fast-confirmation.md#find_latest_confirmed_descendant
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/fast-confirmation.md#find_latest_confirmed_descendant
 func (r *confirming) confirmedDescendant(confirmed int) int {
 	atStart := r.slot == r.epochStart
 	headJustifies := r.blocks[r.head].unrealized.Epoch+1 >= r.epoch
@@ -488,7 +488,7 @@ func (r *confirming) confirmedDescendant(confirmed int) int {
 	return confirmed
 }
 
-// https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fast-confirmation.md#get_latest_confirmed
+// https://github.com/ethereum/consensus-specs/blob/fcc2faa420e03a279afd49b439e8cc03d510c324/specs/phase0/fast-confirmation.md#get_latest_confirmed
 func (r *confirming) latestConfirmed() int {
 	atStart := r.slot == r.epochStart
 	confirmed, ok := r.indices[r.Confirmed]
