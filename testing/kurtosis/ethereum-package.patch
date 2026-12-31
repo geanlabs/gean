@@ -456,124 +456,20 @@ index aba2597..f8bec3b 100644
                  fail(
                      "the pq fork builds on a Heze genesis, so {0} must be 0, got {1}".format(
 diff --git a/src/prelaunch_data_generator/validator_keystores/validator_keystore_generator.star b/src/prelaunch_data_generator/validator_keystores/validator_keystore_generator.star
-index c3c77fe..8b938cb 100644
+index c3c77fe..6e91560 100644
 --- a/src/prelaunch_data_generator/validator_keystores/validator_keystore_generator.star
 +++ b/src/prelaunch_data_generator/validator_keystores/validator_keystore_generator.star
-@@ -11,7 +11,14 @@ PRYSM_PASSWORD_FILEPATH_ON_GENERATOR = "/tmp/prysm-password.txt"
+@@ -11,7 +11,9 @@ PRYSM_PASSWORD_FILEPATH_ON_GENERATOR = "/tmp/prysm-password.txt"
  
  KEYSTORES_GENERATION_TOOL_NAME = "/app/eth2-val-tools"
  
 -ETH_VAL_TOOLS_IMAGE = "ghcr.io/ethpandaops/eth2-val-tools:master"
-+ETH_VAL_TOOLS_IMAGE = "ghcr.io/ethpandaops/eth2-val-tools:master-ad2996f"
-+
-+# The last version whose ERC-8519 keystores have a checksum that leaves out the
-+# public key. Of the validator clients, only gean's reads the newer ones yet.
-+OLD_CHECKSUM_ETH_VAL_TOOLS_IMAGE = (
-+    "ghcr.io/ethpandaops/eth2-val-tools:master-a75bec2"
-+)
-+OLD_CHECKSUM_SERVICE_NAME_SUFFIX = "cl-validator-keystore-old-checksum"
++# The last version whose keystores the validator clients other than gean's read:
++# the checksum of later ones also covers the public key.
++ETH_VAL_TOOLS_IMAGE = "ghcr.io/ethpandaops/eth2-val-tools:master-a75bec2"
  
  SUCCESSFUL_EXEC_CMD_EXIT_CODE = 0
  
-@@ -61,8 +68,9 @@ def launch_prelaunch_data_generator(
-     files_artifact_mountpoints,
-     service_name_suffix,
-     docker_cache_params,
-+    image=ETH_VAL_TOOLS_IMAGE,
- ):
--    config = get_config(files_artifact_mountpoints, docker_cache_params)
-+    config = get_config(files_artifact_mountpoints, docker_cache_params, image)
- 
-     service_name = "{0}{1}".format(
-         SERVICE_NAME_PREFIX,
-@@ -89,11 +97,13 @@ def launch_prelaunch_data_generator_parallel(
-     return service_names
- 
- 
--def get_config(files_artifact_mountpoints, docker_cache_params):
-+def get_config(
-+    files_artifact_mountpoints, docker_cache_params, image=ETH_VAL_TOOLS_IMAGE
-+):
-     return ServiceConfig(
-         image=shared_utils.docker_cache_image_calc(
-             docker_cache_params,
--            ETH_VAL_TOOLS_IMAGE,
-+            image,
-         ),
-         entrypoint=ENTRYPOINT_ARGS,
-         files=files_artifact_mountpoints,
-@@ -149,15 +159,32 @@ def generate_validator_keystores(
-     )
- 
-     all_output_dirpaths = []
--    all_sub_command_strs = []
-+    generators = []
-+    sub_command_strs = {service_name: []}
-     running_total_validator_count = 0
- 
-     for idx, participant in enumerate(participants):
-         output_dirpath = NODE_KEYSTORES_OUTPUT_DIRPATH_FORMAT_STR.format(idx, "")
-         if participant.validator_count == 0:
-             all_output_dirpaths.append(output_dirpath)
-+            generators.append(None)
-             continue
- 
-+        generator = service_name
-+        if pq_chain_id != None and participant.vc_type != constants.VC_TYPE.gean:
-+            generator = SERVICE_NAME_PREFIX + OLD_CHECKSUM_SERVICE_NAME_SUFFIX
-+            if generator not in sub_command_strs:
-+                launch_prelaunch_data_generator(
-+                    plan,
-+                    {},
-+                    OLD_CHECKSUM_SERVICE_NAME_SUFFIX,
-+                    docker_cache_params,
-+                    OLD_CHECKSUM_ETH_VAL_TOOLS_IMAGE,
-+                )
-+                sub_command_strs[generator] = []
-+        generators.append(generator)
-+        all_sub_command_strs = sub_command_strs[generator]
-+
-         start_index = running_total_validator_count
-         stop_index = start_index + participant.validator_count
- 
-@@ -187,14 +214,17 @@ def generate_validator_keystores(
- 
-         running_total_validator_count += participant.validator_count
- 
--    command_str = " && ".join(all_sub_command_strs)
-+    command_results = {}
-+    for generator, all_sub_command_strs in sub_command_strs.items():
-+        command_str = " && ".join(all_sub_command_strs)
- 
--    command_result = plan.exec(
--        service_name=service_name,
--        description="Generating keystores",
--        recipe=ExecRecipe(command=["sh", "-c", command_str]),
--    )
--    plan.verify(command_result["code"], "==", SUCCESSFUL_EXEC_CMD_EXIT_CODE)
-+        command_result = plan.exec(
-+            service_name=generator,
-+            description="Generating keystores",
-+            recipe=ExecRecipe(command=["sh", "-c", command_str]),
-+        )
-+        plan.verify(command_result["code"], "==", SUCCESSFUL_EXEC_CMD_EXIT_CODE)
-+        command_results[generator] = command_result
- 
-     # Store outputs into files artifacts
-     keystore_files = []
-@@ -218,10 +248,10 @@ def generate_validator_keystores(
-             keystore_stop_index - 1,
-         )
-         artifact_name = plan.store_service_files(
--            service_name,
-+            generators[idx],
-             output_dirpath,
-             name=artifact_name,
--            depends_on=command_result["output"],
-+            depends_on=command_results[generators[idx]]["output"],
-         )
- 
-         base_dirname_in_artifact = shared_utils.path_base(output_dirpath)
 diff --git a/src/vc/gean.star b/src/vc/gean.star
 new file mode 100644
 index 0000000..82160d3

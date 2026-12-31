@@ -31,7 +31,7 @@ var ErrPassword = errors.New("wrong password, or damaged keystore")
 
 // keystore is a secret of 32 bytes, encrypted: an ERC-8519 keystore of a validator's account seed, or an EIP-2335 keystore
 // of a BLS secret key. The former derives 64 bytes instead of 32, encrypts with AES-256 instead of AES-128, has a
-// checksum that covers the public key, and takes the password as it is.
+// checksum that in newer ones also covers the public key, and takes the password as it is.
 type keystore struct {
 	Crypto struct {
 		KDF struct {
@@ -132,7 +132,9 @@ func normalize(password []byte) []byte {
 	}, norm.NFKD.Bytes(password))
 }
 
-// decrypt returns the secret, which is encrypted with a key of keySize bytes. The checksum is also of the bytes covered.
+// decrypt returns the secret, which is encrypted with a key of keySize bytes. The checksum is also of
+// the bytes covered, except in older ERC-8519 keystores, whose public key is not authenticated. Nothing in a keystore
+// tells which it is, so either is accepted.
 func (k *keystore) decrypt(password []byte, keySize int, covered []byte) (secret [32]byte, err error) {
 	kdf, params, encryption := k.Crypto.KDF, k.Crypto.KDF.Params, k.Crypto.Cipher
 	switch {
@@ -166,8 +168,10 @@ func (k *keystore) decrypt(password []byte, keySize int, covered []byte) (secret
 		return secret, err
 	}
 
-	checksum := sha256.Sum256(slices.Concat(derived[keySize:2*keySize], encryption.Message, covered))
-	if subtle.ConstantTimeCompare(checksum[:], k.Crypto.Checksum.Message) != 1 {
+	covering := sha256.Sum256(slices.Concat(derived[keySize:2*keySize], encryption.Message, covered))
+	without := sha256.Sum256(slices.Concat(derived[keySize:2*keySize], encryption.Message))
+	want := k.Crypto.Checksum.Message
+	if subtle.ConstantTimeCompare(covering[:], want)|subtle.ConstantTimeCompare(without[:], want) != 1 {
 		return secret, ErrPassword
 	}
 	block, err := aes.NewCipher(derived[:keySize])
