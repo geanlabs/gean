@@ -125,7 +125,10 @@ func (c *Chain) StateAt(ctx context.Context, slot types.Slot) (*versioned.State,
 // stateAt returns the post state of a block, brought forward to a slot if that is later.
 func (c *Chain) stateAt(ctx context.Context, block types.Root, slot types.Slot) (*versioned.State, error) {
 	var recent *versioned.State
-	if err := c.Do(ctx, func(*validate.Checker) { recent = c.Importer.RecentState(block) }); err != nil {
+	var prepared func() (*versioned.State, error)
+	if err := c.Do(ctx, func(*validate.Checker) {
+		recent, prepared = c.Importer.RecentState(block), c.Importer.Prepared(block, slot)
+	}); err != nil {
 		return nil, err
 	}
 	if recent != nil && recent.Slot() >= slot {
@@ -138,7 +141,12 @@ func (c *Chain) stateAt(ctx context.Context, block types.Root, slot types.Slot) 
 		return m.last, nil
 	}
 	s := recent
-	if s == nil {
+	if prepared != nil {
+		var err error
+		if s, err = prepared(); err != nil {
+			return nil, err
+		}
+	} else if s == nil {
 		var err error
 		if s, err = importer.Rebuild(m.rules, c.Store, block, func(types.Root) *versioned.State { return nil }); err != nil {
 			return nil, err

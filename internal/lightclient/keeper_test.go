@@ -17,7 +17,7 @@ func TestFinalizedBlock(t *testing.T) {
 	first := f.Build(f.First(), 1, 0, 0)
 	second := f.Build(first, 2, 0, 0)
 	for _, b := range []*testchain.FuluBlock{first, second} {
-		if err := st.PutBlock(b.Root, &versioned.Block{Fulu: b.Signed}, nil); err != nil {
+		if err := st.PutBlock(b.Root, &versioned.Block{Fulu: b.Signed}); err != nil {
 			t.Fatal(err)
 		}
 	}

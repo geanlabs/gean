@@ -17,12 +17,13 @@ func ParseBootnodes(list string) (peers []peer.AddrInfo, nodes []*enode.Node, er
 	number := 0
 	for line := range strings.Lines(list) {
 		number++
+		line, _, _ = strings.Cut(line, "#")
 		line = strings.TrimSpace(line)
 		if entry, ok := strings.CutPrefix(line, "- "); ok {
 			line = strings.Trim(entry, "\"' ")
 		}
 		switch {
-		case line == "" || strings.HasPrefix(line, "#"):
+		case line == "":
 		case strings.HasPrefix(line, "enr:"):
 			node, err := enode.Parse(enode.ValidSchemes, line)
 			if err != nil {

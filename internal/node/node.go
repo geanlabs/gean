@@ -28,6 +28,7 @@ import (
 	"github.com/geanlabs/gean/internal/da"
 	"github.com/geanlabs/gean/internal/execution"
 	"github.com/geanlabs/gean/internal/importer"
+	"github.com/geanlabs/gean/internal/network"
 	"github.com/geanlabs/gean/internal/p2p"
 	"github.com/geanlabs/gean/internal/p2p/validate"
 	"github.com/geanlabs/gean/internal/store"
@@ -35,17 +36,18 @@ import (
 	"github.com/geanlabs/gean/internal/telemetry"
 	transition "github.com/geanlabs/gean/internal/transition/izar"
 	"github.com/geanlabs/gean/internal/types"
-	"github.com/geanlabs/gean/internal/types/versioned"
 )
 
 // Config is what the operator decides.
 type Config struct {
-	// NetworkDir has the network's config.yaml and genesis.ssz, and DataDir what the node keeps.
-	NetworkDir, DataDir string
+	// Network is the name of a public network, or a directory with the config.yaml and genesis.ssz of another.
+	Network string
+	// DataDir has what the node keeps.
+	DataDir string
 	// ExecutionURL is the Engine API endpoint, and JWTSecretFile the key for it.
 	ExecutionURL, JWTSecretFile string
 	// CheckpointURL is a Beacon API server whose finalized block an empty store starts from. Without it
-	// that is the genesis block.
+	// that is the genesis block, which a public network cannot start from.
 	CheckpointURL string
 	// Port is for libp2p, over UDP and TCP, and DiscoveryPort for discv5 over UDP.
 	Port, DiscoveryPort int
@@ -106,7 +108,7 @@ func Run(asked context.Context, cfg Config) (err error) {
 	if cfg.Verify == nil {
 		cfg.Verify = xmss.Verify
 	}
-	network, err := loadNetwork(cfg.NetworkDir, cfg.Bootnodes)
+	files, err := loadNetwork(cfg.Network, cfg.Bootnodes)
 	if err != nil {
 		return fmt.Errorf("network files: %w", err)
 	}
@@ -114,7 +116,7 @@ func Run(asked context.Context, cfg Config) (err error) {
 	if err != nil {
 		return err
 	}
-	c, genesis := network.config, network.genesis.State
+	c, genesis := files.config, files.genesis
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return err
 	}
@@ -130,7 +132,8 @@ func Run(asked context.Context, cfg Config) (err error) {
 		}
 	}()
 	st := store.New(c, backend)
-	i, err := openChain(ctx, &cfg, network, st)
+	defer st.Close()
+	i, err := openChain(ctx, &cfg, files, st)
 	if err != nil {
 		return err
 	}
@@ -169,7 +172,7 @@ func Run(asked context.Context, cfg Config) (err error) {
 	var recorder *telemetry.Recorder
 	if !cfg.Telemetry.None() {
 		recorder, err = telemetry.New(telemetry.Options{
-			Events: cfg.Telemetry, Config: c, GenesisRoot: genesis.GenesisValidatorsRoot(), GenesisTime: genesis.GenesisTime(),
+			Events: cfg.Telemetry, Config: c, GenesisRoot: genesis.ValidatorsRoot, GenesisTime: genesis.Time,
 			Version: version.String(), Registry: registry,
 		})
 		if err != nil {
@@ -182,7 +185,7 @@ func Run(asked context.Context, cfg Config) (err error) {
 	engine := execution.NewClient(c, cfg.ExecutionURL, secret, cfg.Clock)
 	n.chain, err = chain.New(ctx, chain.Options{
 		Config: c, Importer: i, Store: st, Clock: cfg.Clock, Engine: engine,
-		GenesisRoot: genesis.GenesisValidatorsRoot(), GenesisTimeMs: genesis.GenesisTime() * 1000,
+		GenesisRoot: genesis.ValidatorsRoot, GenesisTimeMs: genesis.Time * 1000,
 		Sampled: sampled, Custody: custody,
 		Wanted:    func(from peer.ID, missing validate.Missing) { n.syncer.Want(from, missing) },
 		Submit:    func(ctx context.Context, column any) error { return n.gossip.Submit(ctx, column) },
@@ -191,8 +194,8 @@ func Run(asked context.Context, cfg Config) (err error) {
 	if err != nil {
 		return err
 	}
-	n.peers = p2p.New(ctx, c, n.host, genesis.GenesisValidatorsRoot(), n.chain)
-	n.gossip = p2p.NewGossip(c, n.host, genesis.GenesisValidatorsRoot(), n.chain, cfg.Clock, recorder)
+	n.peers = p2p.New(ctx, c, n.host, genesis.ValidatorsRoot, n.chain)
+	n.gossip = p2p.NewGossip(c, n.host, genesis.ValidatorsRoot, n.chain, cfg.Clock, recorder)
 	n.syncer = syncer.New(ctx, n.chain, n.peers)
 
 	var servers []*httpapi.Server
@@ -227,13 +230,13 @@ func Run(asked context.Context, cfg Config) (err error) {
 	if err := n.updateTopics(ctx, epoch); err != nil {
 		return err
 	}
-	if err := n.host.StartDiscovery(cfg.DiscoveryPort, cfg.AdvertiseIP, network.nodes, n.peers.Admits); err != nil {
+	if err := n.host.StartDiscovery(cfg.DiscoveryPort, cfg.AdvertiseIP, files.nodes, n.peers.Admits); err != nil {
 		return err
 	}
-	group.Go(func() { n.host.ConnectBootnodes(ctx, network.peers) })
-	n.host.StartBootnodeRedial(ctx, network.peers)
+	group.Go(func() { n.host.ConnectBootnodes(ctx, files.peers) })
+	n.host.StartBootnodeRedial(ctx, files.peers)
 	group.Go(n.syncer.Run)
-	group.Go(func() { n.everySlot(ctx, epoch, genesis.GenesisTime()*1000) })
+	group.Go(func() { n.everySlot(ctx, epoch, genesis.Time*1000) })
 
 	select {
 	case <-ctx.Done():
@@ -245,15 +248,17 @@ func Run(asked context.Context, cfg Config) (err error) {
 }
 
 // openChain returns the importer of the chain in the store, after starting one if there is none.
-func openChain(ctx context.Context, cfg *Config, network *network, st *store.Store) (*importer.Importer, error) {
-	c, genesis := network.config, network.genesis.State
+func openChain(ctx context.Context, cfg *Config, files *chainFiles, st *store.Store) (*importer.Importer, error) {
+	c, genesis := files.config, files.genesis
 	i, err := importer.Open(c, st, cfg.Verify)
 	if errors.Is(err, store.ErrEmpty) {
-		anchor := network.genesis
+		anchor := files.genesisAnchor
 		if cfg.CheckpointURL != "" {
 			if anchor, err = fetchCheckpoint(ctx, c, cfg.CheckpointURL, genesis); err != nil {
 				return nil, fmt.Errorf("checkpoint: %w", err)
 			}
+		} else if anchor == nil {
+			return nil, fmt.Errorf("%s needs --checkpoint-sync-url, as gean does not run the forks that it started with", cfg.Network)
 		}
 		i, err = importer.New(c, st, anchor.Block, anchor.State, cfg.Verify)
 	}
@@ -265,11 +270,11 @@ func openChain(ctx context.Context, cfg *Config, network *network, st *store.Sto
 	if err != nil {
 		return nil, err
 	}
-	if s.GenesisTime() != genesis.GenesisTime() || s.GenesisValidatorsRoot() != genesis.GenesisValidatorsRoot() {
+	if checkpoint.GenesisOf(s) != genesis {
 		return nil, fmt.Errorf("%s has the chain of another network", cfg.DataDir)
 	}
 	now := clock.UnixMilli(cfg.Clock)
-	epoch := transition.ComputeEpochAtSlot(c, types.Slot((now-min(now, genesis.GenesisTime()*1000))/c.SlotDurationMs))
+	epoch := transition.ComputeEpochAtSlot(c, types.Slot((now-min(now, genesis.Time*1000))/c.SlotDurationMs))
 	recent, err := i.Rules().WithinWeakSubjectivityPeriod(s, epoch)
 	if err != nil {
 		return nil, err
@@ -279,14 +284,14 @@ func openChain(ctx context.Context, cfg *Config, network *network, st *store.Sto
 			"compare the head with a source you trust, or start an empty data directory from a checkpoint", root, s.Slot())
 	}
 	logger.Info(logger.Node, "starting from finalized block %x of slot %d", root, s.Slot())
-	if err := i.OnTick(max(now, genesis.GenesisTime()*1000)); err != nil {
+	if err := i.OnTick(max(now, genesis.Time*1000)); err != nil {
 		return nil, err
 	}
 	return i, i.Replay()
 }
 
 // fetchCheckpoint tries a few times, as the server may be starting too.
-func fetchCheckpoint(ctx context.Context, c *types.Config, url string, genesis *versioned.State) (*checkpoint.Anchor, error) {
+func fetchCheckpoint(ctx context.Context, c *types.Config, url string, genesis network.Genesis) (*checkpoint.Anchor, error) {
 	for attempt := 1; ; attempt++ {
 		anchor, err := checkpoint.Fetch(ctx, c, url, genesis)
 		if err == nil || attempt == checkpointAttempts {

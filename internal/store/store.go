@@ -2,7 +2,8 @@
 // states that the rest can be rebuilt from.
 //
 // Each write is one atomic batch, and a crash loses the last of them at most, so what is on disk is
-// always the chain as it was at some moment.
+// always the chain as it was at some moment. States are so large that they are saved apart from the
+// rest, in the background, and one may be missing.
 package store
 
 import (
@@ -10,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"sync"
 
 	"github.com/geanlabs/gean/internal/core/storage"
 	"github.com/geanlabs/gean/internal/types"
@@ -27,7 +29,7 @@ const (
 	// chain has an Entry by slot and block root. Up to the finalized block it holds the finalized chain
 	// alone, and past it every block.
 	chain storage.Table = "chain"
-	// states has states by slot and block root.
+	// states has the length of a state by slot and block root, and its pieces by those and their number.
 	states storage.Table = "states"
 	meta   storage.Table = "meta"
 )
@@ -55,11 +57,14 @@ func (e *Entry) BuildsOnPayload(parent *Entry) bool { return e.ParentHash == par
 type Store struct {
 	config  *types.Config
 	backend storage.Backend
+	saves   saves
 }
 
-// New returns the store on a backend, which the caller closes.
+// New returns the store on a backend, which the caller closes after it.
 func New(c *types.Config, backend storage.Backend) *Store {
-	return &Store{config: c, backend: backend}
+	s := &Store{config: c, backend: backend}
+	s.saves.saved = sync.NewCond(&s.saves.mu)
+	return s
 }
 
 func slotKey(slot types.Slot, rest ...byte) []byte {
@@ -123,6 +128,12 @@ func (b *batch) put(table storage.Table, key, value []byte) {
 	}
 }
 
+func (b *batch) deleteRange(table storage.Table, start, end []byte) {
+	if b.err == nil {
+		b.err = b.DeleteRange(table, start, end)
+	}
+}
+
 func (b *batch) delete(table storage.Table, keys ...[]byte) {
 	if b.err == nil {
 		b.err = b.DeleteBatch(table, keys)
@@ -163,22 +174,18 @@ func (b *batch) putColumn(sidecar *izar.DataColumnSidecar) {
 
 // Init starts the chain of an empty store at a finalized block and its post state.
 func (s *Store) Init(root types.Root, block *versioned.Block, state *versioned.State) error {
+	if err := s.save(blockKey(block.Slot(), root), state); err != nil {
+		return err
+	}
 	return s.write(func(b *batch) {
-		b.putSSZ(states, blockKey(block.Slot(), root), nil, state.Value())
 		b.putBlock(root, block)
 		b.put(meta, finalizedKey, blockKey(block.Slot(), root))
 	})
 }
 
-// PutBlock stores a block, and its post state unless that is nil.
-func (s *Store) PutBlock(root types.Root, block *versioned.Block, state *versioned.State) error {
-	return s.write(func(b *batch) {
-		// The state is first, as the batch's buffer is made to fit what it begins with.
-		if state != nil {
-			b.putSSZ(states, blockKey(block.Slot(), root), nil, state.Value())
-		}
-		b.putBlock(root, block)
-	})
+// PutBlock stores a block.
+func (s *Store) PutBlock(root types.Root, block *versioned.Block) error {
+	return s.write(func(b *batch) { b.putBlock(root, block) })
 }
 
 // PutEnvelope stores the payload envelope of a block of slot.
@@ -254,16 +261,8 @@ func (s *Store) Envelope(root types.Root) (*versioned.Envelope, error) {
 	return versioned.DecodeEnvelope(s.config, encoded.Slot, encoded.SSZ)
 }
 
-// State returns the post state of a block of slot.
-func (s *Store) State(slot types.Slot, root types.Root) (*versioned.State, error) {
-	value, err := s.get(states, blockKey(slot, root))
-	if err != nil || value == nil {
-		return nil, err
-	}
-	return versioned.DecodeState(s.config, slot, value)
-}
-
-// Finalized returns the slot and root of the finalized block.
+// Finalized returns the slot and root of the block that the chain starts from: the last finalized one whose
+// state is stored.
 func (s *Store) Finalized() (types.Slot, types.Root, error) {
 	value, err := s.get(meta, finalizedKey)
 	if err != nil {

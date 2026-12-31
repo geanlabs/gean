@@ -2,6 +2,7 @@ package storage
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 )
 
@@ -95,6 +96,29 @@ func TestDelete(t *testing.T) {
 		}
 		if string(get(t, b, tableB, "k2")) != "v2" {
 			t.Fatal("k2 should still exist")
+		}
+	})
+}
+
+func TestDeleteRange(t *testing.T) {
+	forEachBackend(t, func(t *testing.T, b Backend) {
+		put(t, b, "t", kv("a", "1"), kv("b", "2"), kv("b1", "3"), kv("c", "4"))
+		put(t, b, "u", kv("b", "5"))
+		wb, err := b.BeginWrite()
+		if err != nil {
+			t.Fatal(err)
+		}
+		// What comes after it in the batch stays.
+		if err := errors.Join(wb.DeleteRange("t", []byte("b"), []byte("c")), wb.PutBatch("t", []KV{kv("b2", "6")}), wb.Commit()); err != nil {
+			t.Fatal(err)
+		}
+		for key, want := range map[string]string{"a": "1", "b": "", "b1": "", "b2": "6", "c": "4"} {
+			if got := get(t, b, "t", key); string(got) != want {
+				t.Errorf("%s: %q, want %q", key, got, want)
+			}
+		}
+		if got := get(t, b, "u", "b"); string(got) != "5" {
+			t.Errorf("another table has %q, want 5", got)
 		}
 	})
 }

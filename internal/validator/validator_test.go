@@ -100,7 +100,7 @@ func TestValidatorsFinalize(t *testing.T) {
 	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "eth.node.id=node-1")
 	dir := t.TempDir()
 	cfg := Config{
-		NetworkDir: dir, DataDir: filepath.Join(dir, "data"), KeysDir: filepath.Join(dir, "keys"), SecretsDir: filepath.Join(dir, "secrets"),
+		Network: dir, DataDir: filepath.Join(dir, "data"), KeysDir: filepath.Join(dir, "keys"), SecretsDir: filepath.Join(dir, "secrets"),
 		Leaves: keys.Range{Last: 255}, Slots: keys.Range{Last: 255}, NewKeys: true, FeeRecipient: types.ExecutionAddress{5}, GasLimit: 50_000_000,
 		Graffiti: [32]byte{'g'}, MetricsAddress: "127.0.0.1:18064",
 		Telemetry: telemetry.Events{Orbit: true}, Version: "gean",
@@ -253,7 +253,7 @@ func TestValidatorsAcrossForks(t *testing.T) {
 	const hezeEpoch, izarEpoch = 1, 5
 	dir := t.TempDir()
 	cfg := Config{
-		NetworkDir: dir, DataDir: filepath.Join(dir, "data"), KeysDir: filepath.Join(dir, "keys"), SecretsDir: filepath.Join(dir, "secrets"),
+		Network: dir, DataDir: filepath.Join(dir, "data"), KeysDir: filepath.Join(dir, "keys"), SecretsDir: filepath.Join(dir, "secrets"),
 		BLSKeysDir: filepath.Join(dir, "bls-keys"), BLSSecretsDir: filepath.Join(dir, "bls-secrets"),
 		Leaves: keys.Range{Last: 255}, Slots: keys.Range{Last: 255}, NewKeys: true, FeeRecipient: types.ExecutionAddress{5}, GasLimit: 50_000_000,
 		MetricsAddress: "127.0.0.1:18065",
@@ -521,7 +521,7 @@ func TestValidatorsFromFulu(t *testing.T) {
 	const gloasEpoch = 2
 	dir := t.TempDir()
 	cfg := Config{
-		NetworkDir: dir, DataDir: filepath.Join(dir, "data"), BLSKeysDir: filepath.Join(dir, "bls-keys"), BLSSecretsDir: filepath.Join(dir, "bls-secrets"),
+		Network: dir, DataDir: filepath.Join(dir, "data"), BLSKeysDir: filepath.Join(dir, "bls-keys"), BLSSecretsDir: filepath.Join(dir, "bls-secrets"),
 		NewKeys: true, FeeRecipient: types.ExecutionAddress{5}, GasLimit: 50_000_000,
 	}
 	blocks := testchain.NewFulu(t, gloasEpoch)

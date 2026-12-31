@@ -171,7 +171,7 @@ func (n *network) file(name, content string) string {
 func (n *network) config(name string) node.Config {
 	n.t.Helper()
 	return node.Config{
-		NetworkDir: filepath.Join(n.dir, "network"), DataDir: filepath.Join(n.dir, name),
+		Network: filepath.Join(n.dir, "network"), DataDir: filepath.Join(n.dir, name),
 		ExecutionURL: n.executionURL, JWTSecretFile: n.secret, Port: freePort(n.t), AdvertiseIP: net.IPv4(127, 0, 0, 1),
 		APIAddress: fmt.Sprintf("127.0.0.1:%d", freePort(n.t)), MetricsAddress: fmt.Sprintf("127.0.0.1:%d", freePort(n.t)),
 		Clock: n.now, Verify: testchain.AnySignature,
@@ -204,13 +204,15 @@ func TestNodesSync(t *testing.T) {
 	// The first node's store has the chain.
 	backend, err := storage.NewPebbleBackend(filepath.Join(n.dir, "a", "chain"))
 	check(t, err)
-	i, err := importer.New(c, store.New(c, backend), &versioned.Block{Izar: chain.Genesis.Signed}, &versioned.State{Izar: chain.Genesis.State}, testchain.AnySignature)
+	st := store.New(c, backend)
+	i, err := importer.New(c, st, &versioned.Block{Izar: chain.Genesis.Signed}, &versioned.State{Izar: chain.Genesis.State}, testchain.AnySignature)
 	check(t, err)
 	check(t, i.OnTick(clock.UnixMilli(now)))
 	for _, b := range blocks {
 		check(t, i.OnBlock(&versioned.Block{Izar: b.Signed}))
 		check(t, i.OnPayloadStatus(&versioned.Envelope{Izar: b.Envelope}, execution.PayloadStatus{Validity: execution.Valid}))
 	}
+	st.Wait()
 	check(t, backend.Close())
 
 	a, b := n.config("a"), n.config("b")
@@ -240,5 +242,14 @@ func TestStopWhileStarting(t *testing.T) {
 	cancel()
 	if err := node.Run(ctx, n.config("a")); err != nil {
 		t.Errorf("node: %v", err)
+	}
+}
+
+// gean cannot read the genesis state of a public network, so a new node has to get a later one.
+func TestPublicNetworkNeedsCheckpoint(t *testing.T) {
+	n := &network{t: t, dir: t.TempDir()}
+	cfg := node.Config{Network: "hoodi", DataDir: filepath.Join(n.dir, "a"), JWTSecretFile: n.file("jwt", strings.Repeat("ab", 32))}
+	if err := node.Run(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "--checkpoint-sync-url") {
+		t.Errorf("error %v, want one that asks for a checkpoint", err)
 	}
 }

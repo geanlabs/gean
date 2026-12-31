@@ -197,7 +197,6 @@ func checkAnchor(t *testing.T, config *types.Config, block *versioned.Block, sta
 		t.Fatal(err)
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Eth-Consensus-Version", block.Fork().String())
 		if strings.Contains(r.URL.Path, "/blocks/") {
 			_, _ = w.Write(encodedBlock)
 		} else {
@@ -205,7 +204,7 @@ func checkAnchor(t *testing.T, config *types.Config, block *versioned.Block, sta
 		}
 	}))
 	defer server.Close()
-	fetched, err := checkpoint.Fetch(t.Context(), config, server.URL, state)
+	fetched, err := checkpoint.Fetch(t.Context(), config, server.URL, checkpoint.GenesisOf(state))
 	anchors := []*checkpoint.Anchor{fetched}
 	if state.Slot() == 0 && err == nil {
 		var genesis *checkpoint.Anchor
@@ -262,6 +261,11 @@ func checkBackfill(t *testing.T, config *types.Config, st *store.Store, i *impor
 // restart opens the store again, and checks that the blocks, payloads and states are all there.
 func restart(t *testing.T, config *types.Config, st *store.Store, before *importer.Importer) {
 	t.Helper()
+	// The store starts from the finalized block once its state is saved.
+	st.Wait()
+	if err := before.OnTick(before.ForkChoice().TimeMs()); err != nil {
+		t.Fatal(err)
+	}
 	after, err := importer.Open(config, st, func(xmss.PublicKey, xmss.Message, xmss.Signature) error {
 		return errors.New("a stored signature was verified again")
 	})

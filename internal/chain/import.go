@@ -330,6 +330,7 @@ func (c *Chain) addBlock(pending *importer.PendingBlock, err error, done []func(
 		c.seen(block.ProposerIndex, block.Slot)
 		c.events.send(BlockEvent{block.Slot, pending.Root, bid, c.view.Load().optimistic})
 		c.updateHead()
+		c.prepareEpoch(block.Slot + 1)
 		if bid != nil {
 			c.takeColumns(block.Slot, pending.Root, versionedHashes(bid.BlobKZGCommitments))
 		} else if held := c.columns.Held(pending.Root); len(held) > 0 {
@@ -351,8 +352,8 @@ func (c *Chain) addBlock(pending *importer.PendingBlock, err error, done []func(
 
 // after has the chain's goroutine call f later.
 func (c *Chain) after(wait time.Duration, f func()) {
+	timer := c.Clock.NewTimer(wait)
 	c.group.Go(func() {
-		timer := c.Clock.NewTimer(wait)
 		defer timer.Stop()
 		select {
 		case <-timer.C():

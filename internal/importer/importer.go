@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/geanlabs/gean/internal/core/logger"
@@ -43,12 +44,16 @@ type Importer struct {
 	states *heldStates
 	// newest is the highest slot of a block imported.
 	newest types.Slot
-	// finalized is the finalized block that the store knows of.
-	finalized types.Root
+	// finalized is the finalized block that the store has settled. anchor is the one that the store starts from, which
+	// follows once its state is stored.
+	finalized, anchor types.Root
+	// next is the block that the store starts from once its state is saved, or empty.
+	next lightclient.Place
 	// replaying is set while blocks come from the store.
 	replaying bool
-	// checkpointStates holds states advanced to a checkpoint's epoch.
-	checkpointStates map[izar.Checkpoint]*versioned.State
+	// checkpointStates has what returns the state of a checkpoint's block advanced to its epoch. The first call advances
+	// it, and others wait for that. Any goroutine may call.
+	checkpointStates map[izar.Checkpoint]func() (*versioned.State, error)
 	// requests holds the execution requests of the payloads of those blocks, as far as they are known.
 	requests map[types.Root]*izar.ExecutionRequests
 	// invalid holds the blocks that failed the state transition, or whose payload is invalid, until finality passes them.
@@ -111,12 +116,13 @@ func start(c *types.Config, st *store.Store, root types.Root, block *versioned.B
 		store:            st,
 		newest:           block.Slot(),
 		finalized:        root,
+		anchor:           root,
 		config:           c,
 		verify:           newVerifier(verify),
 		VerifyBLS:        new(heze.Keys).Verify,
 		rules:            rules.New(c),
 		states:           newHeldStates(map[types.Root]*versioned.State{root: anchor}),
-		checkpointStates: map[izar.Checkpoint]*versioned.State{},
+		checkpointStates: map[izar.Checkpoint]func() (*versioned.State, error){},
 		requests:         map[types.Root]*izar.ExecutionRequests{},
 		invalid:          map[types.Root]refused{},
 		light:            lightclient.NewKeeper(c, st),
@@ -232,18 +238,70 @@ func (i *Importer) PayloadJudged(block types.Root) bool { return i.invalid[block
 //
 // https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/fork-choice.md#store_target_checkpoint_state
 func (i *Importer) checkpointState(checkpoint izar.Checkpoint) (*versioned.State, error) {
-	if s, ok := i.checkpointStates[checkpoint]; ok {
-		return s, nil
+	advanced := i.checkpointStates[checkpoint]
+	if advanced == nil {
+		var err error
+		if advanced, err = i.advance(checkpoint); err != nil {
+			return nil, err
+		}
 	}
-	s, err := i.State(checkpoint.Root)
+	s, err := advanced()
+	if err != nil {
+		delete(i.checkpointStates, checkpoint)
+	}
+	return s, err
+}
+
+// advance adds what returns the state of a checkpoint. The state is only advanced once that is called.
+func (i *Importer) advance(checkpoint izar.Checkpoint) (func() (*versioned.State, error), error) {
+	parent, err := i.State(checkpoint.Root)
 	if err != nil {
 		return nil, err
 	}
-	if s, err = i.rules.Advance(s, transition.ComputeStartSlotAtEpoch(i.config, checkpoint.Epoch)); err != nil {
+	advanced := sync.OnceValues(func() (*versioned.State, error) {
+		s, err := i.rules.Advance(parent, transition.ComputeStartSlotAtEpoch(i.config, checkpoint.Epoch))
+		if err != nil {
+			return nil, err
+		}
+		if s != parent {
+			rules.Share(s, parent)
+		}
+		return s, nil
+	})
+	i.checkpointStates[checkpoint] = advanced
+	return advanced, nil
+}
+
+// PrepareEpoch returns a function that advances the state of a block to a later epoch, so that the first block of that
+// epoch finds it done. The function takes long, and any goroutine may call it. It is nil if somebody asked for the state
+// before.
+func (i *Importer) PrepareEpoch(block types.Root, epoch types.Epoch) (func() error, error) {
+	checkpoint := izar.Checkpoint{Epoch: epoch, Root: block}
+	if i.checkpointStates[checkpoint] != nil {
+		return nil, nil
+	}
+	advanced, err := i.advance(checkpoint)
+	if err != nil {
 		return nil, err
 	}
-	i.checkpointStates[checkpoint] = s
-	return s, nil
+	return func() error {
+		s, err := advanced()
+		if err != nil {
+			return err
+		}
+		// What these compute is cached, and serves the blocks of the epoch too.
+		if _, err := i.rules.Committees(s, s.Slot()); err != nil {
+			return err
+		}
+		_, err = i.rules.Root(s)
+		return err
+	}, nil
+}
+
+// Prepared returns a function that gives the state of a block advanced to the start of slot's epoch, or nil if nobody asked
+// for that state before. The function may have to wait for the state, and any goroutine may call it.
+func (i *Importer) Prepared(block types.Root, slot types.Slot) func() (*versioned.State, error) {
+	return i.checkpointStates[izar.Checkpoint{Epoch: transition.ComputeEpochAtSlot(i.config, slot), Root: block}]
 }
 
 // OnTick moves the chain's time forward, to a Unix time in milliseconds.
@@ -346,6 +404,8 @@ type PendingBlock struct {
 	verify       *verifier
 	verifyBLS    heze.SignatureVerifier
 	parent, post *versioned.State
+	// prepared gives the parent's state advanced to the block's epoch. It is nil if nobody asked for that before.
+	prepared func() (*versioned.State, error)
 	// invalid is set if the block can never be imported, whoever sends it.
 	invalid bool
 }
@@ -388,6 +448,7 @@ func (i *Importer) CheckBlock(signed *versioned.Block) (*PendingBlock, error) {
 	}
 	return &PendingBlock{
 		Root: root, Signed: signed, rules: i.rules, verify: i.verifier(), verifyBLS: i.verifiers().BLS, parent: parent,
+		prepared: i.Prepared(block.ParentRoot, block.Slot),
 	}, nil
 }
 
@@ -409,8 +470,15 @@ func (p *PendingBlock) Transition() error {
 
 // apply returns the block's post state. It verifies the XMSS signatures after the rest, as all have to be good.
 func (p *PendingBlock) apply() (*versioned.State, error) {
+	before := p.parent
+	if p.prepared != nil {
+		var err error
+		if before, err = p.prepared(); err != nil {
+			return nil, err
+		}
+	}
 	var s signatures
-	post, err := p.rules.Apply(p.parent, p.Signed, rules.Verifiers{BLS: p.verifyBLS, XMSS: s.add})
+	post, err := p.rules.Apply(before, p.Signed, rules.Verifiers{BLS: p.verifyBLS, XMSS: s.add})
 	if err != nil || post.Izar == nil {
 		return post, err
 	}
@@ -452,14 +520,9 @@ func (i *Importer) AddBlock(p *PendingBlock, err error) error {
 	if err != nil {
 		return err
 	}
-	// The block is stored first, as those on it cannot be replayed without it. The first state of an
-	// epoch on each branch is what the others are rebuilt from.
+	// The block is stored first, as those on it cannot be replayed without it.
 	if !i.replaying {
-		var snapshot *versioned.State
-		if transition.ComputeEpochAtSlot(i.config, block.Slot) > transition.ComputeEpochAtSlot(i.config, p.parent.Slot()) {
-			snapshot = p.post
-		}
-		if err := i.store.PutBlock(root, signed, snapshot); err != nil {
+		if err := i.store.PutBlock(root, signed); err != nil {
 			return err
 		}
 	}
@@ -467,6 +530,15 @@ func (i *Importer) AddBlock(p *PendingBlock, err error) error {
 	if err := i.forkChoice.AddBlock(root, forkChoiceBlock(signed), forkChoicePost); err != nil {
 		i.states.remove(root)
 		return err
+	}
+	// The first state of an epoch on each branch is what the others are rebuilt from. A block that is replayed mostly has
+	// it.
+	if transition.ComputeEpochAtSlot(i.config, block.Slot) > transition.ComputeEpochAtSlot(i.config, p.parent.Slot()) {
+		if stored, err := i.store.HasState(block.Slot, root); err != nil {
+			return err
+		} else if !stored {
+			i.store.SaveState(block.Slot, root, p.post)
+		}
 	}
 	if p.Payload.Validity == execution.Valid {
 		own, _ := signed.ExecutionHashes()
@@ -840,17 +912,38 @@ func (i *Importer) settleLightClients() {
 func (i *Importer) finalize() error {
 	root := i.forkChoice.Finalized().Root
 	slot, ok := i.forkChoice.Slot(root)
-	if !ok || root == i.finalized {
+	if !ok || root == i.anchor {
 		return nil
 	}
-	s, err := i.State(root)
-	if err != nil {
+	if root != i.finalized {
+		if err := i.store.Settle(root); err != nil {
+			return err
+		}
+		i.finalized = root
+	}
+	// One whose state is being saved comes first, though a later one may be final by now. On a slow disk there would
+	// else always be a later one.
+	if i.next == (lightclient.Place{}) {
+		i.next = lightclient.Place{Slot: slot, Root: root}
+	}
+	if i.store.Saving(i.next.Root) {
+		return nil
+	}
+	if stored, err := i.store.HasState(i.next.Slot, i.next.Root); err != nil {
+		return err
+	} else if !stored {
+		s, err := i.State(root)
+		if err != nil {
+			return err
+		}
+		i.store.SaveState(slot, root, s)
+		i.next = lightclient.Place{Slot: slot, Root: root}
+		return nil
+	}
+	if err := i.store.Finalize(i.next.Slot, i.next.Root); err != nil {
 		return err
 	}
-	if err := i.store.Finalize(slot, root, s); err != nil {
-		return err
-	}
-	i.finalized = root
+	i.anchor, i.next = i.next.Root, lightclient.Place{}
 	epoch := transition.ComputeEpochAtSlot(i.config, i.forkChoice.CurrentSlot())
 	before := func(epochs types.Epoch) types.Slot {
 		return transition.ComputeStartSlotAtEpoch(i.config, epoch-min(epoch, epochs))

@@ -228,3 +228,23 @@ func TestPackChoosesOperations(t *testing.T) {
 		t.Errorf("%d exits, want %d of those that are not slashed", n, c.MaxVoluntaryExits)
 	}
 }
+
+// A block with attester slashings is invalid from the epoch that disables them, but the pool may still have some.
+func TestPackAttesterSlashingsDisabled(t *testing.T) {
+	c := gloasConfig(t)
+	s := packState(t, c)
+	slashing := &heze.AttesterSlashing{}
+	slashing.Attestation1.AttestingIndices, slashing.Attestation2.AttestingIndices = []types.ValidatorIndex{1}, []types.ValidatorIndex{1}
+	slashing.Attestation2.Data.BeaconBlockRoot[0] = 1
+	epoch := getCurrentEpoch(c, s)
+	for disabled, want := range map[types.Epoch]int{epoch: 0, epoch + 1: 1} {
+		c.AttesterSlashingsDisabledEpoch = disabled
+		body := &heze.BeaconBlockBody{}
+		if err := Pack(c, new(CommitteeCache), state.Copy(s), types.Root{}, body, &Operations{AttesterSlashings: []*heze.AttesterSlashing{slashing}}); err != nil {
+			t.Fatal(err)
+		}
+		if len(body.AttesterSlashings) != want {
+			t.Errorf("%d attester slashings in epoch %d, with them disabled from %d, want %d", len(body.AttesterSlashings), epoch, disabled, want)
+		}
+	}
+}
