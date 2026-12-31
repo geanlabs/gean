@@ -47,6 +47,7 @@ func (c *lightClient) sameSSZ(path string, data any, prefix ...byte) {
 
 // Light clients get data of Fulu's blocks in Fulu's containers, and in Gloas's once what they follow is of that.
 func TestLightClientFromFulu(t *testing.T) {
+	t.Parallel()
 	const gloasEpoch = 5
 	f := newFuluFixture(t, gloasEpoch)
 	c := &lightClient{f, map[types.Root]*versioned.Block{}, map[types.Slot]types.Root{}}

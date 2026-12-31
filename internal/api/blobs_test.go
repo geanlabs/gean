@@ -15,6 +15,7 @@ import (
 
 // The blobs come from the first half of the columns, or from any half of them.
 func TestBlobs(t *testing.T) {
+	t.Parallel()
 	if err := da.LoadSetup(); err != nil {
 		t.Fatal(err)
 	}
@@ -72,6 +73,7 @@ func TestBlobs(t *testing.T) {
 }
 
 func TestBuilders(t *testing.T) {
+	t.Parallel()
 	blocks := testchain.New(t)
 	genesis := blocks.Genesis
 	genesis.State.FinalizedCheckpoint.Epoch = 3

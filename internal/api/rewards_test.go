@@ -134,6 +134,7 @@ func (f *fixture) checkAttestationRewards(epoch types.Epoch) (up, down int) {
 }
 
 func TestRewardsInIzar(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	for _, slot := range []int{26, 32, 40, 42} {
 		b := f.blocks[min(slot, 41)-1]
@@ -203,6 +204,7 @@ func TestRewardsInIzar(t *testing.T) {
 
 // The validators do their duties in every other slot, so half of them lose, and the chain gets into an inactivity leak.
 func TestRewardsInALeak(t *testing.T) {
+	t.Parallel()
 	f := newBLSFixture(t, 1000)
 	perEpoch := types.Slot(f.config.SlotsPerEpoch)
 	for slot := types.Slot(1); slot < 8*perEpoch; slot++ {

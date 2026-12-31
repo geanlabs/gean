@@ -92,6 +92,7 @@ func (b *beaconNodes) order(q query) (order []int) {
 }
 
 func TestFittestNodeFirst(t *testing.T) {
+	t.Parallel()
 	nodes, servers := startStatusNodes(t, 8)
 	if got := nodes.order(query{}); len(got) != 0 {
 		t.Errorf("uses nodes %v before any was checked", got)
@@ -132,6 +133,7 @@ func TestFittestNodeFirst(t *testing.T) {
 
 // A node that hangs costs its time once, and one that says no is still asked first the next time.
 func TestNextNodeAnswers(t *testing.T) {
+	t.Parallel()
 	nodes, servers := startStatusNodes(t, 2)
 	for _, n := range nodes.list {
 		nodes.check(t.Context(), n)
@@ -183,6 +185,7 @@ func TestNextNodeAnswers(t *testing.T) {
 }
 
 func TestBeaconNodeAddresses(t *testing.T) {
+	t.Parallel()
 	for _, urls := range [][]string{{}, {""}, {"http://a", "http://a/"}, {"http://a", "b:5052"}} {
 		if _, err := newBeaconNodes(testchain.Config(t), urls, clock.Real{}); err == nil {
 			t.Errorf("took %q", urls)
@@ -192,6 +195,7 @@ func TestBeaconNodeAddresses(t *testing.T) {
 
 // The block of a slot is there for a node only once that node says so.
 func TestAwaitsTheNodeThatIsAsked(t *testing.T) {
+	t.Parallel()
 	c := newWatcher(t, &liveNode{})
 	c.changed = make(chan struct{})
 	a, b := c.nodes.list[0], &beaconNode{seen: map[string]types.Slot{"head": 3}}
@@ -203,6 +207,7 @@ func TestAwaitsTheNodeThatIsAsked(t *testing.T) {
 
 // Another node that takes over the watch may not have run for long, so it starts anew.
 func TestDoppelgangerWithTwoNodes(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name          string
 		first, second liveNode
@@ -242,6 +247,7 @@ func TestDoppelgangerWithTwoNodes(t *testing.T) {
 
 // A node that lacks the block of a slot has no payload vote to give, but another may.
 func TestPayloadVoteOfAnotherNode(t *testing.T) {
+	t.Parallel()
 	const votes = "/eth/v1/beacon/pool/payload_attestations"
 	data := `{"data":{"beacon_block_root":"0x` + strings.Repeat("22", 32) + `","slot":"63","payload_present":true,"blob_data_available":true}}`
 	for _, has := range []bool{true, false} {
@@ -290,6 +296,7 @@ func TestPayloadVoteOfAnotherNode(t *testing.T) {
 
 // Duties are what validators sign by, so a node that syncs is not asked for them.
 func TestNoDutiesFromSyncingNodes(t *testing.T) {
+	t.Parallel()
 	var asked atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		asked.Add(1)

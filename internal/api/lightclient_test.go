@@ -205,6 +205,7 @@ func (c *lightClient) unasked(finalized types.Slot, want []*gloas.LightClientUpd
 
 // The sync committee is silent at first, and again at the start of its next period.
 func TestLightClient(t *testing.T) {
+	t.Parallel()
 	f := newBLSFixture(t, 1000)
 	perEpoch := types.Slot(f.config.SlotsPerEpoch)
 	perPeriod := perEpoch * types.Slot(f.config.EpochsPerSyncCommitteePeriod)

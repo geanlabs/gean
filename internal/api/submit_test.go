@@ -47,6 +47,7 @@ func (f *fixture) produced() (*izar.SignedBeaconBlock, *izar.SignedExecutionPayl
 }
 
 func TestPublishBlockAndEnvelope(t *testing.T) {
+	t.Parallel()
 	for _, blobs := range []int{0, 2} {
 		f := newFixture(t)
 		f.engine.SetBlobs(blobs)
@@ -81,6 +82,7 @@ func TestPublishBlockAndEnvelope(t *testing.T) {
 
 // Another node of the validator client may have made the block, and then its blobs come along.
 func TestPublishForeignEnvelope(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	made := f.chain.Build(f.blocks[40], 43, testchain.Options{Blobs: 1})
 	encoded, err := f.config.SSZ().MarshalSSZ(made.Signed)
@@ -126,6 +128,7 @@ func TestPublishForeignEnvelope(t *testing.T) {
 }
 
 func TestSubmitVotes(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	votes := f.chain.SingleVotes(f.blocks[40], 42)
 	bad := *votes[1]
@@ -169,6 +172,7 @@ func TestSubmitVotes(t *testing.T) {
 }
 
 func TestSubmitSlashing(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	slashing := &izar.ProposerSlashing{}
 	slashing.SignedHeader1.Message = izar.BeaconBlockHeader{ProposerIndex: 3}

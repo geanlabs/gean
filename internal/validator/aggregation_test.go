@@ -68,6 +68,7 @@ func newBLSClient(t *testing.T, slot types.Slot, node *recordingNode) *client {
 
 // The proposers of Izar's first epoch are drawn again at its start, so nobody takes what they want of builders.
 func TestNoPreferencesForTheUpgrade(t *testing.T) {
+	t.Parallel()
 	const path = "/eth/v1/validator/proposer_preferences"
 	for epoch, want := range map[types.Epoch]bool{8: true, 9: false} {
 		node := &recordingNode{answers: map[string]string{path: "{}"}}
@@ -90,6 +91,7 @@ func TestNoPreferencesForTheUpgrade(t *testing.T) {
 
 // The members of the sync committee sign for the block of the next slot, whose epoch may have another committee.
 func TestSyncCommitteeOfTheNextSlot(t *testing.T) {
+	t.Parallel()
 	const path = "/eth/v1/beacon/pool/sync_committees"
 	member := &epochDuties{sync: []syncDuty{{Validator: 7}}}
 	for _, tt := range []struct {
@@ -118,6 +120,7 @@ func TestSyncCommitteeOfTheNextSlot(t *testing.T) {
 
 // A validator aggregates only if its proof selects it, and the node is told of all of them.
 func TestSubscribe(t *testing.T) {
+	t.Parallel()
 	const path = "/eth/v1/validator/beacon_committee_subscriptions"
 	node := &recordingNode{answers: map[string]string{path: "{}", "/eth/v1/validator/sync_committee_subscriptions": "{}"}}
 	c := newBLSClient(t, 60, node)
@@ -149,6 +152,7 @@ func TestSubscribe(t *testing.T) {
 
 // Before Gloas starts, nobody knows who votes on payloads in its first epoch, but the other duties are known.
 func TestDutiesBeforeGloas(t *testing.T) {
+	t.Parallel()
 	config, err := types.ParseConfig(testchain.FuluConfigYAML(t, 8))
 	if err != nil {
 		t.Fatal(err)

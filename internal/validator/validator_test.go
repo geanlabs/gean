@@ -42,6 +42,23 @@ import (
 	"github.com/geanlabs/gean/testing/testkeys"
 )
 
+// setEnv sets an environment variable that the test reads, and restores it when the test ends. It
+// does not use t.Setenv, so the test can run in parallel: no other test here reads these variables.
+func setEnv(t *testing.T, key, value string) {
+	t.Helper()
+	old, had := os.LookupEnv(key)
+	if err := os.Setenv(key, value); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if had {
+			_ = os.Setenv(key, old)
+		} else {
+			_ = os.Unsetenv(key)
+		}
+	})
+}
+
 // fastClock is a clock that starts at a time and runs faster than the system's.
 type fastClock struct {
 	clock.Real
@@ -96,8 +113,9 @@ func TestValidatorsFinalize(t *testing.T) {
 		t.Skip("runs for half a minute")
 	}
 	collected := &testcollector.Collector{}
-	t.Setenv("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", collected.GRPC(t))
-	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "eth.node.id=node-1")
+	setEnv(t, "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT", collected.GRPC(t))
+	setEnv(t, "OTEL_RESOURCE_ATTRIBUTES", "eth.node.id=node-1")
+	t.Parallel()
 	dir := t.TempDir()
 	cfg := Config{
 		Network: dir, DataDir: filepath.Join(dir, "data"), KeysDir: filepath.Join(dir, "keys"), SecretsDir: filepath.Join(dir, "secrets"),
@@ -250,6 +268,7 @@ func TestValidatorsAcrossForks(t *testing.T) {
 	if testing.Short() {
 		t.Skip("runs for most of a minute")
 	}
+	t.Parallel()
 	const hezeEpoch, izarEpoch = 1, 5
 	dir := t.TempDir()
 	cfg := Config{
@@ -433,6 +452,7 @@ func checkOrbit(t *testing.T, collected *testcollector.Collector, imported int) 
 
 // A client does not follow a node of another network, and does not propose with a VRF key that is not registered.
 func TestChecksTheNode(t *testing.T) {
+	t.Parallel()
 	c := testchain.Config(t)
 	answers := map[string]string{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -478,6 +498,7 @@ func TestChecksTheNode(t *testing.T) {
 
 // A block that the node refuses is not published. One that it does not answer for in time may be.
 func TestRefused(t *testing.T) {
+	t.Parallel()
 	c := testchain.Config(t)
 	status := http.StatusBadRequest
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -518,6 +539,7 @@ func TestValidatorsFromFulu(t *testing.T) {
 	if testing.Short() {
 		t.Skip("runs for half a minute")
 	}
+	t.Parallel()
 	const gloasEpoch = 2
 	dir := t.TempDir()
 	cfg := Config{

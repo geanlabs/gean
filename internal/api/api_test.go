@@ -136,6 +136,7 @@ func at(t *testing.T, value any, path string) any {
 }
 
 func TestEndpoints(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	root := func(b *testchain.Block) string { return fmt.Sprintf("0x%x", b.Root) }
 	head, first := f.blocks[40], f.blocks[0]
@@ -248,6 +249,7 @@ func TestEndpoints(t *testing.T) {
 
 // Blocks and states come in SSZ for those who prefer it.
 func TestSSZ(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	committee, _ := transition.PTC(f.config, f.blocks[40].State, 42)
 	for path, want := range map[string]any{
@@ -278,6 +280,7 @@ func TestSSZ(t *testing.T) {
 }
 
 func TestPosts(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	for _, tt := range []struct {
 		path, body string
@@ -300,6 +303,7 @@ func TestPosts(t *testing.T) {
 // Fork choice holds the blocks from the finalized one, slot 24, on: each as a pending, an empty and a
 // full node.
 func TestForkChoice(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	code, got := f.get("GET", "/eth/v2/debug/fork_choice", "")
 	if code != 200 {
