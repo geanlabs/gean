@@ -1,6 +1,7 @@
 package p2p
 
 import (
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"github.com/ethereum/go-ethereum/p2p/enr"
 	"github.com/libp2p/go-libp2p/core/peer"
 
+	"github.com/geanlabs/gean/internal/core/p2p/exchange"
 	"github.com/geanlabs/gean/internal/core/p2p/host"
 	"github.com/geanlabs/gean/internal/types"
 )
@@ -37,6 +39,7 @@ type pair struct {
 	hosts    [2]*host.Host
 	nodes    [2]*testNode
 	services [2]*Service
+	genesis  time.Time
 }
 
 func newPair(t *testing.T, change func(*pair)) *pair {
@@ -49,7 +52,7 @@ func newPair(t *testing.T, change func(*pair)) *pair {
 	change(p)
 	for i := range p.services {
 		if p.nodes[i] != nil {
-			p.services[i] = New(t.Context(), config, p.hosts[i], genesisRoot, p.nodes[i])
+			p.services[i] = New(t.Context(), config, p.hosts[i], genesisRoot, p.genesis, p.nodes[i])
 			p.services[i].timing = quick
 		}
 	}
@@ -92,13 +95,29 @@ func TestUselessPeersAreDisconnected(t *testing.T) {
 		"another finalized block":      func(p *pair) { p.nodes[0].conflicts = true },
 		"the dialer's finalized block": func(p *pair) { p.nodes[1].conflicts = true },
 		"impossible custody":           func(p *pair) { p.nodes[1].metaData.CustodyGroupCount = 129 },
-		"a peer that is no node":       func(p *pair) { p.nodes[1] = nil },
+		"a peer that is no node":       func(p *pair) { p.nodes[1], p.genesis = nil, time.Now().Add(time.Hour) },
 		"a dialer that is no node":     func(p *pair) { p.nodes[0] = nil },
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := newPair(t, change)
 			eventually(t, "the peer to go", func() bool { return !p.connected() })
 		})
+	}
+}
+
+// Before genesis, a peer that answers with an error may not be ready yet.
+func TestPeerWithoutStatusStaysUntilGenesis(t *testing.T) {
+	p := newPair(t, func(p *pair) {
+		p.genesis = time.Now().Add(time.Second)
+		p.nodes[1] = nil
+		exchange.New(p.hosts[1], limits).Handle(t.Context(), statusProtocol.wire(testConfig(t)), func(peer.ID, []byte) exchange.Answer {
+			return func(yield func(exchange.Chunk, error) bool) { yield(exchange.Chunk{}, errors.New("not ready")) }
+		})
+	})
+	eventually(t, "the peer to connect", p.connected)
+	eventually(t, "the peer to go", func() bool { return !p.connected() })
+	if time.Now().Before(p.genesis) {
+		t.Fatal("the peer went before genesis")
 	}
 }
 
@@ -130,7 +149,7 @@ func TestRecord(t *testing.T) {
 	}
 	t.Cleanup(h.Close)
 	node := newTestNode(t, config)
-	s := New(t.Context(), config, h, genesisRoot, node)
+	s := New(t.Context(), config, h, genesisRoot, time.Time{}, node)
 	digests := [2]types.ForkDigest{config.ComputeForkDigest(genesisRoot, 0), config.ComputeForkDigest(genesisRoot, 1)}
 	version := config.ForkVersion(types.Izar)
 

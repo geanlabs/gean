@@ -135,7 +135,7 @@ func (s *simulation) newNode(o options) *node {
 	if o.serve != nil {
 		serve = o.serve(n.chain)
 	}
-	n.syncer = New(ctx, n.chain, p2p.New(ctx, config, h, genesis.GenesisValidatorsRoot(), serve))
+	n.syncer = New(ctx, n.chain, p2p.New(ctx, config, h, genesis.GenesisValidatorsRoot(), time.Time{}, serve))
 	n.syncer.poll = 5 * time.Millisecond
 
 	n.running.Go(n.chain.Run)

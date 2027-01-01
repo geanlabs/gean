@@ -139,10 +139,14 @@ func (s *Service) check(ctx context.Context, id peer.ID, r *remote, outbound boo
 			err = s.checkMetaData(ctx, id, r)
 		}
 		var irrelevant irrelevantError
+		var refused *exchange.ResponseError
 		switch {
 		case errors.As(err, &irrelevant):
 			return GoodbyeIrrelevantNetwork, err
 		case err == nil:
+			misses = 0
+		case errors.As(err, &refused) && time.Now().Before(s.genesis):
+			// Some clients have no status until the chain starts. One banned now may still be gone at the first block.
 			misses = 0
 		default:
 			if misses++; misses == maxMisses {

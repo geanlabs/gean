@@ -194,7 +194,7 @@ func Run(asked context.Context, cfg Config) (err error) {
 	if err != nil {
 		return err
 	}
-	n.peers = p2p.New(ctx, c, n.host, genesis.ValidatorsRoot, n.chain)
+	n.peers = p2p.New(ctx, c, n.host, genesis.ValidatorsRoot, time.Unix(int64(genesis.Time), 0), n.chain) //nolint:gosec // A Unix time.
 	n.gossip = p2p.NewGossip(c, n.host, genesis.ValidatorsRoot, n.chain, cfg.Clock, recorder)
 	n.syncer = syncer.New(ctx, n.chain, n.peers)
 
