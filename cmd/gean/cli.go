@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/geanlabs/gean/internal/core/logger"
 	"github.com/geanlabs/gean/internal/node"
 	"github.com/geanlabs/gean/internal/telemetry"
 )
@@ -75,6 +76,7 @@ func parseBeacon(args []string, stderr io.Writer) (*node.Config, error) {
 	flags.StringVar(&cfg.CheckpointURL, "checkpoint-sync-url", "", "`URL` of a trusted Beacon API server, whose finalized block an empty data directory starts from instead of genesis. Public networks need it")
 	flags.IntVar(&cfg.Port, "port", 9000, "TCP and UDP port for peers")
 	flags.IntVar(&cfg.DiscoveryPort, "discovery-port", 9001, "UDP port for discovery, which cannot be the one for peers")
+	logFlags(flags)
 	reachFlags(flags, &cfg.AdvertiseIP, &cfg.Bootnodes)
 	flags.Uint64Var(&cfg.CustodyGroups, "custody-group-count", 0, "how many groups of data columns to keep, if more than the attached validators call for. A node never goes back to fewer")
 	flags.Func("telemetry-events", "comma-separated `list` of the events to send to the OpenTelemetry collector that OTEL_EXPORTER_OTLP_LOGS_ENDPOINT names: "+
@@ -102,6 +104,21 @@ func parseBeacon(args []string, stderr io.Writer) (*node.Config, error) {
 		return nil, errUsage
 	}
 	return cfg, nil
+}
+
+// logFlags adds the flag for how much the log shows.
+func logFlags(flags *flag.FlagSet) {
+	flags.Func("log-level", "`level` of the log: info, or debug to also show lines of why a peer was refused, dropped or found again", func(value string) error {
+		switch value {
+		case "info":
+			logger.SetLevel(logger.LevelInfo)
+		case "debug":
+			logger.SetLevel(logger.LevelDebug)
+		default:
+			return errors.New("not info or debug")
+		}
+		return nil
+	})
 }
 
 // reachFlags adds the flags for how a node and its peers find each other.

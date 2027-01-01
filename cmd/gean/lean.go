@@ -55,6 +55,7 @@ func parseLean(args []string, stderr io.Writer) (*node.Config, error) {
 	})
 	flags.IntVar(&cfg.Port, "port", 9000, "TCP and UDP port for peers")
 	flags.IntVar(&cfg.DiscoveryPort, "discovery-port", 0, "UDP port for discovery, which cannot be the one for peers. Without it, the node connects to the bootnodes alone")
+	logFlags(flags)
 	reachFlags(flags, &cfg.AdvertiseIP, &cfg.Bootnodes)
 	serve := serverFlags(flags, "the lean API")
 	flags.BoolVar(&cfg.Aggregator, "aggregator", false, "make proofs of votes. At least one node has to for each subnet of votes, or no votes get into blocks")

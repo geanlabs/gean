@@ -52,6 +52,44 @@ func TestNilOutputSuppressesLogs(t *testing.T) {
 	Info(Network, "hidden")
 	Warn(Network, "hidden")
 	Error(Network, "hidden")
+	Debug(Network, "hidden")
+}
+
+func TestLevelsShown(t *testing.T) {
+	tests := []struct {
+		name    string
+		level   Level
+		want    []string
+		notWant []string
+	}{
+		{"info", LevelInfo, []string{" INFO ", " WARN ", " ERROR "}, []string{" DEBUG "}},
+		{"debug", LevelDebug, []string{" INFO ", " WARN ", " ERROR ", " DEBUG "}, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			restoreLogger(t, &buf)
+			SetLevel(tt.level)
+			t.Cleanup(func() { SetLevel(LevelInfo) })
+
+			Info(Network, "line")
+			Warn(Network, "line")
+			Error(Network, "line")
+			Debug(Network, "line")
+
+			got := buf.String()
+			for _, want := range tt.want {
+				if !strings.Contains(got, want) {
+					t.Fatalf("log output %q does not contain %q", got, want)
+				}
+			}
+			for _, notWant := range tt.notWant {
+				if strings.Contains(got, notWant) {
+					t.Fatalf("log output %q contains %q", got, notWant)
+				}
+			}
+		})
+	}
 }
 
 func restoreLogger(t *testing.T, w io.Writer) {
