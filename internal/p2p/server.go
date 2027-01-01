@@ -7,6 +7,7 @@ import (
 	"iter"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
 
@@ -65,6 +66,7 @@ type Service struct {
 	config      *types.Config
 	host        *host.Host
 	genesisRoot types.Root
+	genesis     time.Time
 	node        Node
 	// epoch is the one last given to UpdateRecord.
 	epoch atomic.Uint64
@@ -79,11 +81,11 @@ type Service struct {
 	timing timing
 }
 
-// New returns a service of the chain whose genesis validators root is genesisRoot, and starts to answer
-// requests and to check on peers.
-func New(ctx context.Context, c *types.Config, h *host.Host, genesisRoot types.Root, node Node) *Service {
+// New returns a service of the chain that starts at genesis and whose genesis validators root is genesisRoot,
+// and starts to answer requests and to check on peers.
+func New(ctx context.Context, c *types.Config, h *host.Host, genesisRoot types.Root, genesis time.Time, node Node) *Service {
 	s := &Service{
-		config: c, host: h, genesisRoot: genesisRoot, node: node,
+		config: c, host: h, genesisRoot: genesisRoot, genesis: genesis, node: node,
 		exchange: exchange.New(h, limits), remotes: map[peer.ID]*remote{}, timing: defaultTiming(c),
 		forks: map[types.ForkDigest]types.Fork{},
 	}

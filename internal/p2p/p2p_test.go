@@ -297,8 +297,8 @@ func newHostsOn(t testing.TB, config *types.Config, net host.Network) (hosts [2]
 func connect(t testing.TB, node *testNode) (*Service, *host.Host) {
 	t.Helper()
 	hosts := newHosts(t, node.config)
-	client := New(t.Context(), node.config, hosts[0], genesisRoot, newTestNode(t, node.config))
-	New(t.Context(), node.config, hosts[1], genesisRoot, node)
+	client := New(t.Context(), node.config, hosts[0], genesisRoot, time.Time{}, newTestNode(t, node.config))
+	New(t.Context(), node.config, hosts[1], genesisRoot, time.Time{}, node)
 	if err := hosts[0].ConnectPeer(t.Context(), peer.AddrInfo{ID: hosts[1].PeerID(), Addrs: hosts[1].Addrs()}); err != nil {
 		t.Fatal(err)
 	}
@@ -493,7 +493,7 @@ func TestSlowAnswer(t *testing.T) {
 			config := testConfig(t)
 			node := newTestNode(t, config)
 			hosts := newHostsOn(t, config, nil)
-			client := New(t.Context(), config, hosts[0], genesisRoot, newTestNode(t, config))
+			client := New(t.Context(), config, hosts[0], genesisRoot, time.Time{}, newTestNode(t, config))
 			client.exchange.Patience, client.exchange.Rate = time.Second, tt.rate
 			node.override = func(yield func(Object, error) bool) {
 				for _, block := range node.blocks {
@@ -504,7 +504,7 @@ func TestSlowAnswer(t *testing.T) {
 					}
 				}
 			}
-			New(t.Context(), config, hosts[1], genesisRoot, node)
+			New(t.Context(), config, hosts[1], genesisRoot, time.Time{}, node)
 			if err := hosts[0].ConnectPeer(t.Context(), peer.AddrInfo{ID: hosts[1].PeerID(), Addrs: hosts[1].Addrs()}); err != nil {
 				t.Fatal(err)
 			}
@@ -527,13 +527,13 @@ func TestSlowParts(t *testing.T) {
 			config := testConfig(t)
 			node := newTestNode(t, config)
 			hosts := newHostsOn(t, config, nil)
-			client := New(t.Context(), config, hosts[0], genesisRoot, newTestNode(t, config))
+			client := New(t.Context(), config, hosts[0], genesisRoot, time.Time{}, newTestNode(t, config))
 			client.exchange.Patience, client.exchange.Rate = time.Second, tt.rate
 			node.override = func(yield func(Object, error) bool) {
 				time.Sleep(client.exchange.Patience / 3)
 				yield(node.object(node.blocks[0].Slot(), node.blocks[0]), nil)
 			}
-			New(t.Context(), config, hosts[1], genesisRoot, node)
+			New(t.Context(), config, hosts[1], genesisRoot, time.Time{}, node)
 			if err := hosts[0].ConnectPeer(t.Context(), peer.AddrInfo{ID: hosts[1].PeerID(), Addrs: hosts[1].Addrs()}); err != nil {
 				t.Fatal(err)
 			}
@@ -658,7 +658,7 @@ func TestMetaDataBeforeIzar(t *testing.T) {
 	}
 
 	hosts := newHosts(t, node.config)
-	client = New(t.Context(), node.config, hosts[0], genesisRoot, newTestNode(t, node.config))
+	client = New(t.Context(), node.config, hosts[0], genesisRoot, time.Time{}, newTestNode(t, node.config))
 	hosts[1].HandleStream("/eth2/beacon_chain/req/metadata/3/ssz_snappy", func(stream network.Stream) {
 		reqresp.WriteResponse(stream, "metadata", reqresp.RespSuccess, nil, want)
 	})
@@ -673,7 +673,7 @@ func TestMetaDataBeforeIzar(t *testing.T) {
 // Until Izar a node says that it is in all sync committee subnets.
 func TestSyncnets(t *testing.T) {
 	config := configWith(t, map[string]string{"IZAR": "2"})
-	s := New(t.Context(), config, newHosts(t, config)[0], genesisRoot, newTestNodeOf(t, config))
+	s := New(t.Context(), config, newHosts(t, config)[0], genesisRoot, time.Time{}, newTestNodeOf(t, config))
 	for epoch, want := range []byte{0x0f, 0x0f, 0} {
 		if err := s.UpdateRecord(types.Epoch(epoch)); err != nil { //nolint:gosec // It is small.
 			t.Fatal(err)
@@ -693,7 +693,7 @@ func TestSyncnets(t *testing.T) {
 // FuzzRequests feeds arbitrary requests to every protocol, none of which may panic.
 func FuzzRequests(f *testing.F) {
 	node := newTestNode(f, testConfig(f))
-	s := New(f.Context(), node.config, newHosts(f, node.config)[0], genesisRoot, node)
+	s := New(f.Context(), node.config, newHosts(f, node.config)[0], genesisRoot, time.Time{}, node)
 	f.Add([]byte{1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0})
 	f.Add(slices.Concat([]byte{4, 0, 0, 0}, node.roots[0][:], []byte{36, 0, 0, 0}, []byte{5, 0, 0, 0, 0, 0, 0, 0}))
 	f.Fuzz(func(t *testing.T, request []byte) {
